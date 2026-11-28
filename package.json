@@ -1,0 +1,57 @@
+{
+  "name": "xtarwall-defend",
+  "version": "0.1.0",
+  "description": "In-app request guard for Node and Cloudflare Workers: attack signatures checked inside the request, observe or block (403/429), plus decoy routes, canary keys and honey records. No dependencies.",
+  "keywords": [
+    "security",
+    "waf",
+    "middleware",
+    "express",
+    "cloudflare-workers",
+    "rate-limit",
+    "ssrf",
+    "sql-injection",
+    "xss",
+    "honeypot",
+    "canary",
+    "decoy",
+    "appsec"
+  ],
+  "homepage": "https://xtarwall.com/security/",
+  "bugs": {
+    "url": "https://github.com/xtarwall/defend/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xtarwall/defend.git"
+  },
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "guard.js",
+    "rules.js",
+    "client.js",
+    "README.md",
+    "LICENSE",
+    "NOTICE",
+    "SECURITY.md"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/defend-guard.test.js test/defend-rules.test.js test/exports.test.js"
+  }
+}
