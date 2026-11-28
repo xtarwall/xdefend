@@ -190,8 +190,8 @@ told); requests are still answered at once.
 
 ## What leaves your app
 
-Only when a console is configured, and only to that console, signed with a key derived from your trip key
-(`HMAC-SHA256(trip key, "dh-defend-v1")`): per match, at most one event per rule and source every few seconds, with
+Only to the `consoleUrl` you configure (nowhere, with the stub `fetch` from "Local only" above), signed with a key
+derived from your trip key (`HMAC-SHA256(trip key, "dh-defend-v1")`): per match, at most one event per rule and source every few seconds, with
 the rule id, `observed` or `blocked`, a count, the method, the path **without the query string**, the source IP (and
 ASN and country on a Worker), the user agent and the time. No body, no query string, no cookies, no other headers.
 The guard never contacts the source of a request or anyone else.
