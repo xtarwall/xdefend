@@ -1,4 +1,4 @@
-// the customer's live-defense guard (guard.js), in process, with a fake console that checks
+// the customer's live-defense guard (@xtarwall/xdefend) with this console plug-in, in process, with a fake console that checks
 // every signature. Proves: a matching request is answered in the SAME request (403 in block mode, the handler never
 // runs; through in observe mode); ordinary traffic passes; the console's mode/blocklist count only when signed;
 // decoy touchers are blocked; the console being down or hanging never breaks the customer's app.
@@ -9,9 +9,8 @@ import { createServer as createTcpServer,                          } from "node:
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
                                             
 // @ts-ignore: plain JS
-import { createLiveGuard, sourceKey } from "../guard.js";
-// @ts-ignore: plain JS
-import { createDecoyGuard } from "../client.js";
+import { createLiveGuard as coreGuard, sourceKey } from "@xtarwall/xdefend";
+import { createLiveGuard, createDecoyGuard, createConsoleReporter, coreDecoyGuard as createDecoyGuardCore } from "./defend-shim.js";
 import { defendKey, signAnswer, DEFEND_SIGNATURE_HEADER } from "./console-helpers.js";
 
 const ORG = randomUUID();
@@ -429,21 +428,64 @@ test("a network at its cap cannot bypass counting, and cannot crowd other source
 
 // Local-only mode: no consoleUrl, orgId or tripKey. The same request behaviour as with a console, and no network call
 // of any kind (the global fetch and the fetch option are both spies that must stay at zero).
-test("local-only mode: a partial console config is refused; none of the three means local-only; an empty value is refused", () => {
+test("console settings: the guard refuses them (they belong to the plug-in); the plug-in refuses partial, empty or bad ones; a bad reporter is refused", () => {
   const full = { consoleUrl: "https://console.test", orgId: ORG, tripKey: TRIP.toString("base64url") }                           ;
+  for (const k of ["consoleUrl", "orgId", "tripKey", "fetch"]) {
+    assert.throws(() => coreGuard({ [k]: k === "fetch" ? async () => new Response("") : full[k] }), /xdefend-console/, `${k} on the guard itself must be refused`);
+  }
   for (const keep of [["consoleUrl"], ["orgId"], ["tripKey"], ["consoleUrl", "orgId"], ["consoleUrl", "tripKey"], ["orgId", "tripKey"]]) {
     const o = Object.fromEntries(keep.map((k) => [k, full[k]]));
-    assert.throws(() => createLiveGuard(o), /go together/, `only ${keep.join(", ")} must be refused`);
+    assert.throws(() => createConsoleReporter(o), /consoleUrl|orgId|tripKey/, `only ${keep.join(", ")} must be refused`);
   }
-  assert.throws(() => createLiveGuard({ consoleUrl: "", orgId: "", tripKey: "" }), /consoleUrl must be/, "empty values are not 'left out'");
-  assert.throws(() => createLiveGuard({ ...full, tripKey: "" }), /tripKey/);
-  assert.throws(() => createLiveGuard({ ...full, orgId: "not-a-uuid" }), /orgId/);
-  assert.throws(() => createLiveGuard({ ...full, consoleUrl: "ftp://x" }), /consoleUrl/);
-  assert.throws(() => createLiveGuard("block"       ), /options must be an object/);
-  assert.equal(createLiveGuard().local, true);
-  assert.equal(createLiveGuard({}).mode(), "observe", "observe stays the default");
-  assert.equal(createLiveGuard({ consoleUrl: null, orgId: undefined, mode: "block" }).local, true);
+  assert.throws(() => createConsoleReporter({ consoleUrl: "", orgId: "", tripKey: "" }), /consoleUrl must be/, "empty values are refused");
+  assert.throws(() => createConsoleReporter({ ...full, tripKey: "" }), /tripKey/);
+  assert.throws(() => createConsoleReporter({ ...full, orgId: "not-a-uuid" }), /orgId/);
+  assert.throws(() => createConsoleReporter({ ...full, consoleUrl: "ftp://x" }), /consoleUrl/);
+  for (const bad of ["", 0, "reporter", {}, { attach() {}, event() {} }]) assert.throws(() => coreGuard({ reporter: bad }), /reporter must be/, `reporter ${JSON.stringify(bad)}`);
+  const one = createConsoleReporter(full);
+  assert.equal(coreGuard({ reporter: one }).local, false);
+  assert.throws(() => coreGuard({ reporter: one }), /already attached/, "one reporter per guard");
+  assert.throws(() => coreGuard("block"       ), /options must be an object/);
+  assert.equal(coreGuard().local, true);
+  assert.equal(coreGuard({}).mode(), "observe", "observe stays the default");
+  assert.equal(coreGuard({ consoleUrl: null, orgId: undefined, reporter: null, mode: "block" }).local, true);
   assert.equal(guardWith({ fetch: fakeConsole().f }).local, false);
+});
+
+test("the guard bounds whatever a reporter hands it; the apply hook is never exposed; reporter failures fail open", async () => {
+  let sink      = null;
+  const errors            = [];
+  const loose = { attach(s     ) { sink = s; }, event() { throw new Error("event failed"); }, tick() { return Promise.reject(new Error("tick failed")); }, pull() { return null; }, async drain() { throw new Error("drain failed"); } };
+  const g = coreGuard({ reporter: loose, mode: "observe", onError: (e         ) => errors.push(e) });
+  assert.ok(Object.isFrozen(sink) && typeof sink.apply === "function");
+  assert.ok(!Object.values(g).includes(sink.apply), "the apply hook is not on the guard");
+  sink.apply({ mode: "panic", disable: ["probe.secret-file"], block: ["203.0.113.50"], blockSeconds: 1e12 });
+  assert.equal(g.mode(), "observe", "an unknown mode is ignored");
+  assert.deepEqual(g.consoleDisabled(), [], "only CONSOLE_TOGGLES can be switched off");
+  sink.apply({ mode: "block", disable: ["money.negative-amount", "sqli.tautology"], block: Array.from({ length: 2500 }, (_, i) => `198.51.${i >> 8}.${i & 255}`), blockSeconds: 1e12 });
+  assert.equal(g.mode(), "block");
+  assert.deepEqual(g.consoleDisabled(), ["money.negative-amount"]);
+  assert.equal(g.sources().blocked, 1 + 1000, "the earlier block plus at most 1,000 from this answer");
+  sink.apply(null); sink.apply("x");  // ignored
+  const d = await g.decide(info("/.env", "203.0.113.9"));
+  assert.equal(d.respond?.status, 403, "a throwing reporter never stops the answer");
+  await Promise.all(d.tasks); await g.drain();
+  assert.ok(errors.length >= 2, "onError is told");
+  const failing = createDecoyGuardCore({ routes: [{ decoyId: "d", path: "/x" }], reporter: { trip: async () => { throw new Error("trip failed"); } }, onError: (e         ) => errors.push(e) });
+  assert.equal(await failing.report("d", { ip: "203.0.113.60" }), 0, "a failing decoy reporter never reaches the caller");
+  assert.equal(await failing.recordRead("nope"), false);
+  const ceiling = coreGuard({ reporter: { ...loose, attach(s     ) { s.apply({ mode: "block" }); } }, allowBlock: false });
+  assert.equal(ceiling.mode(), "observe", "allowBlock: false is still the ceiling");
+});
+
+test("the plug-in speaks the console's protocol: same key context and signature headers as the server side", async () => {
+  // @ts-ignore: plain JS
+  const plug = await import("../console.js");
+  const live = await import("./console-helpers.js");
+  const decoys = await import("./console-helpers.js");
+  assert.equal(plug.DEFEND_KEY_CONTEXT, live.DEFEND_KEY_CONTEXT);
+  assert.equal(plug.DEFEND_SIGNATURE_HEADER, live.DEFEND_SIGNATURE_HEADER);
+  assert.equal(plug.DECOY_SIGNATURE_HEADER, decoys.SIGNATURE_HEADER);
 });
 
 for (const kind of ["local-only", "console"]         ) {

@@ -1,32 +1,25 @@
-// Xtarwall decoy guard: the piece the CUSTOMER adds to THEIR OWN app. Plain JavaScript, no dependencies,
-// Web Crypto + fetch only, so the same file runs in Node 20+ (Express or plain node:http) and in a Cloudflare Worker.
+// Xtarwall decoy guard: the piece the CUSTOMER adds to THEIR OWN app. Plain JavaScript, no dependencies and
+// no network code, so the same file runs in Node 20+ (Express or plain node:http) and in a Cloudflare Worker.
 // Copy it into your app as-is. Guide: README.md.
 //
 // What it does, and nothing more:
-//   - a request to one of YOUR decoy routes gets an ordinary 404 and is reported;
+//   - a request to one of YOUR decoy routes gets an ordinary 404 and counts as a touch;
 //   - a request that presents one of YOUR canary keys (Authorization / x-api-key, or a header you name) gets a 401
-//     and is reported;
-//   - your code calls recordRead(ref, req) when it reads one of YOUR honey records, and that read is reported;
+//     and counts as a touch;
+//   - your code calls recordRead(ref, req) when it reads one of YOUR honey records, and that read counts as a touch;
 //   - optional (blockSeconds > 0, off by default): the IP that touched a decoy gets a 403 from THIS guard, in THIS
-//     process, for that long (held in memory: not shared between instances, lost on restart). Nothing is sent
-//     anywhere except the signed report to your console. It never contacts the intruder.
-//   - a report the console answers 429 or 5xx (or cannot be reached) is kept and retried with backoff, re-signed each
-//     time with the same trip id (the console records it once): at most 4 retries within about 20 seconds, at most
-//     100 reports waiting at once; past that the report is dropped and onError is called.
+//     process, for that long (held in memory: not shared between instances, lost on restart). It never contacts the
+//     intruder.
+//   - a touch is reported only when you plug in a reporter (createDecoyReporter from the separate
+//     @xtarwall/xdefend-console package), which signs the report and sends it to your console, with retries. Without
+//     one, nothing leaves the process: this file has no network code at all (least privilege).
 // Ordinary requests never match: a decoy route is a path your pages never link to, a canary is compared by sha256
 // against the exact values you planted, and a honey record is a row your code never returns to a real user.
-// The report carries ids, time and the request's IP / ASN / country / user agent / method / path (no query string,
-// never a body). The trip key stays on your server: never ship it to a browser.
+// A report carries ids, time and the request's IP / ASN / country / user agent / method / path (no query string,
+// never a body).
 
 const enc = new TextEncoder();
 const hex = (buf) => Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
-function b64urlToBytes(s) {
-  const b64 = s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4);
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
 /** sha256 hex of a string (use it once to turn a planted canary value into the hash you configure). */
 export async function canarySha256(value) { return hex(await crypto.subtle.digest("SHA-256", enc.encode(String(value)))); }
 
@@ -38,7 +31,8 @@ function headerOf(headers, name) {
 }
 function pathOnly(url) {
   const s = String(url || "/");
-  const p = s.startsWith("http://") || s.startsWith("https://") ? new URL(s).pathname : s.split(/[?#]/, 1)[0];
+  let p;
+  if (s.startsWith("http://") || s.startsWith("https://")) { try { p = new URL(s).pathname; } catch { p = "/"; } } else p = s.split(/[?#]/, 1)[0];
   return p || "/";
 }
 /** the credential strings a request presents in the configured headers (Bearer value, Basic user and password). */
@@ -57,32 +51,31 @@ function credentialsOf(headers, names) {
 }
 
 /**
- * @param {{ reportUrl: string, orgId: string, tripKey: string,
- *   routes?: {decoyId: string, path: string}[], canaries?: {decoyId: string, sha256: string}[],
+ * No reporter = local only (touches are answered and, with blockSeconds, blocked; nothing is sent).
+ * reporter = createDecoyReporter(...) from @xtarwall/xdefend-console (or any object with trip(decoyId, req)).
+ * @param {{ routes?: {decoyId: string, path: string}[], canaries?: {decoyId: string, sha256: string}[],
  *   records?: {decoyId: string, ref: string}[], credentialHeaders?: string[], blockSeconds?: number,
- *   fetch?: typeof fetch, now?: () => number, onError?: (e: unknown) => void,
- *   maxRetries?: number, sleep?: (ms: number) => Promise<void> }} opts
+ *   reporter?: { trip: (decoyId: string, req: object) => Promise<number> },
+ *   now?: () => number, onError?: (e: unknown) => void }} [opts]
  */
-export function createDecoyGuard(opts) {
-  if (!opts || !/^https?:\/\//.test(opts.reportUrl || "")) throw new Error("decoy guard: reportUrl is required");
-  if (!/^[0-9a-f-]{36}$/.test(opts.orgId || "")) throw new Error("decoy guard: orgId is required");
-  const keyBytes = b64urlToBytes(String(opts.tripKey || ""));
-  if (keyBytes.length < 32) throw new Error("decoy guard: tripKey is required (base64url, from the mint response)");
+export function createDecoyGuard(opts = {}) {
+  if (!opts || typeof opts !== "object") throw new Error("decoy guard: options must be an object");
+  // the report settings live in the plug-in: given here, they are refused rather than silently dropped
+  const given = ["reportUrl", "orgId", "tripKey", "fetch"].filter((k) => opts[k] !== undefined && opts[k] !== null);
+  if (given.length) throw new Error(`decoy guard: ${given.join(", ")} belong to the console plug-in: pass reporter: createDecoyReporter({ reportUrl, orgId, tripKey }) from @xtarwall/xdefend-console, or leave them out to answer decoys locally`);
+  let reporter = null;
+  if (opts.reporter !== undefined && opts.reporter !== null) {
+    if (!opts.reporter || typeof opts.reporter !== "object" || typeof opts.reporter.trip !== "function") throw new Error("decoy guard: reporter must be createDecoyReporter(...) (an object with trip)");
+    reporter = opts.reporter;
+  }
   const routes = new Map((opts.routes || []).map((r) => [r.path, r.decoyId]));
   const canaries = new Map((opts.canaries || []).map((c) => [String(c.sha256).toLowerCase(), c.decoyId]));
   const records = new Map((opts.records || []).map((r) => [String(r.ref), r.decoyId]));
   const credHeaders = opts.credentialHeaders || ["authorization", "x-api-key"];
   const blockMs = Math.max(0, Math.min(Number(opts.blockSeconds) || 0, 86_400)) * 1000;
-  const doFetch = opts.fetch || ((...a) => fetch(...a));
-  const now = opts.now || (() => Date.now());
-  const onError = opts.onError || (() => {});
-  const sleep = opts.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
-  const maxRetries = Math.max(0, Math.min(Number.isInteger(opts.maxRetries) ? opts.maxRetries : 4, 4));
-  const RETRY_BUDGET_MS = 20_000, RETRY_MAX_WAIT_MS = 8_000, MAX_WAITING = 100;
-  let waiting = 0;
+  const now = typeof opts.now === "function" ? opts.now : () => Date.now();
+  const onError = typeof opts.onError === "function" ? opts.onError : () => {};
   const blocked = new Map(); // ip -> until (ms)
-  let keyP = null;
-  const key = () => (keyP ??= crypto.subtle.importKey("raw", keyBytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]));
 
   /** @returns {Promise<{decoyId: string, kind: "route"|"canary"} | null>} */
   async function inspect(req) {
@@ -104,39 +97,14 @@ export function createDecoyGuard(opts) {
     if (until <= now()) { blocked.delete(ip); return false; }
     return true;
   }
-  /** report one touch (signed); resolves to the console's HTTP status, or 0 when it could not be reached. */
+  /** one touch: blocks the source locally (blockSeconds), then hands it to the reporter. Resolves to the console's
+   *  HTTP status as the reporter saw it (0 = could not be reached), or 0 when there is no reporter (nothing sent). */
   async function report(decoyId, req) {
+    req = req || {};
     if (req.ip && blockMs) { if (blocked.size > 10_000) blocked.clear(); blocked.set(req.ip, now() + blockMs); }
-    const body = JSON.stringify({
-      v: 1, orgId: opts.orgId, decoyId, tripId: crypto.randomUUID(), observedAt: new Date(now()).toISOString(),
-      source: {
-        ip: req.ip || undefined, asn: typeof req.asn === "number" ? req.asn : undefined, country: req.country || undefined,
-        userAgent: headerOf(req.headers, "user-agent") || undefined, method: req.method || undefined, path: pathOnly(req.path ?? req.url),
-      },
-    });
-    // one attempt: signed afresh (a new t), same body and trip id, so the console records the touch once
-    async function attempt() {
-      const t = Math.floor(now() / 1000);
-      const mac = hex(await crypto.subtle.sign("HMAC", await key(), enc.encode(`${t}.${body}`)));
-      try {
-        const res = await doFetch(opts.reportUrl, { method: "POST", headers: { "content-type": "application/json", "x-xtarwall-signature": `t=${t},v1=${mac}` }, body });
-        const ra = Number(typeof res.headers?.get === "function" ? res.headers.get("retry-after") : NaN);
-        return { status: res.status, retryAfterMs: Number.isFinite(ra) && ra >= 0 ? ra * 1000 : null };
-      } catch (e) { onError(e); return { status: 0, retryAfterMs: null }; }
-    }
-    let r = await attempt(), spent = 0;
-    for (let i = 0; i < maxRetries && (r.status === 429 || r.status === 0 || r.status >= 500); i++) {
-      const backoff = Math.min(1000 * 2 ** i, RETRY_MAX_WAIT_MS);
-      const wait = Math.min(Math.max(r.retryAfterMs ?? 0, backoff) + Math.floor(Math.random() * 250), RETRY_MAX_WAIT_MS + 250);
-      if (spent + wait > RETRY_BUDGET_MS) break;
-      if (waiting >= MAX_WAITING) { onError(new Error("decoy guard: too many reports waiting to retry; this one is dropped")); break; }
-      waiting++;
-      try { await sleep(wait); } finally { waiting--; }
-      spent += wait;
-      r = await attempt();
-    }
-    if (r.status === 429 || r.status === 0 || r.status >= 500) onError(new Error(`decoy guard: report not accepted (status ${r.status})`));
-    return r.status;
+    if (!reporter) return 0;
+    // fail open: a reporter that throws or rejects never reaches the caller (onError is told)
+    try { return await reporter.trip(decoyId, req); } catch (e) { onError(e); return 0; }
   }
   /** call when your code reads a row; reports when `ref` is one of your honey records. */
   async function recordRead(ref, req) {

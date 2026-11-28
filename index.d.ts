@@ -49,13 +49,13 @@ export declare function matchRules(ctx: RequestContext, rules?: Rule[]): Rule | 
 
 export interface DecoyHit { decoyId: string; kind: "route" | "canary" }
 
+/** what a decoy guard hands a touch to: createDecoyReporter(...) from @xtarwall/xdefend-console */
+export interface DecoyReporter {
+  /** report one touch; resolves to the console's HTTP status, or 0 when it could not be reached */
+  trip(decoyId: string, req: RequestInfo): Promise<number>;
+}
+
 export interface DecoyGuardOptions {
-  /** https://<your console>/api/decoy/trip */
-  reportUrl: string;
-  /** your organization id (UUID) */
-  orgId: string;
-  /** base64url, at least 32 bytes; keep it on the server */
-  tripKey: string;
   routes?: { decoyId: string; path: string }[];
   /** sha256 hex of each canary value you planted (canarySha256(value)) */
   canaries?: { decoyId: string; sha256: string }[];
@@ -64,12 +64,10 @@ export interface DecoyGuardOptions {
   credentialHeaders?: string[];
   /** 0 (default) = never block; otherwise hold a decoy toucher's IP with 403 in this process for that long (max 86,400) */
   blockSeconds?: number;
-  fetch?: typeof fetch;
+  /** none (default) = touches are answered locally and nothing is sent */
+  reporter?: DecoyReporter;
   now?: () => number;
   onError?: (e: unknown) => void;
-  /** retries of a report the console answers 429 / 5xx or cannot be reached (default 4, max 4) */
-  maxRetries?: number;
-  sleep?: (ms: number) => Promise<void>;
 }
 
 export type NodeMiddleware = (req: any, res: any, next: () => void) => void;
@@ -77,7 +75,7 @@ export type WorkerHandler = (request: Request, env?: any, ctx?: { waitUntil(p: P
 
 export interface DecoyGuard {
   inspect(req: RequestInfo): Promise<DecoyHit | null>;
-  /** report one touch (signed); resolves to the console's HTTP status, or 0 when it could not be reached */
+  /** one touch: blocks locally (blockSeconds) and hands it to the reporter; resolves to the reporter's HTTP status, or 0 (no reporter: nothing sent) */
   report(decoyId: string, req: RequestInfo): Promise<number>;
   /** call when your code reads a row; reports (and resolves true) when `ref` is one of your honey records */
   recordRead(ref: string | number, req?: RequestInfo): Promise<boolean>;
@@ -86,23 +84,27 @@ export interface DecoyGuard {
   worker(handler: WorkerHandler): WorkerHandler;
 }
 
-export declare function createDecoyGuard(opts: DecoyGuardOptions): DecoyGuard;
+export declare function createDecoyGuard(opts?: DecoyGuardOptions): DecoyGuard;
 /** sha256 hex of a string: turn a planted canary value into the hash you configure */
 export declare function canarySha256(value: string): Promise<string>;
 
-/** The console settings go together: all three = console mode; none = local-only mode (no network call of any kind).
- *  Giving only some of them, or an empty value, throws. */
-export type LiveGuardOptions = LiveGuardBaseOptions & (
-  | {
-      /** https://<your console> */
-      consoleUrl: string;
-      /** your organization id (UUID) */
-      orgId: string;
-      /** base64url, at least 32 bytes; keep it on the server */
-      tripKey: string;
-    }
-  | { consoleUrl?: undefined; orgId?: undefined; tripKey?: undefined }
-);
+/** A console answer the reporter verified (signature, time window, organization). The guard still bounds it. */
+export interface ConsoleAnswer { mode?: unknown; disable?: unknown; block?: unknown; blockSeconds?: unknown }
+
+/** What the live guard hands events to: createConsoleReporter(...) from @xtarwall/xdefend-console. One per guard. */
+export interface LiveReporter {
+  /** called once by the guard: the only way to apply a verified console answer */
+  attach(sink: { apply(answer: ConsoleAnswer): void; onError(e: unknown): void }): void;
+  event(ruleId: string, action: "observed" | "blocked", source: { ip?: string; asn?: number; country?: string; userAgent?: string; method?: string; path: string }): Promise<unknown> | undefined;
+  /** called on each request: pulls when one is due */
+  tick(): Promise<unknown> | undefined;
+  pull(): Promise<unknown> | null;
+  drain(): Promise<void>;
+}
+
+/** No reporter = local-only mode (this package has no network code). The console's settings (consoleUrl, orgId,
+ *  tripKey and the network function) belong to the reporter; given here, they throw. */
+export type LiveGuardOptions = LiveGuardBaseOptions & { reporter?: LiveReporter };
 
 export interface LiveGuardBaseOptions {
   /** local-only: the mode; with a console: the mode before a verified console answer (default "observe") */
@@ -119,14 +121,6 @@ export interface LiveGuardBaseOptions {
   blockSeconds?: number;
   /** block mode: a source past `matches` in `perSeconds` gets 429 for `holdSeconds`; false = off */
   rateLimit?: { matches?: number; perSeconds?: number; holdSeconds?: number } | false;
-  /** how often to pull mode and blocklist from the console (default 30; 0 = never) */
-  pullSeconds?: number;
-  /** per console call (default 3000) */
-  timeoutMs?: number;
-  /** console calls at once (default 16) */
-  maxInFlight?: number;
-  /** repeats of one (rule, action, source) within this window ride along as a count (default 5000) */
-  coalesceMs?: number;
   /** check the parsed body in Node (default true) */
   inspectBody?: boolean;
   /** check a JSON body up to maxBody in a Worker (default false) */
@@ -139,7 +133,6 @@ export interface LiveGuardBaseOptions {
   proxyHops?: number;
   /** size of each in-memory source table (default 50,000) */
   maxSources?: number;
-  fetch?: typeof fetch;
   now?: () => number;
   onError?: (e: unknown) => void;
 }
@@ -151,7 +144,7 @@ export interface Decision {
 }
 
 export interface LiveGuard {
-  /** true in local-only mode (no consoleUrl, orgId or tripKey): the guard makes no network call of any kind */
+  /** true in local-only mode (no reporter): nothing leaves the process */
   readonly local: boolean;
   /** decide one request; never throws */
   decide(info: RequestInfo, bodyOpts?: { inspectBody?: boolean; maxBody?: number }): Promise<Decision>;
@@ -175,5 +168,3 @@ export interface LiveGuard {
 export declare function createLiveGuard(opts?: LiveGuardOptions): LiveGuard;
 /** the key a source is blocked and counted by: IPv4 as is, IPv4-mapped IPv6 as its IPv4, other IPv6 as its /64 */
 export declare function sourceKey(ip: string): string | undefined;
-export declare const DEFEND_KEY_CONTEXT: string;
-export declare const DEFEND_SIGNATURE_HEADER: string;

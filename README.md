@@ -5,9 +5,37 @@ against a short list of attack signatures **inside that same request**, and eith
 answers it `403` before your handler runs (block). It also carries the client side of decoys: decoy routes, canary
 keys and honey records.
 
-Plain JavaScript, no dependencies, Web Crypto and `fetch` only. Three source files (`guard.js`, `rules.js`,
-`client.js`) plus a re-exporting `index.js`. This is the exact code that runs in your process: read it before you
-install it.
+Plain JavaScript, no dependencies, and **no network code**: three source files (`guard.js`, `rules.js`, `client.js`)
+plus a re-exporting `index.js`, none of which can open a connection. This is the exact code that runs in your process:
+read it before you install it.
+
+## Design choices
+
+- **Least privilege: no network in the guard.** The guard decides every request locally, so it does not need the
+  network, and it has none: there is no network call, no network module and no dynamic import in this package (a test
+  greps the shipped files for them, and another runs every fixture with the global network function replaced by one
+  that fails if called). Reporting to an Xtarwall Shield console, and the console's signed pull, live in a separate,
+  small package, [`@xtarwall/xdefend-console`](https://www.npmjs.com/package/@xtarwall/xdefend-console), which you pass
+  in as a plug-in (`createLiveGuard({ reporter })`). A guard without it can never send your data anywhere, and the one
+  part that does talk to the network can be audited on its own, or left out.
+- **The guard bounds what a plug-in hands it.** The plug-in applies only console answers whose HMAC signature verifies,
+  and the guard still accepts from it only `"observe"` or `"block"` as a mode, only the rules a console may switch off,
+  at most 1,000 blocks per answer, each at most a day. `allowBlock: false` stays a ceiling.
+- **SSRF by IP parsing, not by a list of spellings.** The host of every URL in a request is parsed as an address the
+  way URL parsers read it (IPv4 in decimal, octal, hex and short dotted forms such as `2852039166` or
+  `169.254.43518`; IPv6, including IPv4-mapped, IPv4-compatible and NAT64 forms) and matched against ranges: the whole
+  link-local range `169.254.0.0/16` (instance metadata and container-credential endpoints live there),
+  `fd00:ec2::/32`, and other clouds' metadata addresses. Host names that no IP parsing can see
+  (`metadata.google.internal`, `metadata`, `instance-data`) are kept as names. Outside a URL, an IP-shaped token in
+  any spelling is matched against the exact metadata addresses only, so a support message that mentions a
+  `169.254.x.y` address, or an order number that happens to be a 10-digit integer, does not match.
+- **Secret files by structure, not by a list of names.** Tool configuration, credentials and repository metadata live
+  in dot-files and dot-directories, so any path segment that starts with a dot is a probe (`.env.local`,
+  `.docker/config.json`, `.kube/config`, `.DS_Store`, `.svn/entries`, ...), except `/.well-known/` (RFC 8615) and
+  `/.netlify/` (Netlify Functions' own route), plus private-key and keystore names (`id_rsa`, `privkey.pem`,
+  `server.key`, `*.p12`, `*.pfx`, `*.jks`, `*.tfstate`, ...). Other `.pem` and `.key` files are not: public
+  certificates and Keynote files use those extensions. If your
+  app serves a dot-path of its own, leave the rule out with `disable: ["probe.secret-file"]`.
 
 Licence: Apache-2.0. Homepage: <https://xtarwall.com/security/>.
 
@@ -17,13 +45,13 @@ Every request is checked locally against the rules in `rules.js`. No request bod
 
 | Rule id | Family | What it recognises |
 |---|---|---|
-| `probe.secret-file` | data-exposure | a request for a secret or repository file (.env, .git, .aws, .ssh, .htpasswd, .npmrc, .pgpass) |
+| `probe.secret-file` | data-exposure | a request for a dot-file or dot-directory (other than /.well-known/), or a private-key or keystore file |
 | `sqli.tautology` | injection | a quoted always-true comparison (' OR 1=1) in the URL |
 | `sqli.union-select` | injection | UNION SELECT followed by a column list in the URL |
 | `sqli.stacked-query` | injection | a stacked statement that drops or alters a table in the URL |
 | `sqli.time-delay` | injection | a database delay function in the URL (sleep, pg_sleep, waitfor delay) |
 | `traversal.parent-dir` | injection | path traversal: two or more ../ in a row, or a system file name, in the URL |
-| `ssrf.metadata-host` | injection | a cloud metadata address in the URL or body (the usual first step of server-side request forgery) |
+| `ssrf.metadata-host` | injection | a cloud metadata or link-local address in the URL or body, in any IPv4 or IPv6 spelling (the usual first step of server-side request forgery) |
 | `xss.script-tag` | injection | a script tag, an inline event handler or a javascript: URL in the query |
 | `authz.jwt-alg-none` | authz | a bearer token whose header declares alg "none" (an unsigned token) |
 | `encoding.overlong` | injection | an overlong UTF-8 or %u00XX percent-encoding in the URL (no browser produces one) |
@@ -54,9 +82,10 @@ output encoding for HTML, and a JWT library that refuses `alg: none`.
 
 The guard never breaks your app:
 
-- the decision is local; reports and pulls never sit in the request path (fire and forget; `waitUntil` in a Worker);
-- every console call has a timeout (`timeoutMs`, default 3 s), at most `maxInFlight` (16) run at once, and repeats of
-  one rule and source are folded into one event with a count;
+- the decision is local; with the console plug-in, reports and pulls never sit in the request path (fire and forget;
+  `waitUntil` in a Worker), and a plug-in that throws or rejects never stops an answer;
+- the plug-in gives every console call a timeout (`timeoutMs`, default 3 s), runs at most `maxInFlight` (16) at once,
+  and folds repeats of one rule and source into one event with a count;
 - any error inside the guard lets the request through and calls your `onError`;
 - a console answer is applied only if its HMAC signature verifies (over the exact body, within 5 minutes, for your
   organization id). An answer that does not verify is ignored, so nobody else can switch your guard to block mode or
@@ -80,7 +109,8 @@ Everything is in memory, per process, and bounded:
   expires soonest makes room, found through an expiry-ordered heap in O(log n); a block that would outlast none of the
   blocks already held is not added (`onError` is told). A full table never drops existing blocks.
 - **Rate-limit table**: one fixed-size table of exact sources (`maxSources`), each entry HELD (until a time) or COUNTING
-  (a sliding window). Its invariants, each tested in `test/defend-guard.test.js`:
+  (a sliding window). Its invariants, each tested in the guard tests (`@xtarwall/xdefend-console`'s
+  `test/defend-guard.test.js`, which run the guard with the plug-in and a fake console):
   1. a hold answers only the exact source that itself reached the limit; nothing is ever held by network;
   2. a hold is never evicted and never ends before its time;
   3. a full table makes room by evicting its least-recently-used COUNTING entry; a network at its cap (64 per IPv4
@@ -95,22 +125,31 @@ Everything is in memory, per process, and bounded:
 npm install @xtarwall/xdefend
 ```
 
-With no console settings the guard runs local-only and makes no network call at all (see "Local only" below). To
-connect a Shield console, pass all three of a console URL, an organization id (UUID) and a trip key (base64url, at
-least 32 bytes) from the console, and keep the trip key on your server only. Giving only some of the three is an
-error, and so is an empty value: a missing setting never quietly changes which mode you get.
+On its own the guard is local-only: no network call of any kind. To connect a Shield console, also install the
+plug-in and pass it in:
+
+```sh
+npm install @xtarwall/xdefend-console
+```
+
+The plug-in takes a console URL, an organization id (UUID) and a trip key (base64url, at least 32 bytes) from the
+console; keep the trip key on your server only. Giving those settings to the guard itself is an error that names the
+plug-in, so an upgrade never quietly turns reporting off.
 
 ### Express / Connect
 
 ```js
 import express from "express";
 import { createLiveGuard } from "@xtarwall/xdefend";
+import { createConsoleReporter } from "@xtarwall/xdefend-console";   // optional: only to report to a console
 
 const guard = createLiveGuard({
-  consoleUrl: process.env.XTARWALL_CONSOLE_URL,
-  orgId: process.env.XTARWALL_ORG_ID,
-  tripKey: process.env.XTARWALL_TRIP_KEY,   // server-side only
   mode: "observe",                          // until a verified console answer says otherwise
+  reporter: createConsoleReporter({
+    consoleUrl: process.env.XTARWALL_CONSOLE_URL,
+    orgId: process.env.XTARWALL_ORG_ID,
+    tripKey: process.env.XTARWALL_TRIP_KEY, // server-side only
+  }),
 });
 
 const app = express();
@@ -125,7 +164,7 @@ app.use(guard.express());
 import { createServer } from "node:http";
 import { createLiveGuard } from "@xtarwall/xdefend";
 
-const guard = createLiveGuard({ consoleUrl, orgId, tripKey, mode: "block" });
+const guard = createLiveGuard({ mode: "block" });
 const check = guard.express();              // (req, res, next) works on plain node:http too
 
 createServer((req, res) => check(req, res, () => {
@@ -137,11 +176,12 @@ createServer((req, res) => check(req, res, () => {
 
 ```js
 import { createLiveGuard } from "@xtarwall/xdefend";
+import { createConsoleReporter } from "@xtarwall/xdefend-console";
 
 let guard;
 export default {
   fetch(request, env, ctx) {
-    guard ??= createLiveGuard({ consoleUrl: env.XTARWALL_CONSOLE_URL, orgId: env.XTARWALL_ORG_ID, tripKey: env.XTARWALL_TRIP_KEY });
+    guard ??= createLiveGuard({ reporter: createConsoleReporter({ consoleUrl: env.XTARWALL_CONSOLE_URL, orgId: env.XTARWALL_ORG_ID, tripKey: env.XTARWALL_TRIP_KEY }) });
     return guard.worker(yourHandler)(request, env, ctx);
   },
 };
@@ -151,7 +191,7 @@ In a Worker, body inspection is off unless `workerInspectBody: true` (then a JSO
 
 ### Local only, with no console
 
-Leave out `consoleUrl`, `orgId` and `tripKey` (all three):
+Leave out `reporter`:
 
 ```js
 import { createLiveGuard } from "@xtarwall/xdefend";
@@ -161,43 +201,38 @@ guard.local;                                        // true
 ```
 
 Rule matching, observe and block, the `403` and `429` answers, the local block and rate-limit tables and decoys you
-pass in all work as with a console. The guard makes **no network call of any kind**: no events, no pull, and it never
-calls `decoys.report` (a decoy touch is still answered `404`/`401` and the toucher blocked locally in block mode).
-The mode is your local `mode` option alone; nothing outside your process can change it. The `fetch`, `pullSeconds`,
-`timeoutMs`, `maxInFlight` and `coalesceMs` options have no effect in this mode.
-
-Decoys without a console: `createDecoyGuard` still asks for `reportUrl`, `orgId` and `tripKey`, so give it placeholder
-values (for example `https://console.invalid/...`, `randomUUID()`, `randomBytes(32).toString("base64url")`) and pass
-it to the live guard as `decoys`. The live guard only calls its `inspect`; do **not** also mount `decoys.express()` or
-call `recordRead`, which report on their own.
+pass in all work as with a console. Nothing leaves the process: no events, no pull, and the guard never calls
+`decoys.report` (a decoy touch is still answered `404`/`401` and the toucher blocked locally in block mode). The mode
+is your local `mode` option alone; nothing outside your process can change it.
 
 ## Options
 
 | Option | Default | Meaning |
 |---|---|---|
-| `consoleUrl`, `orgId`, `tripKey` | none | all three = report to that console and take its signed answers; none = local-only |
+| `reporter` | none | `createConsoleReporter(...)` from `@xtarwall/xdefend-console`: report to that console and take its signed answers; none = local-only |
 | `mode` | `"observe"` | local-only: the mode; with a console: the mode before a verified console answer |
 | `allowBlock` | `true` | `false` = never block, whatever the console says |
 | `disable` | `[]` | rule ids to leave out (for example `["money.negative-amount"]` if your API takes signed adjustments) |
 | `rateLimit` | `{ matches: 10, perSeconds: 60, holdSeconds: 60 }` | `false` turns the 429 hold off |
 | `blockSeconds` | `600` | how long a decoy toucher or a pulled source is blocked |
-| `pullSeconds` | `30` | how often the guard asks the console for its mode and blocklist (`0` = never) |
 | `inspectBody` / `workerInspectBody` | `true` / `false` | check the parsed body (Node) / a JSON body up to 16 KB (Worker) |
 | `maxBody` | `16384` | body characters read |
 | `ipOf` | `req.ip`, else the socket peer | Node: how to read the client IP |
 | `proxyHops` | `0` | Node without `ipOf`: proxies in front of the app; `X-Forwarded-For` is read that many entries from the right |
 | `maxSources` | `50000` | the size of each in-memory source table |
-| `timeoutMs`, `maxInFlight`, `coalesceMs` | `3000`, `16`, `5000` | console calls: timeout, concurrency, repeat folding |
 | `decoys` | none | a decoy guard (below) whose touchers are blocked too |
 | `onError` | none | told about anything that went wrong; the request is served regardless |
 
+The console's own settings (`consoleUrl`, `orgId`, `tripKey`, `pullSeconds`, `timeoutMs`, `maxInFlight`,
+`coalesceMs`, `fetch`) are options of `createConsoleReporter`.
+
 ## What leaves your app
 
-In local-only mode, nothing. With a console, only to the `consoleUrl` you configure, signed with a key
-derived from your trip key (`HMAC-SHA256(trip key, "dh-defend-v1")`): per match, at most one event per rule and source every few seconds, with
-the rule id, `observed` or `blocked`, a count, the method, the path **without the query string**, the source IP (and
-ASN and country on a Worker), the user agent and the time. No body, no query string, no cookies, no other headers.
-The guard never contacts the source of a request or anyone else.
+Without the plug-in, nothing: this package has no network code. With it, only to the `consoleUrl` you configure,
+signed with a key derived from your trip key (`HMAC-SHA256(trip key, "dh-defend-v1")`): per match, at most one event
+per rule and source every few seconds, with the rule id, `observed` or `blocked`, a count, the method, the path
+**without the query string**, the source IP (and ASN and country on a Worker), the user agent and the time. No body,
+no query string, no cookies, no other headers. Neither package ever contacts the source of a request or anyone else.
 
 ## Decoys (client side)
 
@@ -213,25 +248,26 @@ The guard never contacts the source of a request or anyone else.
 import { createDecoyGuard, createLiveGuard } from "@xtarwall/xdefend";
 
 const decoys = createDecoyGuard({
-  reportUrl: process.env.XTARWALL_REPORT_URL,     // https://<your console>/api/decoy/trip
-  orgId: process.env.XTARWALL_ORG_ID,
-  tripKey: process.env.XTARWALL_TRIP_KEY,
   routes:   [{ decoyId: "<decoy id>", path: "/admin-old" }],
   canaries: [{ decoyId: "<decoy id>", sha256: "<sha256 hex of the canary value>" }],
   records:  [{ decoyId: "<decoy id>", ref: "<the fake row's id>" }],
+  // optional: report touches to your console
+  // reporter: createDecoyReporter({ reportUrl, orgId, tripKey }),   // from @xtarwall/xdefend-console
 });
 app.use(decoys.express());                         // on its own, or:
-const guard = createLiveGuard({ consoleUrl, orgId, tripKey, decoys });   // touchers are then blocked in block mode
+const guard = createLiveGuard({ decoys });         // touchers are then blocked in block mode
 ```
 
 **Decoy values are minted per customer by their own console and never ship in this package.** The package only
 holds the code that recognises them: a canary is configured by its sha256 (`canarySha256(value)`), so the value itself
-need not sit in your config either. A touch report is retried with backoff on `429`/`5xx` (at most 4 retries within
-about 20 seconds, at most 100 waiting), then dropped with `onError`.
+need not sit in your config either. Without a `reporter`, a touch is answered and (with `blockSeconds`) blocked
+locally, and `report` / `recordRead` send nothing (`report` resolves to `0`). With `createDecoyReporter`, a touch
+report is signed and retried with backoff on `429`/`5xx` (at most 4 retries within about 20 seconds, at most 100
+waiting), then dropped with `onError`.
 
 ## Local vs Shield console
 
-| Works locally, with no account (local-only mode: no network call at all) | Needs a paid Xtarwall Shield console |
+| Works locally, with no account (this package alone: no network code at all) | Needs a paid Xtarwall Shield console (and `@xtarwall/xdefend-console`) |
 |---|---|
 | Rule matching on every request (observe or block) | Decoy-touch reporting: recording and alerting on a canary, route or honey-record touch |
 | `403` on a matching request in block mode | The signed pull: mode, switched-off rules and a shared blocklist across all your guards |
@@ -247,9 +283,10 @@ npm test
 ```
 
 Runs the rule fixtures (every rule fires on its fixtures and on nothing in the ordinary corpus, and no rule
-backtracks badly on 50 KB inputs) and the guard tests (in-process, with a fake console that checks every signature:
-block and observe, signed and unsigned answers, decoys, the rate-limit invariants under floods, the console being down
-or hanging).
+backtracks badly on 50 KB inputs), the no-network checks (the shipped files carry no network code; every fixture,
+decoy, rate limit and pull runs with the global network function set to fail if called) and the export checks. The
+guard tests with a console (signed and unsigned answers, the rate-limit invariants under floods, the console being down
+or hanging) ship with `@xtarwall/xdefend-console`.
 
 ## Security
 

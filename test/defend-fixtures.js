@@ -8,8 +8,18 @@ const cut = (head        ) => `${head},"pad":"${"x".repeat(20_000)}"}`;
 
 export const FIXTURES                                               = {
   "probe.secret-file": {
-    fire: [{ url: "/.env" }, { url: "/.git/config" }, { url: "/app/.env.local" }, { url: "/.aws/credentials" }, { url: "/%2Eenv" }],
-    safe: [{ url: "/blog/using-.env-files" }, { url: "/.well-known/security.txt" }, { url: "/docs/github-setup" }, { url: "/environment" }],
+    fire: [{ url: "/.env" }, { url: "/.git/config" }, { url: "/app/.env.local" }, { url: "/.aws/credentials" }, { url: "/%2Eenv" },
+      // structural: any dot-file or dot-directory segment (names a fixed list missed), double encoding, '\\' as a separator
+      { url: "/.env.production" }, { url: "/.docker/config.json" }, { url: "/.kube/config" }, { url: "/.DS_Store" }, { url: "/.vscode/sftp.json" },
+      { url: "/app/.svn/entries" }, { url: "/.bash_history" }, { url: "/.config/gcloud/credentials.db" }, { url: "/.well-known/../.env" },
+      { url: "/%252Eenv" }, { url: "/static%5C.git%5Cconfig" }, { url: "/.htpasswd" }, { url: "/.npmrc" }, { url: "/.pgpass" }, { url: "/.ssh/id_ed25519" },
+      // private-key and keystore names (no leading dot)
+      { url: "/id_rsa" }, { url: "/backup/terraform.tfstate" }, { url: "/certs/server.p12" }, { url: "/keys/release.jks" },
+      { url: "/privkey.pem" }, { url: "/ssl/private.key" }, { url: "/server.key" }],
+    safe: [{ url: "/blog/using-.env-files" }, { url: "/.well-known/security.txt" }, { url: "/docs/github-setup" }, { url: "/environment" },
+      { url: "/.well-known/openid-configuration" }, { url: "/.well-known/acme-challenge/x7Yq" }, { url: "/.netlify/functions/hello" },
+      { url: "/docs/../docs/intro" }, { url: "/docs/./intro" }, { url: "/u/john.doe" }, { url: "/api/v1.2/items" }, { url: "/search?q=.env" },
+      { url: "/downloads/deck.key" }, { url: "/ca/root.pem" }, { url: "/files/report.v2.pdf" }, { url: "/blog/rsa-vs-ed25519" }],
   },
   "sqli.tautology": {
     fire: [{ url: "/item?id=1%27%20OR%20%271%27%3D%271" }, { url: "/login?user=a%27+or+1%3D1" },
@@ -61,8 +71,20 @@ export const FIXTURES                                               = {
       { url: "/api/import", method: "POST", body: cut(String.raw`{"u":"http:\\\\2852039166/"`) },
       { url: "/api/import", method: "POST", body: cut(String.raw`{"u":"http://\"@2852039166/"`) },
       // an escape that cannot be undone, inside a URL, fails closed
-      { url: "/api/import", method: "POST", body: cut(String.raw`{"u":"http://2852\x039166/"`) }],
-    safe: [{ url: "/fetch?url=https%3A%2F%2Fexample.com%2Ffeed" }, { url: "/api/webhooks", method: "POST", body: { url: "https://hooks.example.com/x" } },
+      { url: "/api/import", method: "POST", body: cut(String.raw`{"u":"http://2852\x039166/"`) },
+      // IP parsing: the whole link-local range and other metadata endpoints in a URL (ECS credentials, Alibaba Cloud,
+      // fd00:ec2::/32, NAT64 and IPv4-compatible IPv6, the instance-data name); bare IP-shaped tokens in any spelling
+      { url: `/fetch?url=${E("http://169.254.170.2/v2/credentials")}` }, { url: `/fetch?url=${E("http://100.100.100.200/latest/meta-data")}` },
+      { url: `/fetch?url=${E("http://[fd00:ec2::23]/")}` }, { url: `/fetch?url=${E("http://[64:ff9b::169.254.169.254]/")}` },
+      { url: `/fetch?url=${E("http://[::a9fe:a9fe]/")}` }, { url: `/fetch?url=${E("http://instance-data/latest/")}` },
+      { url: `/fetch?url=${E("http://169.254.1.1:8080/")}` }, { url: "/fetch?host=169.254.43518" }, { url: "/fetch?host=0xa9.0xfe.0xa9.0xfe" },
+      { url: "/fetch?host=0251.0376.0251.0376" }, { url: `/fetch?host=${E("::ffff:a9fe:a9fe")}` }, { url: `/fetch?host=${E("64:ff9b::a9fe:a9fe")}` },
+      { url: "/fetch?host=169.254.170.2" }, { url: "/api/hooks", method: "POST", body: { host: "169.254.169.254:80" } },
+      { url: "/fetch?host=169.254.169.254.nip.io" }, { url: `/fetch?host=${E("[fd00:ec2::254]")}` }],
+    safe: [{ url: "/api/notes", method: "POST", body: { note: "my laptop got 169.254.12.7 from DHCP, please help" } },
+      { url: "/docs?v=1.2.3.4" }, { url: `/api/time?t=${E("12:30:45")}` }, { url: `/api/devices?mac=${E("aa:bb:cc:dd:ee:ff")}` },
+      { url: `/api/ip?addr=${E("2001:db8::1")}` }, { url: `/fetch?url=${E("http://[2001:db8::1]/")}` }, { url: "/api/v?ver=169.254" },
+      { url: `/fetch?url=${E("http://192.0.2.10:8080/")}` }, { url: "/api/hex?id=0xdeadbeef" }, { url: "/fetch?url=https%3A%2F%2Fexample.com%2Ffeed" }, { url: "/api/webhooks", method: "POST", body: { url: "https://hooks.example.com/x" } },
       { url: "/api/orders?order=2852039166" }, { url: "/api/import", method: "POST", body: { links: Array.from({ length: 300 }, (_, i) => `https://cdn.example.com/img/${i}.png`) } },
       { url: "/api/webhooks", method: "POST", body: { url: "https://169.254.example.com/x", ref: 2852039166 } },
       { url: "/api/links", method: "POST", body: { a: "https://\uFF45\uFF58\uFF41\uFF4D\uFF50\uFF4C\uFF45.com/", b: "https://m\u00FCnchen.de/x", c: "http://192.0.2.10/" } },

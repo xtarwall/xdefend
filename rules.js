@@ -20,10 +20,14 @@
 /** @type {Rule[]} */
 export const RULES = [
   {
-    // data-exposure: secret and repository files (an app never serves these; scanners ask for them first)
+    // data-exposure: secret and repository files (an app never serves these; scanners ask for them first). Structural,
+    // not a list of names: any dot-file or dot-directory path segment (tool config, credentials and repository
+    // metadata all live in them), except /.well-known/ (RFC 8615) and /.netlify/ (Netlify Functions' own route); plus
+    // private-key and keystore file names. Read on the path as decoded once and once more (double encoding), with
+    // backslash as a separator. See secretPath below.
     id: "probe.secret-file", family: "data-exposure",
-    title: "a request for a secret or repository file (.env, .git, .aws, .ssh, .htpasswd, .npmrc, .pgpass)",
-    test: (c) => /(^|\/)\.(env|git|aws|ssh|htpasswd|npmrc|pgpass)(\/|\.|$)/i.test(c.path),
+    title: "a request for a dot-file or dot-directory (other than /.well-known/), or a private-key or keystore file",
+    test: (c) => secretPath(c.path),
   },
   // ---- injection (money and data): checked in the path and query only, never in bodies (a code-sharing or support
   //      app legitimately carries code in bodies; a URL never needs these shapes)
@@ -56,12 +60,17 @@ export const RULES = [
   },
   {
     id: "ssrf.metadata-host", family: "injection",
-    title: "a cloud metadata address in the URL or body (the usual first step of server-side request forgery)",
+    title: "a cloud metadata or link-local address in the URL or body, in any IPv4 or IPv6 spelling (the usual first step of server-side request forgery)",
     // the literal forms, plus every URL-like substring parsed by the WHATWG URL parser (it normalizes decimal,
     // hex and octal IPv4, IPv6 forms, user-info tricks and a trailing dot) and its host compared to the metadata hosts.
+    // IP parsing, not a list of spellings: a URL's host is parsed as an address (IPv4 in any inet_aton form, IPv6 with
+    // embedded IPv4: mapped, compatible, NAT64) and matched against ranges: link-local 169.254.0.0/16 (where the
+    // metadata and container-credential endpoints live), fd00:ec2::/32 and the metadata addresses below. Outside a
+    // URL, an IP-shaped token (dotted, 0x-hex, or IPv6) is parsed too and matched against the exact metadata addresses
+    // only (a bare decimal number is never read as an address: it is an order id far more often).
     // read per unit (the path, each decoded query key and value, each string of the parsed body), every URL
     // start on its own, the authority to its real end, and %-encoded or non-ASCII hosts parsed too (see ssrfHit)
-    test: (c) => METADATA_LITERAL.test(pq(c) + " " + c.body) || ssrfHit(c),
+    test: (c) => bareHit(pq(c) + " " + c.body) || ssrfHit(c),
   },
   {
     id: "xss.script-tag", family: "injection",
@@ -128,8 +137,21 @@ const JWT_HEADER_MAX = 12_288;
 const URL_PARSE_MAX = 256;
 const TRAVERSAL = /\.\.\/\.\.(?:\/|$)|\/etc\/(?:passwd|shadow)\b|\/windows\/win\.ini\b/i;
 const OVERLONG = /%c[01]%[89ab][0-9a-f]|%e0%[89][0-9a-f]%[89ab][0-9a-f]|%f0%8[0-9a-f]%[89ab][0-9a-f]|%u00[0-7][0-9a-f]/i;
-const METADATA_LITERAL = /169\.254\.169\.254|\bmetadata\.google\.internal\b|\[?fd00:ec2::254\]?|\b0xa9fea9fe\b|\b0251\.0376\.0251\.0376\b/i;
-const METADATA_HOSTS = new Set(["169.254.169.254", "metadata.google.internal", "metadata", "[fd00:ec2::254]", "[::ffff:a9fe:a9fe]", "[::a9fe:a9fe]"]);
+
+// ---- the SSRF rule's address ranges, written as addresses and parsed once at load
+/** cloud metadata host names a URL can carry (a name, so IP parsing cannot see it): Google Cloud's, its short form,
+ *  and the name AWS resolves to its instance metadata service. */
+const METADATA_NAMES = new Set(["metadata.google.internal", "metadata", "instance-data"]);
+const METADATA_NAME_TEXT = /\bmetadata\.google\.internal\b/i;
+/** exact metadata and credential endpoints: AWS / Google Cloud / Azure / Oracle and others' instance metadata, the
+ *  AWS ECS task credentials endpoint, the AWS EKS Pod Identity agent, Alibaba Cloud's metadata service. */
+const METADATA_V4 = new Set(["169.254.169.254", "169.254.170.2", "169.254.170.23", "100.100.100.200"].map((a) => parseV4(a)));
+/** in a URL's host the whole link-local range counts (every address in it is the local machine's own link). */
+const LINK_LOCAL_V4 = cidrV4("169.254.0.0/16");
+/** AWS's IPv6 instance metadata service address, and the range AWS reserves around it (in a URL's host). */
+const METADATA_V6 = parseV6("fd00:ec2::254");
+const METADATA_V6_NET = "fd00:ec2::/32";
+const V6_NET = parseV6(METADATA_V6_NET.split("/")[0]), V6_NET_BITS = Number(METADATA_V6_NET.split("/")[1]);
 const JWT_SEGMENT = new RegExp(`[A-Za-z0-9_\\-+/=]{0,${JWT_HEADER_MAX + 1}}`, "y");
 // a URL start: scheme:// (any scheme, backslashes too), a protocol-relative // after a delimiter, or a special scheme
 // with no slashes at all ("http:2852039166" is http://2852039166/ to the WHATWG parser)
@@ -202,7 +224,7 @@ function markInUrl(u) {
 function ssrfHit(c) {
   let parses = 0;
   for (const raw of ssrfUnits(c)) {
-    if (METADATA_LITERAL.test(raw)) return true;  // the literal forms in every unit (a body past maxBody too)
+    if (bareHit(raw)) return true;  // IP-shaped tokens and metadata names in every unit (a body past maxBody too)
     if (raw.length < 3 || (raw.indexOf(":") < 0 && raw.indexOf("/") < 0 && raw.indexOf("\\") < 0)) continue;
     const u = /[\t\n\r]/.test(raw) ? raw.replace(/[\t\n\r]/g, "") : raw;  // the parser drops these anywhere in a URL
     if (u.indexOf(MARK) >= 0 && markInUrl(u)) return true;
@@ -221,11 +243,126 @@ function ssrfHit(c) {
       }
       const authority = u.slice(from, to);
       const host = authority.slice(authority.lastIndexOf("@") + 1);
-      if (!/[0-9[%]|metadata/i.test(host) && !/[^\x00-\x7f]/.test(host)) continue;
+      if (!/[0-9[%]|metadata|instance-data/i.test(host) && !/[^\x00-\x7f]/.test(host)) continue;
       if (++parses > URL_PARSE_MAX) return true;
       let h;
       try { h = new URL("http://" + authority + "/").hostname.toLowerCase(); } catch { continue; }
-      if (METADATA_HOSTS.has(h.endsWith(".") ? h.slice(0, -1) : h)) return true;
+      if (hostHit(h.endsWith(".") ? h.slice(0, -1) : h)) return true;
+    }
+  }
+  return false;
+}
+
+/** an IPv4 address the way URL parsers and inet_aton read it: 1 to 4 parts, each decimal, 0-octal or 0x-hex, the
+ *  last part filling the remaining bytes (169.254.43518, 2852039166), a trailing dot allowed. The 32-bit value, or -1. */
+export function parseV4(s) {
+  if (s.endsWith(".")) s = s.slice(0, -1);
+  const parts = s.split(".");
+  if (!parts.length || parts.length > 4) return -1;
+  const n = [];
+  for (const p of parts) {
+    if (/^0x[0-9a-f]{0,8}$/i.test(p)) n.push(p.length > 2 ? parseInt(p.slice(2), 16) : 0);
+    else if (/^0[0-7]{1,11}$/.test(p)) n.push(parseInt(p, 8));
+    else if (/^(?:0|[1-9][0-9]{0,9})$/.test(p)) n.push(Number(p));
+    else return -1;
+  }
+  const last = n.pop();
+  if (n.some((x) => x > 255) || last >= 2 ** (8 * (4 - n.length))) return -1;
+  return n.reduce((acc, x, i) => acc + x * 2 ** (8 * (3 - i)), 0) + last;
+}
+function cidrV4(c) { const [a, bits] = c.split("/"); const size = 2 ** (32 - Number(bits)); const base = parseV4(a); return (v) => v >= base && v < base + size; }
+/** an IPv6 address (brackets and a zone id allowed, an embedded dotted IPv4 tail too) as 8 numbers, or null. */
+export function parseV6(s) {
+  if (s.startsWith("[") && s.endsWith("]")) s = s.slice(1, -1);
+  const z = s.indexOf("%");
+  if (z >= 0) s = s.slice(0, z);
+  if (s.length > 45 || s.indexOf(":") < 0) return null;
+  const d = /:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(s);
+  if (d) {
+    const o = d[1].split(".").map(Number);
+    if (o.some((x) => x > 255)) return null;
+    s = s.slice(0, d.index + 1) + ((o[0] << 8) | o[1]).toString(16) + ":" + ((o[2] << 8) | o[3]).toString(16);
+  }
+  const halves = s.split("::");
+  if (halves.length > 2) return null;
+  const head = halves[0] ? halves[0].split(":") : [];
+  const rest = halves.length === 2 ? (halves[1] ? halves[1].split(":") : []) : [];
+  if (halves.length === 2 && head.length + rest.length > 7) return null;
+  const groups = halves.length === 2 ? [...head, ...Array(8 - head.length - rest.length).fill("0"), ...rest] : head;
+  if (groups.length !== 8 || groups.some((g) => !/^[0-9a-f]{1,4}$/i.test(g))) return null;
+  return groups.map((g) => parseInt(g, 16));
+}
+/** the IPv4 address an IPv6 address carries: IPv4-mapped (::ffff:a.b.c.d), IPv4-translated (::ffff:0:a.b.c.d),
+ *  IPv4-compatible (::a.b.c.d) or NAT64 (64:ff9b::a.b.c.d); else -1. */
+function embeddedV4(g) {
+  const zero = (a, b) => g.slice(a, b).every((x) => x === 0);
+  const v4 = g[6] * 65536 + g[7];
+  if (zero(0, 5) && g[5] === 0xffff) return v4;
+  if (zero(0, 4) && g[4] === 0xffff && g[5] === 0) return v4;
+  if (zero(0, 6)) return v4;
+  if (g[0] === 0x64 && g[1] === 0xff9b && zero(2, 6)) return v4;
+  return -1;
+}
+function inV6Net(g) {
+  for (let bit = 0; bit < V6_NET_BITS; bit += 16) {
+    const take = Math.min(16, V6_NET_BITS - bit), i = bit / 16, mask = (0xffff << (16 - take)) & 0xffff;
+    if ((g[i] & mask) !== (V6_NET[i] & mask)) return false;
+  }
+  return true;
+}
+/** a URL's host (as the WHATWG parser normalized it): a metadata name, or an address in a metadata range. */
+function hostHit(h) {
+  if (METADATA_NAMES.has(h)) return true;
+  if (h.startsWith("[")) {
+    const g = parseV6(h);
+    if (!g) return false;
+    if (inV6Net(g)) return true;
+    const v4 = embeddedV4(g);
+    return v4 >= 0 && (LINK_LOCAL_V4(v4) || METADATA_V4.has(v4));
+  }
+  const v4 = parseV4(h);
+  return v4 >= 0 && (LINK_LOCAL_V4(v4) || METADATA_V4.has(v4));
+}
+/** outside a URL: every IP-shaped token (dotted IPv4, 0x-hex IPv4, IPv6 with an optional port) is parsed and matched
+ *  against the exact metadata addresses; a bare decimal number is never read as an address. Linear: one pass of a
+ *  bounded token scan, each token parsed once. */
+const IP_TOKEN = /[0-9a-fx.:[\]]{3,64}/gi;
+function bareHit(u) {
+  if (METADATA_NAME_TEXT.test(u)) return true;
+  IP_TOKEN.lastIndex = 0;
+  let m;
+  while ((m = IP_TOKEN.exec(u))) {
+    let t = m[0];
+    if (!/[0-9]/.test(t)) continue;
+    if (t.startsWith("[")) { const e = t.indexOf("]"); t = e > 0 ? t.slice(1, e) : t.slice(1); }
+    const colons = t.split(":").length - 1;
+    if (colons >= 2) {
+      const g = parseV6(t);
+      if (!g) continue;
+      if (g.every((x, i) => x === METADATA_V6[i])) return true;
+      const v4 = embeddedV4(g);
+      if (v4 >= 0 && METADATA_V4.has(v4)) return true;
+      continue;
+    }
+    t = t.replace(/^[:.]+/, "").replace(/:[0-9]{1,5}$/, "");
+    if (t.indexOf(":") >= 0 || (t.indexOf(".") < 0 && !/^0x/i.test(t))) continue;
+    const v4 = parseV4(t);
+    if (v4 >= 0 && METADATA_V4.has(v4)) return true;
+  }
+  return false;
+}
+
+/** the secret-file rule: a dot-file or dot-directory segment (not '.', '..', '.well-known' or '.netlify'), or a
+ *  private-key or keystore file name, in the path decoded once (c.path) or once more (double encoding); '\' counts as
+ *  a separator, as some servers treat it. */
+const DOT_SEGMENT_OK = new Set([".", "..", ".well-known", ".netlify"]);
+const KEY_FILE = /^(?:id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|(?:privkey|private|private[-_]key)\.(?:pem|key)|(?:server|client)\.key|.+\.(?:p12|pfx|jks|keystore|kdbx|ppk|tfstate)(?:\.backup)?)$/i;
+function secretPath(p) {
+  const twice = lenientDecode(p);
+  for (const v of twice === p ? [p] : [p, twice]) {
+    for (const seg of v.split(/[\/\\]/)) {
+      if (seg.charCodeAt(0) === 46 && !DOT_SEGMENT_OK.has(seg.toLowerCase())) return true;
+      if (KEY_FILE.test(seg)) return true;
     }
   }
   return false;

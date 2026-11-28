@@ -1,31 +1,36 @@
 // Xtarwall live-defense guard: the piece the CUSTOMER mounts in THEIR OWN app. Plain JavaScript, no
-// dependencies, Web Crypto + fetch only: the same file runs in Node 20+ (Express, Connect, node:http) and in a
-// Cloudflare Worker. Copy guard.js and rules.js into your app (and client.js if you also plant decoys).
+// dependencies and no network code: the same file runs in Node 20+ (Express, Connect, node:http) and in a Cloudflare
+// Worker. Copy guard.js and rules.js into your app (and client.js if you also plant decoys).
 // Guide: README.md.
 //
 // What it does, and nothing more:
 //   - every request is checked HERE, against the rules in rules.js, inside the same request. No request body ever
 //     leaves your app.
 //   - a match in "block" mode is answered 403 on that request (your handler never runs); in "observe" mode (the
-//     default) the request goes through untouched. Either way, when a console is configured, a minimal signed event
-//     (rule id, action, count, method, path without query, IP / ASN / country, user agent, time) goes to your console,
-//     which groups events by source into incidents, seals new incidents into your ledger and mails your owners and
-//     admins.
+//     default) the request goes through untouched. Either way, when a console reporter is plugged in, a minimal event
+//     (rule id, action, method, path without query, IP / ASN / country, user agent) is handed to it; the reporter signs
+//     it and sends it to your console, which groups events by source into incidents, seals new incidents into your
+//     ledger and mails your owners and admins.
 //   - in block mode, a source that keeps matching (rateLimit, default 10 matches in 60 s) gets 429 on every request
 //     for holdSeconds (default 60), and a source that touched one of your decoys (client.js), or that your console
 //     lists in its signed pull (decoy touchers and sources another of your guards blocked), gets 403 for
 //     blockSeconds (default 600). One ordinary rule match never locks a source out.
-//   - it never contacts the attacker or anyone else: the only traffic is your guard talking to your console.
-// Local-only mode: leave out consoleUrl, orgId and tripKey, all three (giving only some of them is an error). Rule
-// matching, observe and block, the 403 and 429 answers, the local block and rate-limit tables and decoys you pass in
-// work as described here, and the guard makes NO network call of any kind: no event, no pull, and it never calls
-// decoys.report. The mode is your local `mode` option alone (observe unless you set it); nothing can switch it from
-// outside. guard.local is true in this mode. With a console configured, everything below holds as written.
-// Failure of the console never breaks your app: reports and pulls never sit in the request path (fire and forget,
-// waitUntil in a Worker), every call has a timeout, at most maxInFlight run at once, repeats are coalesced into one
-// event with a count, and any error inside the guard lets the request through (onError is told).
-// The console's answers are HMAC-signed; an answer that does not verify is ignored, so the console URL cannot be used
-// by anyone else to switch your guard to block mode or to get a user blocked. allowBlock: false = never block, whatever
+//   - it never contacts the attacker or anyone else.
+// Least privilege: this file has no network code at all, so on its own it cannot send anything anywhere. Without a
+// reporter (the default) the guard is local-only: rule matching, observe and block, the 403 and 429 answers, the local
+// block and rate-limit tables and decoys you pass in work as described here, nothing leaves the process, and it never
+// calls decoys.report. The mode is your local `mode` option alone (observe unless you set it); nothing can switch it
+// from outside. guard.local is true in this mode. Reporting to a console is an optional plug-in you pass in as
+// `reporter` (createConsoleReporter from the separate @xtarwall/xdefend-console package): the only code that talks to
+// the network, in a package you can audit on its own or leave out. The console options (consoleUrl, orgId, tripKey,
+// fetch) given to the guard itself are refused, with a pointer to the plug-in, so a console is never silently dropped.
+// Failure of the console never breaks your app: reporter calls never sit in the request path (fire and forget,
+// waitUntil in a Worker), the reporter gives every call a timeout, runs at most maxInFlight at once and coalesces
+// repeats into one event with a count, and any error inside the guard or the reporter lets the request through
+// (onError is told). The console's answers are HMAC-signed; the reporter hands the guard only an answer that verifies,
+// so the console URL cannot be used by anyone else to switch your guard to block mode or to get a user blocked, and the
+// guard bounds whatever a reporter hands it (a mode of "observe" or "block" only, only CONSOLE_TOGGLES switched off, at
+// most 1,000 blocks per answer, each at most a day). allowBlock: false = never block, whatever
 // the console says. The source IP is req.ip (Express: the socket address unless YOU set "trust proxy", ideally as a hop
 // count), else the socket address; on a Worker, Cloudflare's own cf-connecting-ip. X-Forwarded-For is read only when you
 // set proxyHops (the number of proxies you run in front of the app), and then from the RIGHT: the address your
@@ -44,16 +49,6 @@
 
 import { RULES, CONSOLE_TOGGLES, requestContext, matchRules } from "./rules.js";
 
-const enc = new TextEncoder();
-const hex = (buf) => Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
-function b64urlToBytes(s) {
-  const b64 = s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4);
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-function hexToBytes(h) { const out = new Uint8Array(h.length / 2); for (let i = 0; i < out.length; i++) out[i] = parseInt(h.slice(i * 2, i * 2 + 2), 16); return out; }
 const IP_RE = /^[0-9a-fA-F:.]{2,45}$/;
 /** the key a source is blocked and counted by: IPv4 as is; IPv4-mapped IPv6 as its IPv4; other IPv6 as its /64. */
 export function sourceKey(ip) { return sourceKeys(ip)?.[0]; }
@@ -103,41 +98,36 @@ class MinHeap {
     return top;
   }
 }
-export const DEFEND_KEY_CONTEXT = "dh-defend-v1";
-export const DEFEND_SIGNATURE_HEADER = "x-xtarwall-defend-signature";
-const TOLERANCE_S = 300;
 const NET_CAP = 64;       // at most this many COUNTING entries per /24 (IPv6: /64s per /48) ...
 const WIDE_CAP = 1024;    // ... and per /16 (IPv6 /32); past it, the network's own least-recently-used entry makes room
 const clamp = (v, d, lo, hi) => { const n = Number(v); return Number.isFinite(n) ? Math.max(lo, Math.min(n, hi)) : d; };
 
 /**
- * consoleUrl, orgId and tripKey: all three (console mode) or none (local-only mode, no network call of any kind).
- * @param {{ consoleUrl?: string, orgId?: string, tripKey?: string, mode?: "observe"|"block", allowBlock?: boolean,
+ * No reporter = local-only mode (no network call of any kind). reporter = createConsoleReporter(...) from
+ * @xtarwall/xdefend-console (or any object with attach, event, tick, pull and drain).
+ * @param {{ reporter?: { attach: Function, event: Function, tick: Function, pull: Function, drain: Function },
+ *   mode?: "observe"|"block", allowBlock?: boolean,
  *   disable?: string[], rules?: object[], decoys?: { inspect: Function, report: Function },
  *   blockSeconds?: number, rateLimit?: { matches: number, perSeconds: number, holdSeconds: number } | false,
- *   pullSeconds?: number, timeoutMs?: number, maxInFlight?: number, coalesceMs?: number,
  *   inspectBody?: boolean, ipOf?: (req: any) => string | undefined, workerInspectBody?: boolean, maxBody?: number,
- *   fetch?: typeof fetch, now?: () => number, onError?: (e: unknown) => void }} opts
+ *   now?: () => number, onError?: (e: unknown) => void }} opts
  */
 export function createLiveGuard(opts = {}) {
   if (!opts || typeof opts !== "object") throw new Error("live guard: options must be an object");
   // a snapshot of the caller's OWN options on a null prototype: an inherited (polluted) property can never configure
-  // a console, switch the mode or replace a callback
+  // a reporter, switch the mode or replace a callback
   const o = Object.assign(Object.create(null), opts);
-  // the console settings go together: all three = console mode, none = local-only mode. Only undefined / null count as
-  // left out, so an empty value (an unset variable read as "") is refused rather than silently meaning local-only.
-  const given = ["consoleUrl", "orgId", "tripKey"].filter((k) => o[k] !== undefined && o[k] !== null);
-  if (given.length !== 0 && given.length !== 3) throw new Error(`live guard: consoleUrl, orgId and tripKey go together (got only ${given.join(", ")}); give all three for a console, or none for local-only mode`);
-  const local = given.length === 0;
-  let tripBytes = null, eventUrl = null, pullUrl = null;
-  if (!local) {
-    if (typeof o.consoleUrl !== "string" || !/^https?:\/\/[^\s/]+(\/[^\s]*)?$/.test(o.consoleUrl)) throw new Error("live guard: consoleUrl must be https://<your console>");
-    if (typeof o.orgId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(o.orgId)) throw new Error("live guard: orgId must be a UUID");
-    tripBytes = b64urlToBytes(String(o.tripKey));
-    if (tripBytes.length < 32) throw new Error("live guard: tripKey must be at least 32 bytes (base64url, from the console)");
-    const base = o.consoleUrl.replace(/\/+$/, "");
-    eventUrl = `${base}/api/defend/event`; pullUrl = `${base}/api/defend/pull`;
+  // the console settings live in the plug-in: given here, they are refused rather than silently meaning local-only
+  const given = ["consoleUrl", "orgId", "tripKey", "fetch"].filter((k) => o[k] !== undefined && o[k] !== null);
+  if (given.length) throw new Error(`live guard: ${given.join(", ")} belong to the console plug-in: pass reporter: createConsoleReporter({ consoleUrl, orgId, tripKey }) from @xtarwall/xdefend-console, or leave them out for local-only mode`);
+  // a reporter is an object with all five methods; anything else given (an empty value too) is refused
+  let reporter = null;
+  if (o.reporter !== undefined && o.reporter !== null) {
+    const r = o.reporter;
+    if (!r || typeof r !== "object" || !["attach", "event", "tick", "pull", "drain"].every((m) => typeof r[m] === "function")) throw new Error("live guard: reporter must be createConsoleReporter(...) (an object with attach, event, tick, pull and drain)");
+    reporter = r;
   }
+  const local = reporter === null;
   const localMode = o.mode === "block" ? "block" : "observe";
   const allowBlock = o.allowBlock !== false;
   const off = new Set(o.disable || []);
@@ -145,14 +135,8 @@ export function createLiveGuard(opts = {}) {
   const decoys = o.decoys || null;
   const blockMs = clamp(o.blockSeconds, 600, 0, 86_400) * 1000;
   const rl = o.rateLimit === false ? null : { matches: clamp(o.rateLimit?.matches, 10, 2, 10_000), perMs: clamp(o.rateLimit?.perSeconds, 60, 1, 3600) * 1000, holdMs: clamp(o.rateLimit?.holdSeconds, 60, 1, 3600) * 1000 };
-  const pullMs = clamp(o.pullSeconds, 30, 0, 3600) * 1000;
-  const timeoutMs = clamp(o.timeoutMs, 3000, 100, 30_000);
-  const maxInFlight = clamp(o.maxInFlight, 16, 1, 256);
-  const coalesceMs = clamp(o.coalesceMs, 5000, 0, 60_000);
   const bodyOpts = { inspectBody: o.inspectBody !== false, maxBody: o.maxBody };
   const workerBodyOpts = { inspectBody: o.workerInspectBody === true, maxBody: o.maxBody };
-  // local-only mode never fetches: no fetch function is even kept
-  const doFetch = local ? null : (o.fetch || ((...a) => fetch(...a)));
   // a non-finite clock reading counts as the last finite one, so NaN can never end a hold
   const clock = o.now || (() => Date.now());
   let lastNow = 0;
@@ -176,6 +160,8 @@ export function createLiveGuard(opts = {}) {
     : proxyHops > 0 ? (req) => fromXff(req) || req.socket?.remoteAddress
     : (req) => req.ip || req.socket?.remoteAddress;
   const safe = (p) => Promise.resolve(p).catch((e) => { onError(e); });
+  /** one reporter call: a throw or a rejection never reaches the request (onError is told). */
+  const fire = (f) => { try { const p = f(); return p && typeof p.then === "function" ? safe(p) : null; } catch (e) { onError(e); return null; } };
 
   let consoleMode = null;           // the mode from the last VERIFIED console answer
   let consoleOff = new Set();        // the rules the org switched off in its console (CONSOLE_TOGGLES only), last VERIFIED pull
@@ -192,15 +178,6 @@ export function createLiveGuard(opts = {}) {
   const counts = new Map();
   const nets = new Map();
   const bucket = { tokens: 0, at: 0 };  // the overflow bucket (invariant 4), filled on first use
-  const entries = new Map();         // rule|action|ip -> coalescing entry
-  let inFlight = 0, lastPull = -Infinity, pulling = null;
-
-  let keyP = null;
-  const key = () => (keyP ??= (async () => {
-    const trip = await crypto.subtle.importKey("raw", tripBytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-    const derived = await crypto.subtle.sign("HMAC", trip, enc.encode(DEFEND_KEY_CONTEXT));
-    return crypto.subtle.importKey("raw", derived, { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
-  })());
 
   const mode = () => (!allowBlock ? "observe" : (consoleMode ?? localMode));
   /** room for one new block in a full table (never wipe the table; O(log n), no scan): an expired
@@ -294,96 +271,26 @@ export function createLiveGuard(opts = {}) {
     return tokens >= 1 ? 0 : Math.ceil(((1 - tokens) * rl.perMs) / rl.matches);
   }
 
-  /** verify a console answer (signature over the exact body, inside ±5 minutes, our org) and apply it. */
-  async function applyAnswer(res) {
-    const sig = typeof res.headers?.get === "function" ? res.headers.get(DEFEND_SIGNATURE_HEADER) : null;
-    const m = /^t=(\d{1,12}),v1=([0-9a-f]{64})$/.exec(sig || "");
-    if (!m) return null;
-    const t = Number(m[1]);
-    if (Math.abs(now() / 1000 - t) > TOLERANCE_S) return null;
-    const text = await res.text();
-    if (text.length > 1_000_000) return null;
-    const ok = await crypto.subtle.verify("HMAC", await key(), hexToBytes(m[2]), enc.encode(`${t}.${text}`));
-    if (!ok) return null;
-    let j; try { j = JSON.parse(text); } catch { return null; }
-    if (!j || j.orgId !== o.orgId) return null;
+  /** apply a console answer the reporter verified (signature, time window, org). The guard still bounds it: only
+   *  "observe" or "block" as a mode, only CONSOLE_TOGGLES switched off, at most 1,000 blocks, each at most a day. */
+  function applyConsole(j) {
+    if (!j || typeof j !== "object") return;
     if (j.mode === "observe" || j.mode === "block") consoleMode = j.mode;
     if (Array.isArray(j.disable)) consoleOff = new Set(j.disable.filter((id) => CONSOLE_TOGGLES.includes(id)));
     if (Array.isArray(j.block)) {
       const ms = clamp(j.blockSeconds, 600, 1, 86_400) * 1000;
       for (const ip of j.block.slice(0, 1000)) if (typeof ip === "string") blockIp(ip, ms);
     }
-    return j;
   }
-  /** one signed POST to the console; resolves to its status (0 = unreachable / timed out). Never throws. */
-  async function post(url, obj) {
-    if (local) return 0;  // unreachable in local-only mode (queue and maybePull return first); kept as a second wall
-    const body = JSON.stringify(obj);
-    const t = Math.floor(now() / 1000);
-    try {
-      const mac = hex(await crypto.subtle.sign("HMAC", await key(), enc.encode(`${t}.${body}`)));
-      const signal = typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined;
-      const res = await doFetch(url, { method: "POST", headers: { "content-type": "application/json", [DEFEND_SIGNATURE_HEADER]: `t=${t},v1=${mac}` }, body, signal });
-      if (res.status === 200) { try { await applyAnswer(res); } catch (e) { onError(e); } }
-      return res.status;
-    } catch (e) { onError(e); return 0; }
-  }
-
-  const later = (ms) => new Promise((r) => { const h = setTimeout(r, ms); if (typeof h === "object" && h && typeof h.unref === "function") h.unref(); });
-  /** send `n` events of entry `e` now; on 429 / 5xx / unreachable the count goes back to the entry (up to 3 times). */
-  async function send(e, n) {
-    if (inFlight >= maxInFlight) { e.pending += n; schedule(e); return; }
-    inFlight++;
-    let status = 0;
-    try {
-      status = await post(eventUrl, {
-        v: 1, orgId: o.orgId, eventId: crypto.randomUUID(), ruleId: e.ruleId, action: e.action, count: n, observedAt: new Date(e.firstAt).toISOString(),
-        source: { ip: e.info.ip || undefined, asn: typeof e.info.asn === "number" ? e.info.asn : undefined, country: e.info.country || undefined, userAgent: e.info.userAgent || undefined, method: e.info.method || undefined, path: e.info.path },
-      });
-    } finally { inFlight--; }
-    if (status === 429 || status === 0 || status >= 500) {
-      if (++e.retries <= 3) { e.pending += n; schedule(e, 1000 * 2 ** e.retries); } else onError(new Error(`live guard: event not accepted (status ${status}); ${n} dropped`));
-    } else if (status !== 200) onError(new Error(`live guard: event refused (status ${status})`));
-  }
-  function schedule(e, minMs = 0) {
-    if (e.timer) return e.timer;
-    const wait = Math.max(minMs, e.sentAt + coalesceMs - now(), 0);
-    e.timer = later(wait).then(() => { e.timer = null; return flush(e); });
-    return e.timer;
-  }
-  function flush(e) {
-    if (e.pending > 0) { const n = e.pending; e.pending = 0; e.sentAt = now(); e.firstAt = e.sentAt; return send(e, n).then(() => schedule(e)); }
-    entries.delete(e.k);
-    return undefined;
-  }
-  /** report one match: the first of a (rule, action, source) is sent at once, repeats within coalesceMs ride along later as a count. */
-  function queue(ruleId, action, info) {
-    if (local) return undefined;  // local-only mode: no events
-    const k = `${ruleId}|${action}|${info.ip || "-"}`;
-    let e = entries.get(k);
-    if (!e) {
-      if (entries.size >= 5000) { onError(new Error("live guard: too many distinct sources waiting; event dropped")); return undefined; }
-      e = { k, ruleId, action, info, pending: 0, retries: 0, timer: null, sentAt: now(), firstAt: now() };
-      entries.set(k, e);
-      const p = send(e, 1);
-      return p.then(() => schedule(e));  // closes the entry (or flushes what came in meanwhile) after coalesceMs
-    }
-    e.pending++;
-    return schedule(e);
-  }
-  function maybePull() {
-    if (local || !pullMs || pulling || now() - lastPull < pullMs) return undefined;
-    lastPull = now();
-    pulling = post(pullUrl, { v: 1, orgId: o.orgId, kind: "pull" }).finally(() => { pulling = null; });
-    return pulling;
-  }
+  // the reporter gets the only way to apply an answer, once, here; it is never exposed on the guard
+  if (reporter) reporter.attach(Object.freeze({ apply: (j) => { try { applyConsole(j); } catch (e) { onError(e); } }, onError }));
 
   /** decide one request. info = { method, url, headers, ip, asn?, country?, body? }. Never throws.
    *  @returns {Promise<{ respond: null | { status: number, text: string, headers?: object }, tasks: Promise<unknown>[], rule: string | null }>} */
   async function decide(info, bodyOpt = bodyOpts) {
     const tasks = [];
     try {
-      const p = maybePull(); if (p) tasks.push(safe(p));
+      const p = reporter ? fire(() => reporter.tick()) : null; if (p) tasks.push(p);
       const blocking = mode() === "block";
       if (blocking && isBlocked(info.ip)) return { respond: { status: 403, text: "Forbidden" }, tasks, rule: null };
       const wait = blocking ? limitedFor(info.ip) : 0;
@@ -393,7 +300,7 @@ export function createLiveGuard(opts = {}) {
         try { hit = await decoys.inspect(info); } catch (e) { onError(e); }
         if (hit) {
           blockIp(info.ip, blockMs);
-          if (!local) tasks.push(safe(decoys.report(hit.decoyId, info)));  // local-only mode: nothing is reported
+          if (reporter) { const t = fire(() => decoys.report(hit.decoyId, info)); if (t) tasks.push(t); }  // local-only mode: nothing is reported
           return { respond: hit.kind === "route" ? { status: 404, text: "Not Found" } : { status: 401, text: "Unauthorized" }, tasks, rule: null };
         }
       }
@@ -402,8 +309,10 @@ export function createLiveGuard(opts = {}) {
       if (!r) return { respond: null, tasks, rule: null };
       const action = blocking ? "blocked" : "observed";
       const path = (ctx.path.startsWith("/") ? ctx.path : "/").replace(/[^!-~]/g, "").slice(0, 512) || "/";
-      const q = queue(r.id, action, { ip: info.ip, asn: info.asn, country: info.country, userAgent: ctx.header("user-agent").slice(0, 512), method: ctx.method, path });
-      if (q) tasks.push(safe(q));
+      if (reporter) {
+        const q = fire(() => reporter.event(r.id, action, { ip: info.ip, asn: info.asn, country: info.country, userAgent: ctx.header("user-agent").slice(0, 512), method: ctx.method, path }));
+        if (q) tasks.push(q);
+      }
       if (!blocking) return { respond: null, tasks, rule: r.id };
       noteMatch(info.ip);
       return { respond: { status: 403, text: "Forbidden" }, tasks, rule: r.id };
@@ -439,9 +348,9 @@ export function createLiveGuard(opts = {}) {
       return new Response(d.respond.text, { status: d.respond.status, headers: { "content-type": "text/plain", ...(d.respond.headers || {}) } });
     };
   }
-  /** wait for every report still queued or in flight (tests; a graceful shutdown). */
-  async function drain() { for (let i = 0; i < 50 && (entries.size || inFlight || pulling); i++) { await Promise.all([...entries.values()].map((e) => e.timer).concat(pulling ? [pulling] : [])); await later(5); } }
-  return { local, decide, express, worker, mode, isBlocked, consoleDisabled: () => [...consoleOff], pull: () => { lastPull = -Infinity; return maybePull() ?? pulling; }, drain,
+  /** wait for every report the reporter still has queued or in flight (tests; a graceful shutdown). */
+  async function drain() { if (reporter) { try { await reporter.drain(); } catch (e) { onError(e); } } }
+  return { local, decide, express, worker, mode, isBlocked, consoleDisabled: () => [...consoleOff], pull: () => (reporter ? fire(() => reporter.pull()) : null), drain,
     sources: () => ({ blocked: blocked.size, held: holds.size, counting: counts.size, networks: nets.size, heapNodes: blockHeap.size, overflowTokens: bucket.tokens }),
     isHeld: (ip) => { const k = sourceKey(ip); const h = k ? holds.get(k) : undefined; return h !== undefined && h > now(); },
     rules: rules.map((r) => r.id) };

@@ -1,0 +1,59 @@
+// Type declarations for @xtarwall/xdefend-console, written by hand from console.js. The reporter shapes match
+// LiveReporter and DecoyReporter in @xtarwall/xdefend's typings.
+
+export interface ConsoleReporterOptions {
+  /** https://<your console> */
+  consoleUrl: string;
+  /** your organization id (UUID) */
+  orgId: string;
+  /** base64url, at least 32 bytes; keep it on the server */
+  tripKey: string;
+  /** how often to pull mode and blocklist from the console (default 30; 0 = never) */
+  pullSeconds?: number;
+  /** per console call (default 3000) */
+  timeoutMs?: number;
+  /** console calls at once (default 16) */
+  maxInFlight?: number;
+  /** repeats of one (rule, action, source) within this window ride along as a count (default 5000) */
+  coalesceMs?: number;
+  fetch?: typeof fetch;
+  now?: () => number;
+  /** default: the guard's onError */
+  onError?: (e: unknown) => void;
+}
+
+export interface ConsoleReporter {
+  /** called once by the guard it is passed to (one reporter per guard) */
+  attach(sink: { apply(answer: { mode?: unknown; disable?: unknown; block?: unknown; blockSeconds?: unknown }): void; onError?(e: unknown): void }): void;
+  event(ruleId: string, action: string, source: { ip?: string; asn?: number; country?: string; userAgent?: string; method?: string; path: string }): Promise<unknown> | undefined;
+  tick(): Promise<unknown> | undefined;
+  pull(): Promise<unknown> | null;
+  drain(): Promise<void>;
+}
+
+export interface DecoyReporterOptions {
+  /** https://<your console>/api/decoy/trip */
+  reportUrl: string;
+  /** your organization id (UUID) */
+  orgId: string;
+  /** base64url, at least 32 bytes; keep it on the server */
+  tripKey: string;
+  fetch?: typeof fetch;
+  now?: () => number;
+  onError?: (e: unknown) => void;
+  /** retries of a report the console answers 429 / 5xx or cannot be reached (default 4, max 4) */
+  maxRetries?: number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+export interface DecoyReporter {
+  /** report one touch (signed); resolves to the console's HTTP status, or 0 when it could not be reached */
+  trip(decoyId: string, req: { method?: string; url?: string; path?: string; headers?: any; ip?: string; asn?: number; country?: string }): Promise<number>;
+}
+
+export declare function createConsoleReporter(opts: ConsoleReporterOptions): ConsoleReporter;
+export declare function createDecoyReporter(opts: DecoyReporterOptions): DecoyReporter;
+/** the live-defense key is HMAC-SHA256(trip key, DEFEND_KEY_CONTEXT) */
+export declare const DEFEND_KEY_CONTEXT: string;
+export declare const DEFEND_SIGNATURE_HEADER: string;
+export declare const DECOY_SIGNATURE_HEADER: string;

@@ -1,0 +1,80 @@
+# XDefend console plug-in (@xtarwall/xdefend-console)
+
+The optional console plug-in for [XDefend (`@xtarwall/xdefend`)](https://www.npmjs.com/package/@xtarwall/xdefend), the
+in-app request guard. It is **the only part of XDefend that talks to the network**: it signs and sends the guard's
+events and decoy touches to your Xtarwall Shield console, pulls the console's signed answers, and hands the guard only
+the answers whose signature verifies.
+
+Plain JavaScript, no dependencies, Web Crypto and `fetch`. One source file (`console.js`) plus a re-exporting
+`index.js`. Licence: Apache-2.0. Homepage: <https://xtarwall.com/security/>.
+
+## Why a separate package
+
+Least privilege. The guard decides every request locally and needs no network, so `@xtarwall/xdefend` has no network
+code at all: on its own it can never send your data anywhere. Reporting is a separate capability you opt into by
+installing this package and passing it in (dependency injection). The code that talks to the network is this one
+file, which you can audit on its own, pin, or leave out.
+
+## Use
+
+```sh
+npm install @xtarwall/xdefend @xtarwall/xdefend-console
+```
+
+```js
+import { createLiveGuard, createDecoyGuard } from "@xtarwall/xdefend";
+import { createConsoleReporter, createDecoyReporter } from "@xtarwall/xdefend-console";
+
+const guard = createLiveGuard({
+  mode: "observe",
+  reporter: createConsoleReporter({
+    consoleUrl: process.env.XTARWALL_CONSOLE_URL,   // https://<your console>
+    orgId: process.env.XTARWALL_ORG_ID,             // UUID
+    tripKey: process.env.XTARWALL_TRIP_KEY,         // base64url, at least 32 bytes; server-side only
+  }),
+});
+
+const decoys = createDecoyGuard({
+  routes: [{ decoyId: "<decoy id>", path: "/admin-old" }],
+  reporter: createDecoyReporter({ reportUrl: process.env.XTARWALL_REPORT_URL, orgId: process.env.XTARWALL_ORG_ID, tripKey: process.env.XTARWALL_TRIP_KEY }),
+});
+```
+
+All three of `consoleUrl`, `orgId` and `tripKey` are required; an empty or malformed value throws. One reporter
+serves one guard (a second `attach` throws).
+
+## What it sends, and what it accepts
+
+- **Events** (`createConsoleReporter`): per match, at most one event per rule and source every `coalesceMs` (default
+  5 s; repeats ride along as a count), POSTed to `<consoleUrl>/api/defend/event`: the rule id, `observed` or
+  `blocked`, a count, the method, the path **without the query string**, the source IP (and ASN and country on a
+  Worker), the user agent and the time. No body, no query string, no cookies, no other headers.
+- **Pull**: every `pullSeconds` (default 30; `0` = never), a signed request to `<consoleUrl>/api/defend/pull`.
+- **Answers**: applied only if the `x-xtarwall-defend-signature` header verifies (HMAC-SHA256 over the exact body,
+  within 5 minutes, with the key `HMAC-SHA256(trip key, "dh-defend-v1")`) and the answer names your organization.
+  Anything else is ignored, so nobody else can use your console URL to switch your guard to block mode or get a user
+  blocked. The guard bounds what it applies even then (a mode of `observe` or `block`, only the console-switchable
+  rules, at most 1,000 blocks per answer, each at most a day).
+- **Decoy touches** (`createDecoyReporter`): ids, time and the request's IP / ASN / country / user agent / method /
+  path, POSTed to `reportUrl` with an `x-xtarwall-signature` HMAC; retried with backoff on `429`/`5xx` (at most 4
+  retries within about 20 seconds, at most 100 waiting, re-signed with the same trip id), then dropped with `onError`.
+
+It never sits in the request path: every call has a timeout (`timeoutMs`, default 3 s), at most `maxInFlight` (16)
+run at once, at most 5,000 sources wait to be sent, an event the console refuses with `429`/`5xx` is retried at most
+3 times, and any failure is reported to `onError` (the guard's, unless you pass one). It never contacts the source of
+a request or anyone else.
+
+## Tests
+
+```sh
+npm install --no-save @xtarwall/xdefend
+npm test
+```
+
+The guard tests (`test/defend-guard.test.js`) run the guard with this plug-in against a fake console that checks every
+signature: block and observe, signed and unsigned answers, decoys, the rate-limit invariants under floods, the console
+being down or hanging, and that the guard bounds whatever a reporter hands it.
+
+## Security
+
+See [SECURITY.md](SECURITY.md). Report vulnerabilities privately through a GitHub security advisory.
