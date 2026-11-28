@@ -1,4 +1,4 @@
-// Xtarwall decoy guard (DEF-2): the piece the CUSTOMER adds to THEIR OWN app. Plain JavaScript, no dependencies,
+// Xtarwall decoy guard: the piece the CUSTOMER adds to THEIR OWN app. Plain JavaScript, no dependencies,
 // Web Crypto + fetch only, so the same file runs in Node 20+ (Express or plain node:http) and in a Cloudflare Worker.
 // Copy it into your app as-is. Guide: README.md.
 //

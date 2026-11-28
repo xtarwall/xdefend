@@ -1,4 +1,4 @@
-// DEF-1: the live-defense rule set (rules.js). Zero-false-positive discipline: every rule has at
+// the live-defense rule set (rules.js). Zero-false-positive discipline: every rule has at
 // least one must-fire AND one must-not-fire fixture, and a corpus of ordinary requests matches no rule at all.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -8,6 +8,19 @@ import { FIXTURES, ORDINARY } from "./defend-fixtures.js";
 
 const ctxOf = (r                                                                                    ) =>
   requestContext({ method: r.method ?? "GET", url: r.url, headers: r.headers ?? {}, body: r.body }, { inspectBody: true });
+
+/** CPU time of fn on this thread, the least of 3 runs, in ms. Wall-clock time (the old measure) also counted time the
+ *  test was not even scheduled, so it failed on a loaded machine; a catastrophic backtrack burns CPU on every run, so
+ *  the least of three still catches it, while a one-off GC pause or descheduling cannot fail the test. */
+function cpuMs(fn               )         {
+  const usage = typeof (process       ).threadCpuUsage === "function" ? () => (process       ).threadCpuUsage() : () => process.cpuUsage();
+  let best = Infinity;
+  for (let i = 0; i < 3; i++) {
+    const a = usage(); fn(); const b = usage();
+    best = Math.min(best, (b.user - a.user + b.system - a.system) / 1000);
+  }
+  return best;
+}
 
 test("every shipped rule has must-fire and must-not-fire fixtures (and no fixture names an unknown rule)", () => {
   for (const id of RULE_IDS) {
@@ -42,33 +55,32 @@ test("the request context never throws and decodes once", () => {
   assert.equal(requestContext({ url: undefined, headers: undefined }       ).path, "/");
 });
 
-test("DEF-1b #4: no rule backtracks badly: 50 KB pathological inputs stay fast (direct and through the request context)", () => {
+test("no rule backtracks badly: 50 KB pathological inputs stay fast (direct and through the request context)", () => {
   const shapes = ["<a".repeat(25_000), "<a " + "x".repeat(50_000), "' or ".repeat(10_000), "union select ".repeat(4_000), "../".repeat(17_000),
     "%c0%ae".repeat(8_000), "http://".repeat(7_000), "http://1 ".repeat(5_500), "http://a.com/1 ".repeat(3_300), "//".repeat(25_000), "a".repeat(50_000), " ".repeat(50_000), `"amount": ` + " ".repeat(50_000),
-    // DEF-1c: the URL-start scan, the slash-less form, the tag tokenizer and the bearer read
+    // the URL-start scan, the slash-less form, the tag tokenizer and the bearer read
     "http:".repeat(10_000), "http:a".repeat(8_000), "http://a@".repeat(5_500), "<a \"".repeat(12_500), "<a =".repeat(12_500), "<a/on".repeat(10_000), "<a onabc".repeat(6_000), "bearer ".repeat(7_000),
-    // DEF-1d: the spec tokenizer's '=' and self-closing reconsumes, the backstop's regions, the body escape decoder
+    // the spec tokenizer's '=' and self-closing reconsumes, the backstop's regions, the body escape decoder
     "<a ==".repeat(10_000), "<a/=\"".repeat(10_000), "<a b=\"c\"/".repeat(5_000), "\\".repeat(50_000), "http://\\x".repeat(5_000), "\\u00".repeat(10_000)];
-  // DEF-1e: the hand-built context gained `parts` (the whole-part view the XSS rule now reads), so it is timed too
+  // the hand-built context gained `parts` (the whole-part view the XSS rule now reads), so it is timed too
   const ctxFor = (s        ) => ({ method: "GET", path: s, query: s, params: [["q", s]]                             , parts: ["q=" + s], malformed: false, header: (n        ) => (n === "authorization" ? "Bearer " + s.replace(/[^A-Za-z0-9_-]/g, "A") : s), body: s });
   for (const s of shapes) for (const r of RULES) r.test(ctxFor(s.slice(0, 1000)));  // warm up
   for (const s of shapes) {
     for (const r of RULES) {
-      const t0 = performance.now(); r.test(ctxFor(s)); const ms = performance.now() - t0;
-      assert.ok(ms < 50, `${r.id} took ${ms.toFixed(1)} ms on a 50 KB ${JSON.stringify(s.slice(0, 12))}… input`);
+      const ms = cpuMs(() => r.test(ctxFor(s)));
+      assert.ok(ms < 50, `${r.id} took ${ms.toFixed(1)} ms of CPU on a 50 KB ${JSON.stringify(s.slice(0, 12))}… input`);
     }
-    const t0 = performance.now();
-    matchRules(requestContext({ method: "POST", url: "/x?q=" + encodeURIComponent(s), headers: { "user-agent": s }, body: s }, { inspectBody: true, maxBody: 65_536 }));
-    assert.ok(performance.now() - t0 < 100, `the whole rule set through the context on ${JSON.stringify(s.slice(0, 12))}…`);
+    const ms = cpuMs(() => matchRules(requestContext({ method: "POST", url: "/x?q=" + encodeURIComponent(s), headers: { "user-agent": s }, body: s }, { inspectBody: true, maxBody: 65_536 })));
+    assert.ok(ms < 100, `the whole rule set through the context on ${JSON.stringify(s.slice(0, 12))}… took ${ms.toFixed(1)} ms of CPU`);
   }
 });
 
-test("DEF-1b: the console may switch off only the toggle list (money.negative-amount)", () => {
+test("the console may switch off only the toggle list (money.negative-amount)", () => {
   assert.deepEqual([...CONSOLE_TOGGLES], ["money.negative-amount"]);
   for (const id of CONSOLE_TOGGLES) assert.ok(RULE_IDS.includes(id));
 });
 
-test("DEF-1d #3: a parsed body object is walked whole and safely (cycles, a throwing getter, deep nesting)", () => {
+test("a parsed body object is walked whole and safely (cycles, a throwing getter, deep nesting)", () => {
   const ssrf = RULES.find((r                ) => r.id === "ssrf.metadata-host");
   const cyc      = { a: "https://example.com/" }; cyc.self = cyc; cyc.list = [cyc, { url: "http://2852039166/" }];
   assert.equal(ssrf.test(requestContext({ method: "POST", url: "/x", body: cyc }, { inspectBody: true })), true, "a cycle is skipped, the rest is read");

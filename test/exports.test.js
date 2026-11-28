@@ -36,3 +36,19 @@ test("a local guard (no console reachable) still answers: block -> 403, ordinary
   await g.drain();
   assert.ok(calls.every((u) => u.startsWith("https://console.invalid/")), "only the configured console is ever called");
 });
+
+test("local-only mode (no console settings): block -> 403, ordinary -> through, and no network call of any kind", async () => {
+  const real = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; return new Response("", { status: 200 }); };
+  try {
+    assert.throws(() => api.createLiveGuard({ consoleUrl: "https://console.invalid" }), /go together/);
+    const g = api.createLiveGuard({ mode: "block" });
+    assert.equal(g.local, true);
+    assert.equal((await g.decide({ method: "GET", url: "/.env", headers: {}, ip: "203.0.113.7" })).respond?.status, 403);
+    assert.equal((await g.decide({ method: "GET", url: "/", headers: {}, ip: "203.0.113.8" })).respond, null);
+    assert.equal(api.createLiveGuard().mode(), "observe");
+    await g.pull(); await g.drain();
+    assert.equal(calls, 0);
+  } finally { globalThis.fetch = real; }
+});

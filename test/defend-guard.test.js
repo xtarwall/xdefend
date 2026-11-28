@@ -1,4 +1,4 @@
-// DEF-1: the customer's live-defense guard (guard.js), in process, with a fake console that checks
+// the customer's live-defense guard (guard.js), in process, with a fake console that checks
 // every signature. Proves: a matching request is answered in the SAME request (403 in block mode, the handler never
 // runs; through in observe mode); ordinary traffic passes; the console's mode/blocklist count only when signed;
 // decoy touchers are blocked; the console being down or hanging never breaks the customer's app.
@@ -127,7 +127,7 @@ test("rate limit (block mode): a source past N matches gets 429 for a while; one
   assert.equal(r?.status, 429); assert.equal(r?.headers?.["retry-after"], "60");
   assert.equal((await g.decide(info("/home", "192.0.2.2"))).respond, null);
   await g.drain();
-  const one = guardWith({ fetch: fakeConsole().f, mode: "block", rateLimit: { matches: 1 } });  // Codex: clamped to 2
+  const one = guardWith({ fetch: fakeConsole().f, mode: "block", rateLimit: { matches: 1 } });  // clamped to 2
   await one.decide(info("/.env", "192.0.2.9"));
   assert.equal((await one.decide(info("/home", "192.0.2.9"))).respond, null, "one match never holds a source");
   await one.drain();
@@ -156,12 +156,11 @@ test("our service down (refused port, or accepting and never answering): the cus
         const g = createLiveGuard({ consoleUrl, orgId: ORG, tripKey: TRIP.toString("base64url"), mode, timeoutMs: 200, pullSeconds: 1, coalesceMs: 10, onError: (e         ) => errors.push(e) });
         const app = await serve(g);
         try {
-          const t0 = Date.now();
           const ok = await fetch(`${app.url}/home`);
           const bad = await fetch(`${app.url}/.env`);
           assert.equal(ok.status, 200);
           assert.equal(bad.status, mode === "block" ? 403 : 200, "the local decision needs no console");
-          assert.ok(Date.now() - t0 < 150, `answered in ${Date.now() - t0} ms with the console unreachable`);
+          // "at once" is proven deterministically by the pending-console test below; no wall-clock bound here
           for (let i = 0; i < 200 && errors.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
           assert.ok(errors.length >= 1, "the failure is reported to onError (retries continue in the background, unref'd)");
         } finally { await app.close(); }
@@ -192,7 +191,7 @@ test("Cloudflare Worker wrapper: block mode answers 403 before the handler, repo
   assert.equal(c.sent.filter((s) => s.url.endsWith("/event"))[0]?.body.source.ip, "203.0.113.7");
 });
 
-test("DEF-1b #2: a full source table never wipes blocks: a held source survives a flood of new sources; IPv6 per /64", async () => {
+test("a full source table never wipes blocks: a held source survives a flood of new sources; IPv6 per /64", async () => {
   let t = 1_000_000;
   const { f } = fakeConsole({ mode: "block" });
   const g = guardWith({ fetch: f, mode: "block", now: () => t, maxSources: 100, rateLimit: { matches: 3, perSeconds: 60, holdSeconds: 600 } });
@@ -211,7 +210,7 @@ test("DEF-1b #2: a full source table never wipes blocks: a held source survives 
   await g.drain();
 });
 
-test("DEF-1b #2: decoy / pulled blocks are not wiped by a flood of new blocks at the same moment", async () => {
+test("decoy / pulled blocks are not wiped by a flood of new blocks at the same moment", async () => {
   const t = Date.now();  // the guard checks the answer's signed time against its clock
   const { f } = fakeConsole({ mode: "block", block: ["192.0.2.77"] });
   const g = guardWith({ fetch: f, mode: "block", now: () => t, maxSources: 100, pullSeconds: 30 });
@@ -225,7 +224,7 @@ test("DEF-1b #2: decoy / pulled blocks are not wiped by a flood of new blocks at
   await g.drain(); await g2.drain();
 });
 
-test("DEF-1b #1: X-Forwarded-For is never read by default; with proxyHops it is read from the right", async () => {
+test("X-Forwarded-For is never read by default; with proxyHops it is read from the right", async () => {
   const seen           = [];
   const { f, sent } = fakeConsole({ mode: "observe" });
   const run = async (g     , xff        ) => {
@@ -240,7 +239,7 @@ test("DEF-1b #1: X-Forwarded-For is never read by default; with proxyHops it is 
   assert.deepEqual(seen, ["10.0.0.5", "198.51.100.33", "198.51.100.33"], "default = the socket; hops count from the right, so a client-written left entry is never used");
 });
 
-test("DEF-1b: the console's off switch for money.negative-amount applies only from a verified pull, and only to that rule", async () => {
+test("the console's off switch for money.negative-amount applies only from a verified pull, and only to that rule", async () => {
   const neg = { method: "POST", url: "/api/pay?amount=-100", headers: {}, ip: "203.0.113.70" };
   const mk = (sign                , disable          ) => {
     const { f } = fakeConsole({ mode: "block", sign });
@@ -262,27 +261,47 @@ test("DEF-1b: the console's off switch for money.negative-amount applies only fr
   for (const g of [on, off, forged]) await g.drain();
 });
 
-// DEF-1e rewrote the two DEF-1c #5 / DEF-1d #4 table tests below. Reason: they asserted the old internals (two tables,
+// The two table tests below replace earlier ones. Reason: those asserted the old internals (two tables,
 // an overflow table of exact sources, heap node counts) and that a source past its network's cap is NOT counted, which
-// is the fail-open behaviour the 10:37 security review reported. The table is now one map of HELD and COUNTING
+// is fail-open behaviour. The table is now one map of HELD and COUNTING
 // entries (README.md, "The rate-limit table"); the tests prove its four invariants instead.
 const okFetch = async () => new Response("", { status: 200 });
+/** count every entry yielded by a Map or Set iterator until stop(): a deterministic measure of the work a guard does. */
+function countCollectionVisits() {
+  let n = 0;
+  const saved                            = [];
+  const wrap = (proto     , name             ) => {
+    const orig = proto[name];
+    saved.push([proto, name, orig]);
+    proto[name] = function (               ...args           ) {
+      const it = orig.apply(this, args);
+      const next = it.next.bind(it);
+      return Object.assign(Object.create(Object.getPrototypeOf(it)), { next: () => { const r = next(); if (!r.done) n++; return r; }, [Symbol.iterator]() { return this; } });
+    };
+  };
+  for (const name of ["entries", "keys", "values", Symbol.iterator]) { wrap(Map.prototype, name); wrap(Set.prototype, name); }
+  return { count: () => n, stop: () => { for (const [proto, name, orig] of saved.reverse()) proto[name] = orig; } };
+}
 function mulberry32(seed        ) { return () => { seed |= 0; seed = (seed + 0x6d2b79f5) | 0; let x = Math.imul(seed ^ (seed >>> 15), 1 | seed); x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x; return ((x ^ (x >>> 14)) >>> 0) / 4294967296; }; }
 
-test("DEF-1e #5: a 100k unique-source flood stays bounded in time and memory; held sources survive it; no flood source is held", async () => {
+test("a 100k unique-source flood stays bounded in time and memory; held sources survive it; no flood source is held", async () => {
   let t = 1_000_000;
   const g = guardWith({ fetch: okFetch, mode: "block", now: () => t, maxSources: 2000, rateLimit: { matches: 3, perSeconds: 60, holdSeconds: 600 }, onError: () => {} });
   const ip4 = (i        ) => `10.${(i >> 8) & 255}.${i & 255}.1`;
   for (let i = 0; i < 500; i++) for (let j = 0; j < 3; j++) await g.decide(info("/.env", ip4(i)));
   assert.equal(g.sources().held, 500);
-  const t0 = performance.now();
-  for (let i = 0; i < 100_000; i++) {
-    const ip = i % 2 ? `172.${16 + (i >> 16)}.${(i >> 8) & 255}.${i & 255}` : `2001:db8:${(i >> 16).toString(16)}:${(i & 0xffff).toString(16)}::1`;
-    await g.decide(info("/.env", ip));
-    if ((i & 1023) === 0) t += 1;
-  }
-  const ms = performance.now() - t0;
-  assert.ok(ms < 10_000, `flood took ${ms.toFixed(0)} ms`);
+  // bounded in time, measured deterministically: every Map / Set entry the guard visits during the flood is counted
+  // (an O(n) scan per request would visit thousands per request; the table's O(1) paths visit a handful). A wall-clock
+  // bound here was flaky on a loaded machine; this count is the same on every run.
+  const visits = countCollectionVisits();
+  try {
+    for (let i = 0; i < 100_000; i++) {
+      const ip = i % 2 ? `172.${16 + (i >> 16)}.${(i >> 8) & 255}.${i & 255}` : `2001:db8:${(i >> 16).toString(16)}:${(i & 0xffff).toString(16)}::1`;
+      await g.decide(info("/.env", ip));
+      if ((i & 1023) === 0) t += 1;
+    }
+  } finally { visits.stop(); }
+  assert.ok(visits.count() <= 8 * 100_000, `the flood visited ${visits.count()} table entries (at most 8 per request allowed)`);
   const s = g.sources();
   assert.equal(s.held, 500, "every hold is still there");
   assert.ok(s.held + s.counting <= 2000, `the table stays within maxSources (${s.held} + ${s.counting})`);
@@ -292,7 +311,7 @@ test("DEF-1e #5: a 100k unique-source flood stays bounded in time and memory; he
   await g.drain();
 });
 
-test("DEF-1e #3: a table full of holds: no hold is evicted; new unknowns share one overflow bucket (429, never held); known sources never gated", async () => {
+test("a table full of holds: no hold is evicted; new unknowns share one overflow bucket (429, never held); known sources never gated", async () => {
   let t = 1_000_000;
   const g = guardWith({ fetch: okFetch, mode: "block", now: () => t, maxSources: 200, rateLimit: { matches: 3, perSeconds: 60, holdSeconds: 600 }, onError: () => {} });
   const ip4 = (i        ) => `10.0.${i}.1`;
@@ -320,7 +339,7 @@ test("DEF-1e #3: a table full of holds: no hold is evicted; new unknowns share o
   await g.drain();
 });
 
-test("DEF-1e #2 (property, seeded): under any flood order no hold ends early, only a source that itself matched is held, never a neighbour", async () => {
+test("(property, seeded) under any flood order no hold ends early, only a source that itself matched is held, never a neighbour", async () => {
   for (const seed of [1, 7, 42, 1337, 9001]) {
     const rnd = mulberry32(seed);
     let t = 2_000_000;
@@ -358,7 +377,7 @@ test("DEF-1e #2 (property, seeded): under any flood order no hold ends early, on
   }
 });
 
-test("DEF-1d #4: an innocent source in the same /24 (/48) as a flooding attacker is never held", async () => {
+test("an innocent source in the same /24 (/48) as a flooding attacker is never held", async () => {
   let t = 5_000_000;
   const g = guardWith({ fetch: async () => new Response("", { status: 200 }), mode: "block", now: () => t, rateLimit: { matches: 3, perSeconds: 60, holdSeconds: 600 } });
   for (let j = 0; j < 500; j++) { await g.decide(info("/.env", "198.51.100.7")); await g.decide(info("/.env", "2001:db8:bad:1::7")); }
@@ -373,7 +392,7 @@ test("DEF-1d #4: an innocent source in the same /24 (/48) as a flooding attacker
   await g.drain();
 });
 
-test("DEF-1e (Codex review): a non-finite clock reading never ends a hold", async () => {
+test("a non-finite clock reading never ends a hold", async () => {
   let t         = 4_000_000;
   const g = guardWith({ fetch: okFetch, mode: "block", now: () => t, rateLimit: { matches: 3, perSeconds: 60, holdSeconds: 600 }, onError: () => {} });
   for (let j = 0; j < 3; j++) await g.decide(info("/.env", "198.51.100.9"));
@@ -385,7 +404,7 @@ test("DEF-1e (Codex review): a non-finite clock reading never ends a hold", asyn
   await g.drain();
 });
 
-test("DEF-1e #1: a network at its cap cannot bypass counting, and cannot crowd other sources out", async () => {
+test("a network at its cap cannot bypass counting, and cannot crowd other sources out", async () => {
   let t = 9_000_000;
   const g = guardWith({ fetch: okFetch, mode: "block", maxSources: 5000, now: () => t, rateLimit: { matches: 3, perSeconds: 60, holdSeconds: 600 }, onError: () => {} });
   // another network's source has two matches before the flood
@@ -406,4 +425,143 @@ test("DEF-1e #1: a network at its cap cannot bypass counting, and cannot crowd o
   assert.equal((await g.decide(info("/", "192.0.2.5"))).respond?.status, 429, "the other network's count survived the floods: its third match holds it");
   t += 1;
   await g.drain();
+});
+
+// Local-only mode: no consoleUrl, orgId or tripKey. The same request behaviour as with a console, and no network call
+// of any kind (the global fetch and the fetch option are both spies that must stay at zero).
+test("local-only mode: a partial console config is refused; none of the three means local-only; an empty value is refused", () => {
+  const full = { consoleUrl: "https://console.test", orgId: ORG, tripKey: TRIP.toString("base64url") }                           ;
+  for (const keep of [["consoleUrl"], ["orgId"], ["tripKey"], ["consoleUrl", "orgId"], ["consoleUrl", "tripKey"], ["orgId", "tripKey"]]) {
+    const o = Object.fromEntries(keep.map((k) => [k, full[k]]));
+    assert.throws(() => createLiveGuard(o), /go together/, `only ${keep.join(", ")} must be refused`);
+  }
+  assert.throws(() => createLiveGuard({ consoleUrl: "", orgId: "", tripKey: "" }), /consoleUrl must be/, "empty values are not 'left out'");
+  assert.throws(() => createLiveGuard({ ...full, tripKey: "" }), /tripKey/);
+  assert.throws(() => createLiveGuard({ ...full, orgId: "not-a-uuid" }), /orgId/);
+  assert.throws(() => createLiveGuard({ ...full, consoleUrl: "ftp://x" }), /consoleUrl/);
+  assert.throws(() => createLiveGuard("block"       ), /options must be an object/);
+  assert.equal(createLiveGuard().local, true);
+  assert.equal(createLiveGuard({}).mode(), "observe", "observe stays the default");
+  assert.equal(createLiveGuard({ consoleUrl: null, orgId: undefined, mode: "block" }).local, true);
+  assert.equal(guardWith({ fetch: fakeConsole().f }).local, false);
+});
+
+for (const kind of ["local-only", "console"]         ) {
+  const setup = (extra                         ) => {
+    const c = fakeConsole({ mode: "observe" });
+    let optCalls = 0;
+    const f = async (url        , init     ) => { optCalls++; return c.f(url, init); };
+    const base = kind === "local-only" ? {} : { consoleUrl: "https://console.test", orgId: ORG, tripKey: TRIP.toString("base64url"), pullSeconds: 30 };
+    let t = 5_000_000;
+    const g = createLiveGuard({ ...base, coalesceMs: 20, fetch: f, now: () => t, ...extra });
+    return { g, calls: () => optCalls, sent: c.sent, tick: (ms        ) => { t += ms; } };
+  };
+  const withGlobalFetchSpy = async (body                                              ) => {
+    const real = globalThis.fetch; let n = 0;
+    globalThis.fetch = (async () => { n++; return new Response("", { status: 200 }); })                ;
+    try { await body(() => n); } finally { globalThis.fetch = real; }
+  };
+
+  test(`${kind}: observe (the default) lets a match through and names the rule; ordinary traffic passes`, async () => {
+    await withGlobalFetchSpy(async (globalCalls) => {
+      const s = setup({});
+      assert.equal(s.g.local, kind === "local-only"); assert.equal(s.g.mode(), "observe");
+      const d = await s.g.decide(info("/.env"));
+      assert.equal(d.respond, null); assert.equal(d.rule, "probe.secret-file");
+      assert.equal((await s.g.decide(info("/home"))).rule, null);
+      await Promise.all(d.tasks); await s.g.drain();
+      if (kind === "local-only") { assert.equal(s.calls() + globalCalls(), 0, "no network call of any kind"); assert.equal(d.tasks.length, 0); }
+      else { assert.ok(s.calls() >= 1, "with a console, the match is reported"); assert.equal(globalCalls(), 0, "only the configured fetch is used"); }
+    });
+  });
+
+  test(`${kind}: block mode answers 403 on a match, 429 once a source keeps matching, 403 for a decoy toucher; allowBlock:false never blocks`, async () => {
+    await withGlobalFetchSpy(async (globalCalls) => {
+      const reported           = [];
+      const decoys = { inspect: async (i     ) => (i.url === "/admin-old" ? { decoyId: "d1", kind: "route" } : null), report: async (id        ) => { reported.push(id); } };
+      const s = setup({ mode: "block", rateLimit: { matches: 3, perSeconds: 60, holdSeconds: 60 }, decoys, blockSeconds: 600 });
+      assert.equal(s.g.mode(), "block");
+      assert.equal((await s.g.decide(info("/.env", "192.0.2.1"))).respond?.status, 403);
+      assert.equal((await s.g.decide(info("/home", "192.0.2.1"))).respond, null, "one match never locks a source out");
+      await s.g.decide(info("/.env", "192.0.2.1")); await s.g.decide(info("/.env", "192.0.2.1"));
+      const held = (await s.g.decide(info("/home", "192.0.2.1"))).respond;
+      assert.equal(held?.status, 429); assert.equal(held?.headers?.["retry-after"], "60");
+      assert.equal((await s.g.decide(info("/home", "192.0.2.2"))).respond, null, "another source is untouched");
+      s.tick(60_001);
+      assert.equal((await s.g.decide(info("/home", "192.0.2.1"))).respond, null, "the hold ends at its time");
+      assert.equal((await s.g.decide(info("/admin-old", "192.0.2.7"))).respond?.status, 404, "a decoy route answers an ordinary 404");
+      assert.equal((await s.g.decide(info("/home", "192.0.2.7"))).respond?.status, 403, "the toucher is blocked locally");
+      assert.equal(s.g.isBlocked("192.0.2.7"), true);
+      s.tick(600_001);
+      assert.equal(s.g.isBlocked("192.0.2.7"), false, "the block ends at its time");
+      await s.g.drain();
+      const capped = setup({ mode: "block", allowBlock: false });
+      assert.equal((await capped.g.decide(info("/.env"))).respond, null); assert.equal(capped.g.mode(), "observe");
+      await capped.g.drain();
+      if (kind === "local-only") {
+        assert.equal(s.calls() + capped.calls() + globalCalls(), 0, "no network call of any kind");
+        assert.deepEqual(reported, [], "decoys.report is never called in local-only mode");
+        assert.ok((await s.g.pull()) == null, "pull() does nothing in local-only mode");
+        assert.equal(s.calls() + globalCalls(), 0);
+      } else {
+        assert.deepEqual(reported, ["d1"]); assert.ok(s.calls() >= 1); assert.equal(globalCalls(), 0);
+      }
+    });
+  });
+
+  test(`${kind}: the Worker wrapper answers 403 in block mode and passes ordinary requests`, async () => {
+    await withGlobalFetchSpy(async (globalCalls) => {
+      const s = setup({ mode: "block" });
+      const waits                     = [];
+      const h = s.g.worker(async () => new Response("app ok"));
+      const req = (p        ) => new Request(`https://app.test${p}`, { headers: { "cf-connecting-ip": "198.51.100.3" } });
+      assert.equal((await h(req("/.env"), {}, { waitUntil: (p                  ) => waits.push(p) })).status, 403);
+      assert.equal(await (await h(req("/home"), {}, { waitUntil: (p                  ) => waits.push(p) })).text(), "app ok");
+      await Promise.all(waits); await s.g.drain();
+      if (kind === "local-only") { assert.equal(waits.length, 0, "nothing to wait for"); assert.equal(s.calls() + globalCalls(), 0); }
+      else assert.ok(s.calls() >= 1);
+    });
+  });
+}
+
+test("console mode still needs signed answers: an unsigned console answer cannot switch a guard to block", async () => {
+  const c = fakeConsole({ mode: "block", sign: "none" });
+  const g = guardWith({ fetch: c.f, pullSeconds: 30 });
+  await g.pull(); await g.drain();
+  assert.equal(g.mode(), "observe");
+  assert.ok(c.sent.some((s) => s.url.endsWith("/api/defend/pull")), "the pull was made and its answer ignored");
+});
+
+test("odd options: inherited (polluted) settings are ignored; a throwing or non-function onError never breaks a request", async () => {
+  const proto = { consoleUrl: "https://console.test", orgId: ORG, tripKey: TRIP.toString("base64url"), mode: "block" };
+  const g = createLiveGuard(Object.create(proto));
+  assert.equal(g.local, true, "inherited console settings do not configure a console");
+  assert.equal(g.mode(), "observe", "an inherited mode does not switch to block");
+  const boom = (e         ) => { throw new Error("onError itself failed"); };
+  const throwingDecoys = { inspect: async () => { throw new Error("decoy guard failed"); }, report: async () => {} };
+  for (const onError of [boom, "not a function"]) {
+    const t = createLiveGuard({ mode: "block", decoys: throwingDecoys, onError }       );
+    const d = await t.decide(info("/home"));
+    assert.equal(d.respond, null, "fails open even when onError throws or is not a function");
+    assert.equal((await t.decide(info("/.env"))).respond?.status, 403);
+  }
+});
+
+test("a console call that never settles cannot delay a request: both answers arrive while it is still pending", async () => {
+  for (const mode of ["observe", "block"]         ) {
+    let started = 0, settled = false;
+    let release             = () => {};
+    const gate = new Promise      ((r) => { release = r; });
+    const pending = async () => { started++; await gate; settled = true; return new Response("", { status: 503 }); };
+    const g = guardWith({ fetch: pending, mode, pullSeconds: 30, onError: () => {} });
+    const app = await serve(g);
+    try {
+      const ok = await fetch(`${app.url}/home`);
+      const bad = await fetch(`${app.url}/.env`);
+      assert.equal(ok.status, 200);
+      assert.equal(bad.status, mode === "block" ? 403 : 200, "the local decision needs no console");
+      assert.ok(started >= 1, "the guard did call its console");
+      assert.equal(settled, false, "and both requests were answered while that call was still pending");
+    } finally { release(); await app.close(); }
+  }
 });

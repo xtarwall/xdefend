@@ -1,4 +1,4 @@
-# xtarwall-defend
+# @xtarwall/defend
 
 An in-app request guard for Node 20+ (Express, Connect, `node:http`) and Cloudflare Workers. It checks each request
 against a short list of attack signatures **inside that same request**, and either records the match (observe) or
@@ -92,17 +92,19 @@ Everything is in memory, per process, and bounded:
 ## Install
 
 ```sh
-npm install xtarwall-defend
+npm install @xtarwall/defend
 ```
 
-The guard takes a console URL, an organization id (UUID) and a trip key (base64url, at least 32 bytes). With a
-Shield console these come from the console; keep the trip key on your server only.
+With no console settings the guard runs local-only and makes no network call at all (see "Local only" below). To
+connect a Shield console, pass all three of a console URL, an organization id (UUID) and a trip key (base64url, at
+least 32 bytes) from the console, and keep the trip key on your server only. Giving only some of the three is an
+error, and so is an empty value: a missing setting never quietly changes which mode you get.
 
 ### Express / Connect
 
 ```js
 import express from "express";
-import { createLiveGuard } from "xtarwall-defend";
+import { createLiveGuard } from "@xtarwall/defend";
 
 const guard = createLiveGuard({
   consoleUrl: process.env.XTARWALL_CONSOLE_URL,
@@ -121,7 +123,7 @@ app.use(guard.express());
 
 ```js
 import { createServer } from "node:http";
-import { createLiveGuard } from "xtarwall-defend";
+import { createLiveGuard } from "@xtarwall/defend";
 
 const guard = createLiveGuard({ consoleUrl, orgId, tripKey, mode: "block" });
 const check = guard.express();              // (req, res, next) works on plain node:http too
@@ -134,7 +136,7 @@ createServer((req, res) => check(req, res, () => {
 ### Cloudflare Worker
 
 ```js
-import { createLiveGuard } from "xtarwall-defend";
+import { createLiveGuard } from "@xtarwall/defend";
 
 let guard;
 export default {
@@ -149,31 +151,32 @@ In a Worker, body inspection is off unless `workerInspectBody: true` (then a JSO
 
 ### Local only, with no console
 
-The constructor requires a console URL, an organization id and a trip key. To run the rules, `403`/`429` and the
-local rate limit without any console, give it placeholder values, turn the pull off and hand it a `fetch` that never
-leaves the process:
+Leave out `consoleUrl`, `orgId` and `tripKey` (all three):
 
 ```js
-import { randomUUID, randomBytes } from "node:crypto";
+import { createLiveGuard } from "@xtarwall/defend";
 
-const guard = createLiveGuard({
-  consoleUrl: "https://console.invalid",
-  orgId: randomUUID(),
-  tripKey: randomBytes(32).toString("base64url"),
-  mode: "block",
-  pullSeconds: 0,                                          // never ask a console for mode or blocklist
-  fetch: async () => new Response("", { status: 200 }),   // events stay in the process; unsigned answers are ignored
-});
+const guard = createLiveGuard({ mode: "block" });   // observe is the default
+guard.local;                                        // true
 ```
 
-Without the `fetch` stub, events go to the placeholder URL, fail, and are dropped after their retries (`onError` is
-told); requests are still answered at once.
+Rule matching, observe and block, the `403` and `429` answers, the local block and rate-limit tables and decoys you
+pass in all work as with a console. The guard makes **no network call of any kind**: no events, no pull, and it never
+calls `decoys.report` (a decoy touch is still answered `404`/`401` and the toucher blocked locally in block mode).
+The mode is your local `mode` option alone; nothing outside your process can change it. The `fetch`, `pullSeconds`,
+`timeoutMs`, `maxInFlight` and `coalesceMs` options have no effect in this mode.
+
+Decoys without a console: `createDecoyGuard` still asks for `reportUrl`, `orgId` and `tripKey`, so give it placeholder
+values (for example `https://console.invalid/...`, `randomUUID()`, `randomBytes(32).toString("base64url")`) and pass
+it to the live guard as `decoys`. The live guard only calls its `inspect`; do **not** also mount `decoys.express()` or
+call `recordRead`, which report on their own.
 
 ## Options
 
 | Option | Default | Meaning |
 |---|---|---|
-| `mode` | `"observe"` | the mode before a verified console answer |
+| `consoleUrl`, `orgId`, `tripKey` | none | all three = report to that console and take its signed answers; none = local-only |
+| `mode` | `"observe"` | local-only: the mode; with a console: the mode before a verified console answer |
 | `allowBlock` | `true` | `false` = never block, whatever the console says |
 | `disable` | `[]` | rule ids to leave out (for example `["money.negative-amount"]` if your API takes signed adjustments) |
 | `rateLimit` | `{ matches: 10, perSeconds: 60, holdSeconds: 60 }` | `false` turns the 429 hold off |
@@ -190,7 +193,7 @@ told); requests are still answered at once.
 
 ## What leaves your app
 
-Only to the `consoleUrl` you configure (nowhere, with the stub `fetch` from "Local only" above), signed with a key
+In local-only mode, nothing. With a console, only to the `consoleUrl` you configure, signed with a key
 derived from your trip key (`HMAC-SHA256(trip key, "dh-defend-v1")`): per match, at most one event per rule and source every few seconds, with
 the rule id, `observed` or `blocked`, a count, the method, the path **without the query string**, the source IP (and
 ASN and country on a Worker), the user agent and the time. No body, no query string, no cookies, no other headers.
@@ -207,7 +210,7 @@ The guard never contacts the source of a request or anyone else.
 | Honey record | a fake row your code never returns to a real user | your code reads it and calls `guard.recordRead(ref, req)` | (your code decides) |
 
 ```js
-import { createDecoyGuard, createLiveGuard } from "xtarwall-defend";
+import { createDecoyGuard, createLiveGuard } from "@xtarwall/defend";
 
 const decoys = createDecoyGuard({
   reportUrl: process.env.XTARWALL_REPORT_URL,     // https://<your console>/api/decoy/trip
@@ -228,13 +231,14 @@ about 20 seconds, at most 100 waiting), then dropped with `onError`.
 
 ## Local vs Shield console
 
-| Works locally, with no account | Needs a paid Xtarwall Shield console |
+| Works locally, with no account (local-only mode: no network call at all) | Needs a paid Xtarwall Shield console |
 |---|---|
 | Rule matching on every request (observe or block) | Decoy-touch reporting: recording and alerting on a canary, route or honey-record touch |
 | `403` on a matching request in block mode | The signed pull: mode, switched-off rules and a shared blocklist across all your guards |
 | `429` holds from the local rate limit | Incidents: events grouped by source |
 | Recognising decoys in-process (`404`/`401`, optional local block) | The signed ledger of incidents and changes |
 | `onError` hooks, bounded tables, fail-open behaviour | Email alerts to your owners and admins |
+| Rule switches through the `disable` option | Rule switches from the console (signed) |
 
 ## Tests
 

@@ -1,4 +1,4 @@
-// Type declarations for xtarwall-defend, written by hand from guard.js, rules.js and client.js.
+// Type declarations for @xtarwall/defend, written by hand from guard.js, rules.js and client.js.
 
 /** What the guard and the rules read from one request. `headers` may be a plain object (node:http) or a Headers. */
 export interface RequestInfo {
@@ -90,14 +90,22 @@ export declare function createDecoyGuard(opts: DecoyGuardOptions): DecoyGuard;
 /** sha256 hex of a string: turn a planted canary value into the hash you configure */
 export declare function canarySha256(value: string): Promise<string>;
 
-export interface LiveGuardOptions {
-  /** https://<your console> */
-  consoleUrl: string;
-  /** your organization id (UUID) */
-  orgId: string;
-  /** base64url, at least 32 bytes; keep it on the server */
-  tripKey: string;
-  /** the mode before the console has answered (default "observe") */
+/** The console settings go together: all three = console mode; none = local-only mode (no network call of any kind).
+ *  Giving only some of them, or an empty value, throws. */
+export type LiveGuardOptions = LiveGuardBaseOptions & (
+  | {
+      /** https://<your console> */
+      consoleUrl: string;
+      /** your organization id (UUID) */
+      orgId: string;
+      /** base64url, at least 32 bytes; keep it on the server */
+      tripKey: string;
+    }
+  | { consoleUrl?: undefined; orgId?: undefined; tripKey?: undefined }
+);
+
+export interface LiveGuardBaseOptions {
+  /** local-only: the mode; with a console: the mode before a verified console answer (default "observe") */
   mode?: "observe" | "block";
   /** false = this guard never blocks, whatever the console says (default true) */
   allowBlock?: boolean;
@@ -143,6 +151,8 @@ export interface Decision {
 }
 
 export interface LiveGuard {
+  /** true in local-only mode (no consoleUrl, orgId or tripKey): the guard makes no network call of any kind */
+  readonly local: boolean;
   /** decide one request; never throws */
   decide(info: RequestInfo, bodyOpts?: { inspectBody?: boolean; maxBody?: number }): Promise<Decision>;
   /** Express / Connect / node:http middleware */
@@ -162,7 +172,7 @@ export interface LiveGuard {
   rules: string[];
 }
 
-export declare function createLiveGuard(opts: LiveGuardOptions): LiveGuard;
+export declare function createLiveGuard(opts?: LiveGuardOptions): LiveGuard;
 /** the key a source is blocked and counted by: IPv4 as is, IPv4-mapped IPv6 as its IPv4, other IPv6 as its /64 */
 export declare function sourceKey(ip: string): string | undefined;
 export declare const DEFEND_KEY_CONTEXT: string;

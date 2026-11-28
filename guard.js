@@ -1,4 +1,4 @@
-// Xtarwall live-defense guard (DEF-1): the piece the CUSTOMER mounts in THEIR OWN app. Plain JavaScript, no
+// Xtarwall live-defense guard: the piece the CUSTOMER mounts in THEIR OWN app. Plain JavaScript, no
 // dependencies, Web Crypto + fetch only: the same file runs in Node 20+ (Express, Connect, node:http) and in a
 // Cloudflare Worker. Copy guard.js and rules.js into your app (and client.js if you also plant decoys).
 // Guide: README.md.
@@ -7,14 +7,20 @@
 //   - every request is checked HERE, against the rules in rules.js, inside the same request. No request body ever
 //     leaves your app.
 //   - a match in "block" mode is answered 403 on that request (your handler never runs); in "observe" mode (the
-//     default) the request goes through untouched. Either way a minimal signed event (rule id, action, count, method,
-//     path without query, IP / ASN / country, user agent, time) goes to your console, which groups events by source
-//     into incidents, seals new incidents into your ledger and mails your owners and admins.
+//     default) the request goes through untouched. Either way, when a console is configured, a minimal signed event
+//     (rule id, action, count, method, path without query, IP / ASN / country, user agent, time) goes to your console,
+//     which groups events by source into incidents, seals new incidents into your ledger and mails your owners and
+//     admins.
 //   - in block mode, a source that keeps matching (rateLimit, default 10 matches in 60 s) gets 429 on every request
 //     for holdSeconds (default 60), and a source that touched one of your decoys (client.js), or that your console
 //     lists in its signed pull (decoy touchers and sources another of your guards blocked), gets 403 for
 //     blockSeconds (default 600). One ordinary rule match never locks a source out.
 //   - it never contacts the attacker or anyone else: the only traffic is your guard talking to your console.
+// Local-only mode: leave out consoleUrl, orgId and tripKey, all three (giving only some of them is an error). Rule
+// matching, observe and block, the 403 and 429 answers, the local block and rate-limit tables and decoys you pass in
+// work as described here, and the guard makes NO network call of any kind: no event, no pull, and it never calls
+// decoys.report. The mode is your local `mode` option alone (observe unless you set it); nothing can switch it from
+// outside. guard.local is true in this mode. With a console configured, everything below holds as written.
 // Failure of the console never breaks your app: reports and pulls never sit in the request path (fire and forget,
 // waitUntil in a Worker), every call has a timeout, at most maxInFlight run at once, repeats are coalesced into one
 // event with a count, and any error inside the guard lets the request through (onError is told).
@@ -25,8 +31,8 @@
 // set proxyHops (the number of proxies you run in front of the app), and then from the RIGHT: the address your
 // outermost proxy saw, never the left-most entry a client can write. IPv6 sources are blocked and counted per /64
 // (one host owns a whole /64), IPv4-mapped IPv6 as the IPv4 address. A full block table never drops existing blocks:
-// the block that expires soonest makes room (DEF-1b), found in O(log n) through an expiry-ordered heap (DEF-1c).
-// DEF-1e, the rate-limit table, one fixed-size table of exact sources (maxSources, default 50,000), each entry HELD
+// the block that expires soonest makes room, found in O(log n) through an expiry-ordered heap.
+// The rate-limit table: one fixed-size table of exact sources (maxSources, default 50,000), each entry HELD
 // (until a time) or COUNTING (a sliding window). Invariants (README.md, tested in test/defend-guard.test.js):
 //   1. a hold answers only the exact source that itself reached the limit; nothing is ever held by network;
 //   2. a hold is never evicted and never ends before its time;
@@ -52,7 +58,7 @@ const IP_RE = /^[0-9a-fA-F:.]{2,45}$/;
 /** the key a source is blocked and counted by: IPv4 as is; IPv4-mapped IPv6 as its IPv4; other IPv6 as its /64. */
 export function sourceKey(ip) { return sourceKeys(ip)?.[0]; }
 const v4Keys = (s) => { const o = s.split("."); return [s, `${o[0]}.${o[1]}.${o[2]}.0/24`, `${o[0]}.${o[1]}.0.0/16`]; };
-/** the source key and its two networks: IPv4 /32, /24, /16; IPv6 /64, /48, /32. DEF-1e: the networks only cap how
+/** the source key and its two networks: IPv4 /32, /24, /16; IPv6 /64, /48, /32. The networks only cap how
  *  many COUNTING entries one network may take (NET_CAP, WIDE_CAP); nothing is ever held by network. */
 export function sourceKeys(ip) {
   if (typeof ip !== "string" || !IP_RE.test(ip)) return undefined;
@@ -76,7 +82,7 @@ export function sourceKeys(ip) {
   const g = groups.map((x) => parseInt(x, 16).toString(16));
   return [g.slice(0, 4).join(":") + "::/64", g.slice(0, 3).join(":") + "::/48", g.slice(0, 2).join(":") + "::/32"];
 }
-/** DEF-1c: a binary min-heap of { r (rank), k } nodes for the block table (blocks have different lengths): O(log n)
+/** a binary min-heap of { r (rank), k } nodes for the block table (blocks have different lengths): O(log n)
  *  push and pop. A node whose block changed or left the table is stale and skipped when it reaches the top. */
 class MinHeap {
   constructor() { this.a = []; }
@@ -100,57 +106,73 @@ class MinHeap {
 export const DEFEND_KEY_CONTEXT = "dh-defend-v1";
 export const DEFEND_SIGNATURE_HEADER = "x-xtarwall-defend-signature";
 const TOLERANCE_S = 300;
-const NET_CAP = 64;       // DEF-1e: at most this many COUNTING entries per /24 (IPv6: /64s per /48) ...
+const NET_CAP = 64;       // at most this many COUNTING entries per /24 (IPv6: /64s per /48) ...
 const WIDE_CAP = 1024;    // ... and per /16 (IPv6 /32); past it, the network's own least-recently-used entry makes room
 const clamp = (v, d, lo, hi) => { const n = Number(v); return Number.isFinite(n) ? Math.max(lo, Math.min(n, hi)) : d; };
 
 /**
- * @param {{ consoleUrl: string, orgId: string, tripKey: string, mode?: "observe"|"block", allowBlock?: boolean,
+ * consoleUrl, orgId and tripKey: all three (console mode) or none (local-only mode, no network call of any kind).
+ * @param {{ consoleUrl?: string, orgId?: string, tripKey?: string, mode?: "observe"|"block", allowBlock?: boolean,
  *   disable?: string[], rules?: object[], decoys?: { inspect: Function, report: Function },
  *   blockSeconds?: number, rateLimit?: { matches: number, perSeconds: number, holdSeconds: number } | false,
  *   pullSeconds?: number, timeoutMs?: number, maxInFlight?: number, coalesceMs?: number,
  *   inspectBody?: boolean, ipOf?: (req: any) => string | undefined, workerInspectBody?: boolean, maxBody?: number,
  *   fetch?: typeof fetch, now?: () => number, onError?: (e: unknown) => void }} opts
  */
-export function createLiveGuard(opts) {
-  if (!opts || !/^https?:\/\/[^\s/]+(\/[^\s]*)?$/.test(opts.consoleUrl || "")) throw new Error("live guard: consoleUrl is required (https://<your console>)");
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(opts.orgId || "")) throw new Error("live guard: orgId is required");
-  const tripBytes = b64urlToBytes(String(opts.tripKey || ""));
-  if (tripBytes.length < 32) throw new Error("live guard: tripKey is required (base64url, from the console)");
-  const base = opts.consoleUrl.replace(/\/+$/, "");
-  const eventUrl = `${base}/api/defend/event`, pullUrl = `${base}/api/defend/pull`;
-  const localMode = opts.mode === "block" ? "block" : "observe";
-  const allowBlock = opts.allowBlock !== false;
-  const off = new Set(opts.disable || []);
-  const rules = (opts.rules || RULES).filter((r) => !off.has(r.id));
-  const decoys = opts.decoys || null;
-  const blockMs = clamp(opts.blockSeconds, 600, 0, 86_400) * 1000;
-  const rl = opts.rateLimit === false ? null : { matches: clamp(opts.rateLimit?.matches, 10, 2, 10_000), perMs: clamp(opts.rateLimit?.perSeconds, 60, 1, 3600) * 1000, holdMs: clamp(opts.rateLimit?.holdSeconds, 60, 1, 3600) * 1000 };
-  const pullMs = clamp(opts.pullSeconds, 30, 0, 3600) * 1000;
-  const timeoutMs = clamp(opts.timeoutMs, 3000, 100, 30_000);
-  const maxInFlight = clamp(opts.maxInFlight, 16, 1, 256);
-  const coalesceMs = clamp(opts.coalesceMs, 5000, 0, 60_000);
-  const bodyOpts = { inspectBody: opts.inspectBody !== false, maxBody: opts.maxBody };
-  const workerBodyOpts = { inspectBody: opts.workerInspectBody === true, maxBody: opts.maxBody };
-  const doFetch = opts.fetch || ((...a) => fetch(...a));
-  // DEF-1e (Codex review): a non-finite clock reading counts as the last finite one, so NaN can never end a hold
-  const clock = opts.now || (() => Date.now());
+export function createLiveGuard(opts = {}) {
+  if (!opts || typeof opts !== "object") throw new Error("live guard: options must be an object");
+  // a snapshot of the caller's OWN options on a null prototype: an inherited (polluted) property can never configure
+  // a console, switch the mode or replace a callback
+  const o = Object.assign(Object.create(null), opts);
+  // the console settings go together: all three = console mode, none = local-only mode. Only undefined / null count as
+  // left out, so an empty value (an unset variable read as "") is refused rather than silently meaning local-only.
+  const given = ["consoleUrl", "orgId", "tripKey"].filter((k) => o[k] !== undefined && o[k] !== null);
+  if (given.length !== 0 && given.length !== 3) throw new Error(`live guard: consoleUrl, orgId and tripKey go together (got only ${given.join(", ")}); give all three for a console, or none for local-only mode`);
+  const local = given.length === 0;
+  let tripBytes = null, eventUrl = null, pullUrl = null;
+  if (!local) {
+    if (typeof o.consoleUrl !== "string" || !/^https?:\/\/[^\s/]+(\/[^\s]*)?$/.test(o.consoleUrl)) throw new Error("live guard: consoleUrl must be https://<your console>");
+    if (typeof o.orgId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(o.orgId)) throw new Error("live guard: orgId must be a UUID");
+    tripBytes = b64urlToBytes(String(o.tripKey));
+    if (tripBytes.length < 32) throw new Error("live guard: tripKey must be at least 32 bytes (base64url, from the console)");
+    const base = o.consoleUrl.replace(/\/+$/, "");
+    eventUrl = `${base}/api/defend/event`; pullUrl = `${base}/api/defend/pull`;
+  }
+  const localMode = o.mode === "block" ? "block" : "observe";
+  const allowBlock = o.allowBlock !== false;
+  const off = new Set(o.disable || []);
+  const rules = (o.rules || RULES).filter((r) => !off.has(r.id));
+  const decoys = o.decoys || null;
+  const blockMs = clamp(o.blockSeconds, 600, 0, 86_400) * 1000;
+  const rl = o.rateLimit === false ? null : { matches: clamp(o.rateLimit?.matches, 10, 2, 10_000), perMs: clamp(o.rateLimit?.perSeconds, 60, 1, 3600) * 1000, holdMs: clamp(o.rateLimit?.holdSeconds, 60, 1, 3600) * 1000 };
+  const pullMs = clamp(o.pullSeconds, 30, 0, 3600) * 1000;
+  const timeoutMs = clamp(o.timeoutMs, 3000, 100, 30_000);
+  const maxInFlight = clamp(o.maxInFlight, 16, 1, 256);
+  const coalesceMs = clamp(o.coalesceMs, 5000, 0, 60_000);
+  const bodyOpts = { inspectBody: o.inspectBody !== false, maxBody: o.maxBody };
+  const workerBodyOpts = { inspectBody: o.workerInspectBody === true, maxBody: o.maxBody };
+  // local-only mode never fetches: no fetch function is even kept
+  const doFetch = local ? null : (o.fetch || ((...a) => fetch(...a)));
+  // a non-finite clock reading counts as the last finite one, so NaN can never end a hold
+  const clock = o.now || (() => Date.now());
   let lastNow = 0;
   const now = () => { const v = Number(clock()); if (Number.isFinite(v)) lastNow = v; return lastNow; };
-  const onError = opts.onError || (() => {});
+  // onError can never break fail-open: a non-function is ignored and a throwing one is swallowed
+  const userOnError = typeof o.onError === "function" ? o.onError : null;
+  const onError = (e) => { if (userOnError) try { userOnError(e); } catch { /* fail open */ } };
   // the source IP: req.ip (Express with "trust proxy" set), else the socket peer (plain node:http with no proxy). Behind
   // a proxy without "trust proxy", both are the proxy's address: pass ipOf(req) so a block never hits every user.
   // proxyHops = how many proxies YOU run in front of the app: X-Forwarded-For is then read from the right (the entry
   // your outermost proxy appended), never from the left, which any client can write. 0 (default) never reads it.
-  const proxyHops = clamp(opts.proxyHops, 0, 0, 10);
-  const maxSources = clamp(opts.maxSources, 50_000, 100, 1_000_000);
+  const proxyHops = clamp(o.proxyHops, 0, 0, 10);
+  const maxSources = clamp(o.maxSources, 50_000, 100, 1_000_000);
   const fromXff = (req) => {
     const h = req.headers?.["x-forwarded-for"];
     const parts = (Array.isArray(h) ? h.join(",") : String(h ?? "")).split(",").map((x) => x.trim()).filter(Boolean);
     const ip = parts[parts.length - proxyHops];
     return ip && IP_RE.test(ip) ? ip : undefined;
   };
-  const ipOf = typeof opts.ipOf === "function" ? (req) => { try { return opts.ipOf(req) || undefined; } catch (e) { onError(e); return undefined; } }
+  const ipOf = typeof o.ipOf === "function" ? (req) => { try { return o.ipOf(req) || undefined; } catch (e) { onError(e); return undefined; } }
     : proxyHops > 0 ? (req) => fromXff(req) || req.socket?.remoteAddress
     : (req) => req.ip || req.socket?.remoteAddress;
   const safe = (p) => Promise.resolve(p).catch((e) => { onError(e); });
@@ -159,7 +181,7 @@ export function createLiveGuard(opts) {
   let consoleOff = new Set();        // the rules the org switched off in its console (CONSOLE_TOGGLES only), last VERIFIED pull
   const blocked = new Map();         // source key -> until (decoy touchers, the console's pull)
   const blockHeap = new MinHeap();   // { r: until, k }: the block that expires soonest on top
-  // block mode, repeat matches (DEF-1e): ONE table of exact source keys, at most maxSources entries in all, each in
+  // block mode, repeat matches: ONE table of exact source keys, at most maxSources entries in all, each in
   // exactly one of two maps. Both are kept in Map insertion order, which is all the ordering they need:
   //   holds:  key -> until. Every hold lasts holdMs and a held source is answered 429 before any rule runs (its hold is
   //           never extended), so insertion order is expiry order: expired holds leave from the front, O(1) each.
@@ -181,7 +203,7 @@ export function createLiveGuard(opts) {
   })());
 
   const mode = () => (!allowBlock ? "observe" : (consoleMode ?? localMode));
-  /** room for one new block in a full table (DEF-1b: never wipe the table; DEF-1c: O(log n), no scan): an expired
+  /** room for one new block in a full table (never wipe the table; O(log n), no scan): an expired
    *  block goes first, else the block that expires soonest, but only when it expires before `until`. false = no room. */
   function blockRoom(k, until) {
     if (blocked.has(k) || blocked.size < maxSources) return true;
@@ -284,7 +306,7 @@ export function createLiveGuard(opts) {
     const ok = await crypto.subtle.verify("HMAC", await key(), hexToBytes(m[2]), enc.encode(`${t}.${text}`));
     if (!ok) return null;
     let j; try { j = JSON.parse(text); } catch { return null; }
-    if (!j || j.orgId !== opts.orgId) return null;
+    if (!j || j.orgId !== o.orgId) return null;
     if (j.mode === "observe" || j.mode === "block") consoleMode = j.mode;
     if (Array.isArray(j.disable)) consoleOff = new Set(j.disable.filter((id) => CONSOLE_TOGGLES.includes(id)));
     if (Array.isArray(j.block)) {
@@ -295,6 +317,7 @@ export function createLiveGuard(opts) {
   }
   /** one signed POST to the console; resolves to its status (0 = unreachable / timed out). Never throws. */
   async function post(url, obj) {
+    if (local) return 0;  // unreachable in local-only mode (queue and maybePull return first); kept as a second wall
     const body = JSON.stringify(obj);
     const t = Math.floor(now() / 1000);
     try {
@@ -314,7 +337,7 @@ export function createLiveGuard(opts) {
     let status = 0;
     try {
       status = await post(eventUrl, {
-        v: 1, orgId: opts.orgId, eventId: crypto.randomUUID(), ruleId: e.ruleId, action: e.action, count: n, observedAt: new Date(e.firstAt).toISOString(),
+        v: 1, orgId: o.orgId, eventId: crypto.randomUUID(), ruleId: e.ruleId, action: e.action, count: n, observedAt: new Date(e.firstAt).toISOString(),
         source: { ip: e.info.ip || undefined, asn: typeof e.info.asn === "number" ? e.info.asn : undefined, country: e.info.country || undefined, userAgent: e.info.userAgent || undefined, method: e.info.method || undefined, path: e.info.path },
       });
     } finally { inFlight--; }
@@ -335,6 +358,7 @@ export function createLiveGuard(opts) {
   }
   /** report one match: the first of a (rule, action, source) is sent at once, repeats within coalesceMs ride along later as a count. */
   function queue(ruleId, action, info) {
+    if (local) return undefined;  // local-only mode: no events
     const k = `${ruleId}|${action}|${info.ip || "-"}`;
     let e = entries.get(k);
     if (!e) {
@@ -348,9 +372,9 @@ export function createLiveGuard(opts) {
     return schedule(e);
   }
   function maybePull() {
-    if (!pullMs || pulling || now() - lastPull < pullMs) return undefined;
+    if (local || !pullMs || pulling || now() - lastPull < pullMs) return undefined;
     lastPull = now();
-    pulling = post(pullUrl, { v: 1, orgId: opts.orgId, kind: "pull" }).finally(() => { pulling = null; });
+    pulling = post(pullUrl, { v: 1, orgId: o.orgId, kind: "pull" }).finally(() => { pulling = null; });
     return pulling;
   }
 
@@ -369,7 +393,7 @@ export function createLiveGuard(opts) {
         try { hit = await decoys.inspect(info); } catch (e) { onError(e); }
         if (hit) {
           blockIp(info.ip, blockMs);
-          tasks.push(safe(decoys.report(hit.decoyId, info)));
+          if (!local) tasks.push(safe(decoys.report(hit.decoyId, info)));  // local-only mode: nothing is reported
           return { respond: hit.kind === "route" ? { status: 404, text: "Not Found" } : { status: 401, text: "Unauthorized" }, tasks, rule: null };
         }
       }
@@ -417,7 +441,7 @@ export function createLiveGuard(opts) {
   }
   /** wait for every report still queued or in flight (tests; a graceful shutdown). */
   async function drain() { for (let i = 0; i < 50 && (entries.size || inFlight || pulling); i++) { await Promise.all([...entries.values()].map((e) => e.timer).concat(pulling ? [pulling] : [])); await later(5); } }
-  return { decide, express, worker, mode, isBlocked, consoleDisabled: () => [...consoleOff], pull: () => { lastPull = -Infinity; return maybePull() ?? pulling; }, drain,
+  return { local, decide, express, worker, mode, isBlocked, consoleDisabled: () => [...consoleOff], pull: () => { lastPull = -Infinity; return maybePull() ?? pulling; }, drain,
     sources: () => ({ blocked: blocked.size, held: holds.size, counting: counts.size, networks: nets.size, heapNodes: blockHeap.size, overflowTokens: bucket.tokens }),
     isHeld: (ip) => { const k = sourceKey(ip); const h = k ? holds.get(k) : undefined; return h !== undefined && h > now(); },
     rules: rules.map((r) => r.id) };
