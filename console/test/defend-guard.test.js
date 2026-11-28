@@ -441,6 +441,17 @@ test("console settings: the guard refuses them (they belong to the plug-in); the
   assert.throws(() => createConsoleReporter({ ...full, tripKey: "" }), /tripKey/);
   assert.throws(() => createConsoleReporter({ ...full, orgId: "not-a-uuid" }), /orgId/);
   assert.throws(() => createConsoleReporter({ ...full, consoleUrl: "ftp://x" }), /consoleUrl/);
+  // https only; plain http just for the loopback names (development)
+  for (const remote of ["http://console.example", "http://localhost.evil.com", "http://127.0.0.1.nip.io", "http://localhost" + "@evil.com", "http://10.0.0.5:8787", "http://[::2]/"]) {
+    assert.throws(() => createConsoleReporter({ ...full, consoleUrl: remote }), /consoleUrl must (?:be https:\/\/ \(plain http:\/\/ is allowed only for localhost|not carry a user name)/, `${remote} refused`);
+  }
+  for (const ok of ["https://console.example", "https://console.example/base/", "http://localhost:3000", "http://127.0.0.1:8787", "http://[::1]:8787"]) {
+    assert.doesNotThrow(() => createConsoleReporter({ ...full, consoleUrl: ok }), `${ok} allowed`);
+  }
+  assert.throws(() => createConsoleReporter({ ...full, consoleUrl: "https://console.example" + "@other.example/" }), /must not carry a user name/, "https with user-info refused");
+  const decoyOf = (reportUrl        ) => createDecoyGuard({ reportUrl, orgId: ORG, tripKey: TRIP.toString("base64url"), routes: [{ decoyId: randomUUID(), path: "/admin-old" }] });
+  assert.throws(() => decoyOf("http://console.example/api/decoy/trip"), /reportUrl must be https:\/\//, "decoy http to a remote host refused");
+  for (const ok of ["https://console.example/api/decoy/trip", "http://localhost:8787/api/decoy/trip", "http://[::1]/api/decoy/trip"]) assert.doesNotThrow(() => decoyOf(ok), ok);
   for (const bad of ["", 0, "reporter", {}, { attach() {}, event() {} }]) assert.throws(() => coreGuard({ reporter: bad }), /reporter must be/, `reporter ${JSON.stringify(bad)}`);
   const one = createConsoleReporter(full);
   assert.equal(coreGuard({ reporter: one }).local, false);

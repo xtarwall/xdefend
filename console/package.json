@@ -1,6 +1,6 @@
 {
   "name": "@xtarwall/xdefend-console",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Console plug-in for XDefend (@xtarwall/xdefend): signs and sends the in-app guard's events and decoy touches to an Xtarwall console and applies only HMAC-verified console answers. The only XDefend package with network code. No dependencies.",
   "keywords": [
     "security",
@@ -48,7 +48,7 @@
     "test": "node --test test/defend-guard.test.js test/exports.test.js"
   },
   "devDependencies": {
-    "@xtarwall/xdefend": "^0.1.0"
+    "@xtarwall/xdefend": "^0.1.1"
   },
   "publishConfig": {
     "access": "public"

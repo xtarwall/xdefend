@@ -30,3 +30,15 @@ test("only the configured console URL is ever called, and every call is signed",
   assert.ok(calls.every((c) => /^t=\d+,v1=[0-9a-f]{64}$/.test(c.sig)));
   assert.throws(() => r.attach({ apply() {} }), /already attached/);
 });
+
+test("https only: plain http just for localhost, 127.0.0.1 or [::1]", () => {
+  const key = { orgId: "00000000-0000-4000-8000-000000000000", tripKey: "A".repeat(43) };
+  for (const remote of ["http://console.example", "http://localhost.evil.com", "http://127.0.0.1.nip.io", "http://localhost" + "@evil.com"]) {
+    assert.throws(() => api.createConsoleReporter({ ...key, consoleUrl: remote }), /consoleUrl must (?:be https:\/\/|not carry a user name)/, remote);
+    assert.throws(() => api.createDecoyReporter({ ...key, reportUrl: `${remote}/api/decoy/trip` }), /reportUrl must (?:be https:\/\/|not carry a user name)/, remote);
+  }
+  for (const ok of ["https://console.example", "http://localhost:3000", "http://127.0.0.1:8787", "http://[::1]:8787"]) {
+    assert.doesNotThrow(() => api.createConsoleReporter({ ...key, consoleUrl: ok }), ok);
+    assert.doesNotThrow(() => api.createDecoyReporter({ ...key, reportUrl: `${ok}/api/decoy/trip` }), ok);
+  }
+});

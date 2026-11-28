@@ -1,6 +1,6 @@
 {
   "name": "@xtarwall/xdefend",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "In-app request guard for Node and Cloudflare Workers, with no network code: attack signatures checked inside the request, observe or block (403/429), plus decoy routes, canary keys and honey records. Console reporting is the optional @xtarwall/xdefend-console plug-in. No dependencies.",
   "keywords": [
     "security",

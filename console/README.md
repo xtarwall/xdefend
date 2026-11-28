@@ -43,6 +43,10 @@ const decoys = createDecoyGuard({
 All three of `consoleUrl`, `orgId` and `tripKey` are required; an empty or malformed value throws. One reporter
 serves one guard (a second `attach` throws).
 
+`consoleUrl` and `reportUrl` must be `https://`. Plain `http://` is accepted only when the host is `localhost`,
+`127.0.0.1` or `[::1]` (local development); any other `http://` URL throws when the reporter is created, because
+events, pulls, answers and decoy reports carry signed telemetry that must not cross a network in the clear.
+
 ## What it sends, and what it accepts
 
 - **Events** (`createConsoleReporter`): per match, at most one event per rule and source every `coalesceMs` (default

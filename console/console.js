@@ -43,6 +43,18 @@ export const DEFEND_SIGNATURE_HEADER = "x-xtarwall-defend-signature";
 export const DECOY_SIGNATURE_HEADER = "x-xtarwall-signature";
 const TOLERANCE_S = 300;
 const later = (ms) => new Promise((r) => { const h = setTimeout(r, ms); if (typeof h === "object" && h && typeof h.unref === "function") h.unref(); });
+/** reports and answers carry signed telemetry: https only, except plain http to this machine's own loopback names
+ *  (localhost, 127.0.0.1, [::1]) for development. The host is the one the WHATWG URL parser reads (look-alike names do
+ *  not pass; a URL with user-info is refused). Throws a clear error at construction otherwise. */
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+function requireSecureUrl(raw, who, field) {
+  let u;
+  try { u = new URL(raw); } catch { throw new Error(`${who}: ${field} must be https://<your console> (not a valid URL)`); }
+  if (u.username || u.password) throw new Error(`${who}: ${field} must not carry a user name or password (user@host)`);
+  if (u.protocol === "https:") return;
+  if (u.protocol === "http:" && LOOPBACK_HOSTS.has(u.hostname)) return;
+  throw new Error(`${who}: ${field} must be https:// (plain http:// is allowed only for localhost, 127.0.0.1 or [::1] in development); got ${u.protocol}//${u.hostname}`);
+}
 
 /**
  * The live guard's console reporter. consoleUrl, orgId and tripKey are all required.
@@ -54,6 +66,7 @@ export function createConsoleReporter(opts) {
   // a snapshot of the caller's OWN options on a null prototype: an inherited (polluted) property can never configure it
   const o = Object.assign(Object.create(null), opts);
   if (typeof o.consoleUrl !== "string" || !/^https?:\/\/[^\s/]+(\/[^\s]*)?$/.test(o.consoleUrl)) throw new Error("console reporter: consoleUrl must be https://<your console>");
+  requireSecureUrl(o.consoleUrl, "console reporter", "consoleUrl");
   if (typeof o.orgId !== "string" || !UUID.test(o.orgId)) throw new Error("console reporter: orgId must be a UUID");
   if (typeof o.tripKey !== "string") throw new Error("console reporter: tripKey must be at least 32 bytes (base64url, from the console)");
   const tripBytes = b64urlToBytes(o.tripKey);
@@ -198,6 +211,7 @@ export function createDecoyReporter(opts) {
   if (!opts || typeof opts !== "object") throw new Error("decoy reporter: options must be an object");
   const o = Object.assign(Object.create(null), opts);
   if (typeof o.reportUrl !== "string" || !/^https?:\/\//.test(o.reportUrl)) throw new Error("decoy reporter: reportUrl is required");
+  requireSecureUrl(o.reportUrl, "decoy reporter", "reportUrl");
   if (typeof o.orgId !== "string" || !/^[0-9a-f-]{36}$/.test(o.orgId)) throw new Error("decoy reporter: orgId is required");
   const keyBytes = b64urlToBytes(String(o.tripKey || ""));
   if (keyBytes.length < 32) throw new Error("decoy reporter: tripKey is required (base64url, from the mint response)");

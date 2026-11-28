@@ -228,7 +228,8 @@ The console's own settings (`consoleUrl`, `orgId`, `tripKey`, `pullSeconds`, `ti
 
 ## What leaves your app
 
-Without the plug-in, nothing: this package has no network code. With it, only to the `consoleUrl` you configure,
+Without the plug-in, nothing: this package has no network code. With it, only to the `consoleUrl` you configure (https only;
+plain http just for localhost, 127.0.0.1 or [::1]),
 signed with a key derived from your trip key (`HMAC-SHA256(trip key, "dh-defend-v1")`): per match, at most one event
 per rule and source every few seconds, with the rule id, `observed` or `blocked`, a count, the method, the path
 **without the query string**, the source IP (and ASN and country on a Worker), the user agent and the time. No body,

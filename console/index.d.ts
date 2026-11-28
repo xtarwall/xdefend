@@ -2,7 +2,7 @@
 // LiveReporter and DecoyReporter in @xtarwall/xdefend's typings.
 
 export interface ConsoleReporterOptions {
-  /** https://<your console> */
+  /** https://<your console>; http:// only for localhost, 127.0.0.1 or [::1] (development), else it throws */
   consoleUrl: string;
   /** your organization id (UUID) */
   orgId: string;
@@ -32,7 +32,7 @@ export interface ConsoleReporter {
 }
 
 export interface DecoyReporterOptions {
-  /** https://<your console>/api/decoy/trip */
+  /** https://<your console>/api/decoy/trip; http:// only for localhost, 127.0.0.1 or [::1] (development), else it throws */
   reportUrl: string;
   /** your organization id (UUID) */
   orgId: string;

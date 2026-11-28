@@ -143,6 +143,12 @@ const OVERLONG = /%c[01]%[89ab][0-9a-f]|%e0%[89][0-9a-f]%[89ab][0-9a-f]|%f0%8[0-
  *  and the name AWS resolves to its instance metadata service. */
 const METADATA_NAMES = new Set(["metadata.google.internal", "metadata", "instance-data"]);
 const METADATA_NAME_TEXT = /\bmetadata\.google\.internal\b/i;
+/** the exact metadata addresses as plain substrings (restored from the pre-parser rule): a host that EMBEDS one inside a
+ *  DNS name (169.254.169.254.nip.io, x.169.254.169.254.sslip.io) is not an IP-shaped token or a parseable address, so
+ *  only a literal match sees it. Exact addresses only (never the 169.254/16 range: "got 169.254.12.7 from DHCP" stays
+ *  clean); 169.254.169.254 unbounded as before, the others with no digit run-on (169.254.170.20 is not 169.254.170.2);
+ *  plus the old hex and dotted-octal spellings and their siblings. Fixed literals: linear. */
+const METADATA_LITERAL = /169\.254\.169\.254|(?<![0-9])(?:169\.254\.170\.23?|100\.100\.100\.200)(?![0-9])|\[?fd00:ec2::254\]?|\b0x(?:a9fea9fe|a9feaa02|a9feaa17|646464c8)\b|\b0251\.0376\.0251\.0376\b/i;
 /** exact metadata and credential endpoints: AWS / Google Cloud / Azure / Oracle and others' instance metadata, the
  *  AWS ECS task credentials endpoint, the AWS EKS Pod Identity agent, Alibaba Cloud's metadata service. */
 const METADATA_V4 = new Set(["169.254.169.254", "169.254.170.2", "169.254.170.23", "100.100.100.200"].map((a) => parseV4(a)));
@@ -246,8 +252,13 @@ function ssrfHit(c) {
       if (!/[0-9[%]|metadata|instance-data/i.test(host) && !/[^\x00-\x7f]/.test(host)) continue;
       if (++parses > URL_PARSE_MAX) return true;
       let h;
-      try { h = new URL("http://" + authority + "/").hostname.toLowerCase(); } catch { continue; }
-      if (hostHit(h.endsWith(".") ? h.slice(0, -1) : h)) return true;
+      try { h = new URL("http://" + authority + "/").hostname.toLowerCase(); } catch {
+        // a host the parser refuses (a.169.254.1.2: ends in a number but is no IPv4) may still resolve elsewhere
+        if (!host.startsWith("[") && embeddedHit(host.replace(/:.*$/, "").toLowerCase())) return true;
+        continue;
+      }
+      if (h.endsWith(".")) h = h.slice(0, -1);
+      if (hostHit(h) || embeddedHit(h)) return true;
     }
   }
   return false;
@@ -323,12 +334,39 @@ function hostHit(h) {
   const v4 = parseV4(h);
   return v4 >= 0 && (LINK_LOCAL_V4(v4) || METADATA_V4.has(v4));
 }
+/** a URL host that EMBEDS an address in a DNS name (wildcard-DNS services such as nip.io and sslip.io resolve
+ *  169-254-169-254.nip.io or x.169.254.169.254.sslip.io to that address): the host is split at '.' and '-' and every
+ *  run of 4 decimal labels (0-255) is read as dotted IPv4 and matched against link-local 169.254.0.0/16 and the
+ *  metadata addresses; a dashed label is also read as an sslip-style IPv6 (fd00-ec2--254) and matched against
+ *  fd00:ec2::/32 and embedded metadata IPv4. Only in a URL's host, never in a path or a bare value. Linear in the host. */
+const DEC_OCTET = /^(?:0|[1-9][0-9]{0,2})$/;
+function embeddedHit(h) {
+  if (!h || h.startsWith("[")) return false;
+  const labels = h.split(/[.-]/);
+  let run = 0;
+  for (let i = 0; i < labels.length; i++) {
+    run = DEC_OCTET.test(labels[i]) && Number(labels[i]) <= 255 ? run + 1 : 0;
+    if (run >= 4) {
+      const v4 = ((Number(labels[i - 3]) * 256 + Number(labels[i - 2])) * 256 + Number(labels[i - 1])) * 256 + Number(labels[i]);
+      if (LINK_LOCAL_V4(v4) || METADATA_V4.has(v4)) return true;
+    }
+  }
+  for (const label of h.split(".")) {
+    if (label.length > 45 || label.indexOf("--") < 0 && label.split("-").length < 8) continue;
+    const g = /^[0-9a-f-]+$/.test(label) ? parseV6(label.replace(/-/g, ":")) : null;
+    if (!g) continue;
+    if (inV6Net(g)) return true;
+    const v4 = embeddedV4(g);
+    if (v4 >= 0 && (LINK_LOCAL_V4(v4) || METADATA_V4.has(v4))) return true;
+  }
+  return false;
+}
 /** outside a URL: every IP-shaped token (dotted IPv4, 0x-hex IPv4, IPv6 with an optional port) is parsed and matched
  *  against the exact metadata addresses; a bare decimal number is never read as an address. Linear: one pass of a
  *  bounded token scan, each token parsed once. */
 const IP_TOKEN = /[0-9a-fx.:[\]]{3,64}/gi;
 function bareHit(u) {
-  if (METADATA_NAME_TEXT.test(u)) return true;
+  if (METADATA_NAME_TEXT.test(u) || METADATA_LITERAL.test(u)) return true;
   IP_TOKEN.lastIndex = 0;
   let m;
   while ((m = IP_TOKEN.exec(u))) {
