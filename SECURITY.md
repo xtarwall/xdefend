@@ -1,6 +1,6 @@
 # Security Policy
 
-## Reporting a vulnerability in @xtarwall/defend
+## Reporting a vulnerability in @xtarwall/xdefend
 Found a security issue in the guard itself (a bypass of a rule, a way to make the guard block an innocent source, a
 way to break the request it sits in, or anything that leaves your app that should not)? Please report it privately:
 - Open a GitHub security advisory on this repository (Security, then "Report a vulnerability").

@@ -1,5 +1,5 @@
 {
-  "name": "@xtarwall/defend",
+  "name": "@xtarwall/xdefend",
   "version": "0.1.0",
   "description": "In-app request guard for Node and Cloudflare Workers: attack signatures checked inside the request, observe or block (403/429), plus decoy routes, canary keys and honey records. No dependencies.",
   "keywords": [
@@ -19,11 +19,11 @@
   ],
   "homepage": "https://xtarwall.com/security/",
   "bugs": {
-    "url": "https://github.com/xtarwall/defend/issues"
+    "url": "https://github.com/xtarwall/xdefend/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/xtarwall/defend.git"
+    "url": "git+https://github.com/xtarwall/xdefend.git"
   },
   "license": "Apache-2.0",
   "type": "module",

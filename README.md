@@ -1,4 +1,4 @@
-# @xtarwall/defend
+# XDefend (@xtarwall/xdefend)
 
 An in-app request guard for Node 20+ (Express, Connect, `node:http`) and Cloudflare Workers. It checks each request
 against a short list of attack signatures **inside that same request**, and either records the match (observe) or
@@ -92,7 +92,7 @@ Everything is in memory, per process, and bounded:
 ## Install
 
 ```sh
-npm install @xtarwall/defend
+npm install @xtarwall/xdefend
 ```
 
 With no console settings the guard runs local-only and makes no network call at all (see "Local only" below). To
@@ -104,7 +104,7 @@ error, and so is an empty value: a missing setting never quietly changes which m
 
 ```js
 import express from "express";
-import { createLiveGuard } from "@xtarwall/defend";
+import { createLiveGuard } from "@xtarwall/xdefend";
 
 const guard = createLiveGuard({
   consoleUrl: process.env.XTARWALL_CONSOLE_URL,
@@ -123,7 +123,7 @@ app.use(guard.express());
 
 ```js
 import { createServer } from "node:http";
-import { createLiveGuard } from "@xtarwall/defend";
+import { createLiveGuard } from "@xtarwall/xdefend";
 
 const guard = createLiveGuard({ consoleUrl, orgId, tripKey, mode: "block" });
 const check = guard.express();              // (req, res, next) works on plain node:http too
@@ -136,7 +136,7 @@ createServer((req, res) => check(req, res, () => {
 ### Cloudflare Worker
 
 ```js
-import { createLiveGuard } from "@xtarwall/defend";
+import { createLiveGuard } from "@xtarwall/xdefend";
 
 let guard;
 export default {
@@ -154,7 +154,7 @@ In a Worker, body inspection is off unless `workerInspectBody: true` (then a JSO
 Leave out `consoleUrl`, `orgId` and `tripKey` (all three):
 
 ```js
-import { createLiveGuard } from "@xtarwall/defend";
+import { createLiveGuard } from "@xtarwall/xdefend";
 
 const guard = createLiveGuard({ mode: "block" });   // observe is the default
 guard.local;                                        // true
@@ -210,7 +210,7 @@ The guard never contacts the source of a request or anyone else.
 | Honey record | a fake row your code never returns to a real user | your code reads it and calls `guard.recordRead(ref, req)` | (your code decides) |
 
 ```js
-import { createDecoyGuard, createLiveGuard } from "@xtarwall/defend";
+import { createDecoyGuard, createLiveGuard } from "@xtarwall/xdefend";
 
 const decoys = createDecoyGuard({
   reportUrl: process.env.XTARWALL_REPORT_URL,     // https://<your console>/api/decoy/trip

@@ -1,4 +1,4 @@
-// Type declarations for @xtarwall/defend, written by hand from guard.js, rules.js and client.js.
+// Type declarations for @xtarwall/xdefend, written by hand from guard.js, rules.js and client.js.
 
 /** What the guard and the rules read from one request. `headers` may be a plain object (node:http) or a Headers. */
 export interface RequestInfo {
