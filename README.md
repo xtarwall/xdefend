@@ -14,7 +14,7 @@ read it before you install it.
 - **Least privilege: no network in the guard.** The guard decides every request locally, so it does not need the
   network, and it has none: there is no network call, no network module and no dynamic import in this package (a test
   greps the shipped files for them, and another runs every fixture with the global network function replaced by one
-  that fails if called). Reporting to an Xtarwall Shield console, and the console's signed pull, live in a separate,
+  that fails if called). Reporting to an XShield console, and the console's signed pull, live in a separate,
   small package, [`@xtarwall/xdefend-console`](https://www.npmjs.com/package/@xtarwall/xdefend-console), which you pass
   in as a plug-in (`createLiveGuard({ reporter })`). A guard without it can never send your data anywhere, and the one
   part that does talk to the network can be audited on its own, or left out.
@@ -125,7 +125,7 @@ Everything is in memory, per process, and bounded:
 npm install @xtarwall/xdefend
 ```
 
-On its own the guard is local-only: no network call of any kind. To connect a Shield console, also install the
+On its own the guard is local-only: no network call of any kind. To connect an XShield console, also install the
 plug-in and pass it in:
 
 ```sh
@@ -266,9 +266,9 @@ locally, and `report` / `recordRead` send nothing (`report` resolves to `0`). Wi
 report is signed and retried with backoff on `429`/`5xx` (at most 4 retries within about 20 seconds, at most 100
 waiting), then dropped with `onError`.
 
-## Local vs Shield console
+## Local vs XShield console
 
-| Works locally, with no account (this package alone: no network code at all) | Needs a paid Xtarwall Shield console (and `@xtarwall/xdefend-console`) |
+| Works locally, with no account (this package alone: no network code at all) | Needs a paid XShield console (and `@xtarwall/xdefend-console`) |
 |---|---|
 | Rule matching on every request (observe or block) | Decoy-touch reporting: recording and alerting on a canary, route or honey-record touch |
 | `403` on a matching request in block mode | The signed pull: mode, switched-off rules and a shared blocklist across all your guards |
