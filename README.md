@@ -122,15 +122,22 @@ Everything is in memory, per process, and bounded:
 ## Install
 
 ```sh
-npm install @xtarwall/xdefend
+npm install github:xtarwall/xdefend#v0.1.0
 ```
+
+(The packages are not on the npm registry yet; this installs the tagged release from GitHub under the same name,
+`@xtarwall/xdefend`, so every import below works as written.)
 
 On its own the guard is local-only: no network call of any kind. To connect an XShield console, also install the
 plug-in and pass it in:
 
 ```sh
-npm install @xtarwall/xdefend-console
+git clone --depth 1 https://github.com/xtarwall/xdefend.git
+npm install "./$(npm pack ./xdefend/console --silent | tail -1)"
 ```
+
+(The plug-in lives in this repository's `console/` folder and is not in the v0.1.0 tag; npm cannot install a folder of a
+GitHub repo directly, so pack it from a clone. It installs as `@xtarwall/xdefend-console`.)
 
 The plug-in takes a console URL, an organization id (UUID) and a trip key (base64url, at least 32 bytes) from the
 console; keep the trip key on your server only. Giving those settings to the guard itself is an error that names the
