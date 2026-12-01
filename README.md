@@ -22,13 +22,13 @@ read it before you install it.
   and the guard still accepts from it only `"observe"` or `"block"` as a mode, only the rules a console may switch off,
   at most 1,000 blocks per answer, each at most a day. `allowBlock: false` stays a ceiling.
 - **SSRF by IP parsing, not by a list of spellings.** The host of every URL in a request is parsed as an address the
-  way URL parsers read it (IPv4 in decimal, octal, hex and short dotted forms such as `2852039166` or
-  `169.254.43518`; IPv6, including IPv4-mapped, IPv4-compatible and NAT64 forms) and matched against ranges: the whole
-  link-local range `169.254.0.0/16` (instance metadata and container-credential endpoints live there),
+  way URL parsers read it (IPv4 in decimal, octal, hex and short dotted forms, so a metadata address written as a
+  single number or with a shortened last part is still caught; IPv6, including IPv4-mapped, IPv4-compatible and NAT64 forms) and matched against ranges: the whole
+  IPv4 link-local range (RFC 3927; instance metadata and container-credential endpoints live there),
   `fd00:ec2::/32`, and other clouds' metadata addresses. Host names that no IP parsing can see
-  (`metadata.google.internal`, `metadata`, `instance-data`) are kept as names. Outside a URL, an IP-shaped token in
+  (the cloud providers' own metadata host names) are kept as names. Outside a URL, an IP-shaped token in
   any spelling is matched against the exact metadata addresses only, so a support message that mentions a
-  `169.254.x.y` address, or an order number that happens to be a 10-digit integer, does not match.
+  link-local address, or an order number that happens to be a 10-digit integer, does not match.
 - **Secret files by structure, not by a list of names.** Tool configuration, credentials and repository metadata live
   in dot-files and dot-directories, so any path segment that starts with a dot is a probe (`.env.local`,
   `.docker/config.json`, `.kube/config`, `.DS_Store`, `.svn/entries`, ...), except `/.well-known/` (RFC 8615) and
@@ -46,15 +46,15 @@ Every request is checked locally against the rules in `rules.js`. No request bod
 | Rule id | Family | What it recognises |
 |---|---|---|
 | `probe.secret-file` | data-exposure | a request for a dot-file or dot-directory (other than /.well-known/), or a private-key or keystore file |
-| `sqli.tautology` | injection | a quoted always-true comparison (' OR 1=1) in the URL |
-| `sqli.union-select` | injection | UNION SELECT followed by a column list in the URL |
+| `sqli.tautology` | injection | a quoted always-true comparison in the URL (the classic login-bypass shape) |
+| `sqli.union-select` | injection | a union query that pulls extra columns, in the URL |
 | `sqli.stacked-query` | injection | a stacked statement that drops or alters a table in the URL |
-| `sqli.time-delay` | injection | a database delay function in the URL (sleep, pg_sleep, waitfor delay) |
-| `traversal.parent-dir` | injection | path traversal: two or more ../ in a row, or a system file name, in the URL |
+| `sqli.time-delay` | injection | a database delay function in the URL (MySQL, PostgreSQL and SQL Server forms) |
+| `traversal.parent-dir` | injection | path traversal: two or more parent-directory steps in a row, or a system file name, in the URL |
 | `ssrf.metadata-host` | injection | a cloud metadata or link-local address in the URL or body, in any IPv4 or IPv6 spelling (the usual first step of server-side request forgery) |
-| `xss.script-tag` | injection | a script tag, an inline event handler or a javascript: URL in the query |
-| `authz.jwt-alg-none` | authz | a bearer token whose header declares alg "none" (an unsigned token) |
-| `encoding.overlong` | injection | an overlong UTF-8 or %u00XX percent-encoding in the URL (no browser produces one) |
+| `xss.script-tag` | injection | a script tag, an inline event handler or a script-protocol link in the query |
+| `authz.jwt-alg-none` | authz | a bearer token whose header says it is unsigned |
+| `encoding.overlong` | injection | an overlong UTF-8 or legacy %u percent-encoding in the URL (no browser produces one) |
 | `money.negative-amount` | business-logic | a negative amount, price, quantity or total (disable it if your API takes signed adjustments) |
 | `probe.scanner-ua` | data-exposure | the user agent of a well-known automated vulnerability scanner |
 
@@ -122,22 +122,15 @@ Everything is in memory, per process, and bounded:
 ## Install
 
 ```sh
-npm install github:xtarwall/xdefend#v0.1.0
+npm install @xtarwall/xdefend
 ```
-
-(The packages are not on the npm registry yet; this installs the tagged release from GitHub under the same name,
-`@xtarwall/xdefend`, so every import below works as written.)
 
 On its own the guard is local-only: no network call of any kind. To connect an XShield console, also install the
 plug-in and pass it in:
 
 ```sh
-git clone --depth 1 https://github.com/xtarwall/xdefend.git
-npm install "./$(npm pack ./xdefend/console --silent | tail -1)"
+npm install @xtarwall/xdefend-console
 ```
-
-(The plug-in lives in this repository's `console/` folder and is not in the v0.1.0 tag; npm cannot install a folder of a
-GitHub repo directly, so pack it from a clone. It installs as `@xtarwall/xdefend-console`.)
 
 The plug-in takes a console URL, an organization id (UUID) and a trip key (base64url, at least 32 bytes) from the
 console; keep the trip key on your server only. Giving those settings to the guard itself is an error that names the
