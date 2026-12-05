@@ -219,15 +219,16 @@ vulnerable for your organisation. The guard then answers `403` on that path (or 
 observe mode**, until the slam ends. Without `trap.slam: true` (the default), or with `allowBlock: false`, a slam is
 never applied, whatever the console sends; in local-only mode there is no console and so no slam.
 
-- **Only the proven path.** A slam names one path (and, when the proof used one, its method; `HEAD` counts as `GET`).
-  It covers that path and the paths below it, nothing else. `"/"`, anything that resolves to `"/"`, wildcards (`*`),
-  query strings and fragments are refused, as are unknown rule ids and malformed entries.
+- **Only the proven path and method.** A slam names one path and the one method the proof used (`HEAD` counts as
+  `GET`). It blocks that exact path with that method, nothing else: never the paths below it, never another method. A
+  slam without a method, `"/"`, anything that resolves to `"/"`, wildcards (`*`), query strings and fragments are
+  refused, as are unknown rule ids and malformed entries.
 - **One canonical form on both sides.** The slam's path and the request's path are compared after one percent-decode,
   `\` read as `/`, repeated slashes collapsed, `;params` stripped and `.` / `..` resolved, in any case unless you set
   `trap.caseSensitivePaths: true`.
 - **At most a day each time it is collected.** Each slam lasts the seconds the console gives it, capped at one day per
   answer; it stays on only while it stays on your console's list and is collected again. At most 100 at once. Every
-  answer that carries a slam list replaces the whole list.
+  answer that carries a slam list replaces the whole list; an empty list (`slam: []`) clears every slam.
 - **Reported.** Each slam applied (`rule_slammed`) and each request a slam blocked (`slam_blocked`) is handed to the
   reporter as a minimal trap event (at most one a minute per action, source and slam, with a count).
 - It acts only inside your process, on requests to your own app. It never contacts the source or anyone else.
