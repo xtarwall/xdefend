@@ -89,7 +89,7 @@ export declare function createDecoyGuard(opts?: DecoyGuardOptions): DecoyGuard;
 export declare function canarySha256(value: string): Promise<string>;
 
 /** A console answer the reporter verified (signature, time window, organization). The guard still bounds it. */
-export interface ConsoleAnswer { mode?: unknown; disable?: unknown; block?: unknown; blockSeconds?: unknown }
+export interface ConsoleAnswer { mode?: unknown; disable?: unknown; block?: unknown; blockSeconds?: unknown; slam?: unknown }
 
 /** What the live guard hands events to: createConsoleReporter(...) from @xtarwall/xdefend-console. One per guard. */
 export interface LiveReporter {
@@ -100,7 +100,12 @@ export interface LiveReporter {
   tick(): Promise<unknown> | undefined;
   pull(): Promise<unknown> | null;
   drain(): Promise<void>;
+  /** optional: the guard hands it each slam action (a slam applied, a request a slam denied) */
+  trap?(kind: "rule_slammed" | "slam_blocked", info: { ip?: string; asn?: number; country?: string; userAgent?: string; method?: string; path: string | null; ref: string | null; count: number }): Promise<unknown> | undefined;
 }
+
+/** A path or a shipped rule Xtarwall proved for your organisation, as the guard holds it once applied. */
+export interface Slam { id: string; path: string | null; method: string | null; ruleId: string | null; until: number }
 
 /** No reporter = local-only mode (this package has no network code). The console's settings (consoleUrl, orgId,
  *  tripKey and the network function) belong to the reporter; given here, they throw. */
@@ -133,6 +138,10 @@ export interface LiveGuardBaseOptions {
   proxyHops?: number;
   /** size of each in-memory source table (default 50,000) */
   maxSources?: number;
+  /** slam: true lets a verified console answer deny a path (or switch on a shipped rule) Xtarwall proved for your
+   *  organisation, 403 even in observe mode (default off; never with allowBlock: false; at most 100, each for at most a
+   *  day per answer; "/", wildcards and query strings refused). caseSensitivePaths: true if your routes are. */
+  trap?: { slam?: boolean; caseSensitivePaths?: boolean };
   now?: () => number;
   onError?: (e: unknown) => void;
 }
@@ -161,6 +170,8 @@ export interface LiveGuard {
   /** wait for every report still queued or in flight (tests; a graceful shutdown) */
   drain(): Promise<void>;
   sources(): { blocked: number; held: number; counting: number; networks: number; heapNodes: number; overflowTokens: number };
+  /** whether slams are switched on, and the slams in force now */
+  trap(): { slam: boolean; slams: Slam[] };
   /** the ids of the rules this guard checks */
   rules: string[];
 }

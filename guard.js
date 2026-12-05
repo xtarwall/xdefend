@@ -46,8 +46,17 @@
 //      always counted and one network cannot crowd the others out;
 //   4. only when every entry is HELD, sources not in the table share one overflow token bucket: their matches drain
 //      it, and while it is empty they get 429 (slowed, never held); it never touches a source in the table.
+// SLAM (optional, OFF by default): trap.slam: true lets a VERIFIED console answer switch on a deny for a path, or a
+// rule of rules.js, that Xtarwall proved for your organisation: 403 even in observe mode. It acts only inside this
+// process, on requests to your own app; it never contacts the source or anyone else, and it adds no network code.
+// Paths compare in one canonical form on both sides (decoded once; '\' as '/', repeated slashes, ';params' and dot
+// segments resolved; any case unless trap.caseSensitivePaths: true); HEAD counts as GET. Never with allowBlock: false;
+// at most 100 at once, each for at most a day per answer (it stays on only while the console keeps sending it); "/",
+// wildcards and query strings are refused; every answer carrying `slam` replaces the whole list. A reporter with an
+// optional trap() method gets each slam applied (rule_slammed) and each request a slam blocked (slam_blocked) as a
+// minimal event: at most one per (action, source, slam) a minute, with a count.
 
-import { RULES, CONSOLE_TOGGLES, requestContext, matchRules } from "./rules.js";
+import { RULES, RULE_IDS, CONSOLE_TOGGLES, requestContext, matchRules } from "./rules.js";
 
 const IP_RE = /^[0-9a-fA-F:.]{2,45}$/;
 /** the key a source is blocked and counted by: IPv4 as is; IPv4-mapped IPv6 as its IPv4; other IPv6 as its /64. */
@@ -102,6 +111,55 @@ const NET_CAP = 64;       // at most this many COUNTING entries per /24 (IPv6: /
 const WIDE_CAP = 1024;    // ... and per /16 (IPv6 /32); past it, the network's own least-recently-used entry makes room
 const clamp = (v, d, lo, hi) => { const n = Number(v); return Number.isFinite(n) ? Math.max(lo, Math.min(n, hi)) : d; };
 
+// ---- SLAM helpers: no network code, every bound fixed here ----------------------------------------------------------
+const TRAP_COALESCE_MS = 60_000;
+const TRAP_SOURCES = 5000;
+const SLAM_MAX = 100;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const uaOf = (h) => String((typeof h?.get === "function" ? h.get("user-agent") : h?.["user-agent"]) ?? "").slice(0, 512);
+/** the ONE canonical form a slam compares, used on both sides (the console's path and the request's path, each already
+ *  percent-decoded once by rules.js requestContext; never decoded again here): '\' read as '/', repeated slashes
+ *  collapsed, ';params' stripped from every segment, '.' and '..' resolved (clamped at the root), the trailing slash
+ *  dropped, and lower case unless the app says its routes are case-sensitive (trap.caseSensitivePaths). Params are
+ *  stripped BEFORE dots resolve, so '/a/..;/admin' is '/admin'. */
+function canonPath(p, caseSensitive) {
+  const out = [];
+  for (const raw of String(p).replace(/\\/g, "/").split("/")) {
+    const seg = raw.split(";", 1)[0];
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") { out.pop(); continue; }
+    out.push(seg);
+  }
+  const c = "/" + out.join("/");
+  return caseSensitive ? c : c.toLowerCase();
+}
+/** a slam path in its canonical form (canonPath); null = refused ("/" or anything that canonicalises to it, empty, a
+ *  wildcard, a query or fragment, whitespace, over 256 characters). */
+function slamPath(p, caseSensitive) {
+  if (typeof p !== "string" || p.length < 2 || p.length > 256 || !p.startsWith("/") || /[?#*\s]/.test(p)) return null;
+  let n;
+  try { n = requestContext({ method: "GET", url: p, headers: {} }).path; } catch { return null; }
+  const c = canonPath(n, caseSensitive);
+  return c.length >= 2 && c.startsWith("/") && !/[*\s]/.test(c) ? c : null;
+}
+/** the slam list of a verified console answer, bounded again here: at most SLAM_MAX, uuid ids, a known rule id and/or
+ *  a refused-if-broad path, each for 1 s to a day. An entry with anything wrong is dropped whole. */
+function parseSlams(list, t, caseSensitive) {
+  const out = [];
+  for (const s of list.slice(0, SLAM_MAX)) {
+    if (!s || typeof s !== "object" || typeof s.id !== "string" || !UUID_RE.test(s.id)) continue;
+    const ms = clamp(s.seconds, 0, 0, 86_400) * 1000;
+    if (!(ms > 0)) continue;
+    const hasRule = s.ruleId !== undefined && s.ruleId !== null, hasPath = s.path !== undefined && s.path !== null;
+    const ruleId = hasRule && typeof s.ruleId === "string" && RULE_IDS.includes(s.ruleId) ? s.ruleId : null;
+    const path = hasPath ? slamPath(s.path, caseSensitive) : null;
+    if ((hasRule && !ruleId) || (hasPath && !path) || (!ruleId && !path)) continue;
+    const method = typeof s.method === "string" && /^[A-Z]{3,7}$/.test(s.method) ? s.method : null;
+    out.push(Object.freeze({ id: s.id, path, method, ruleId, until: t + ms }));
+  }
+  return out;
+}
+
 /**
  * No reporter = local-only mode (no network call of any kind). reporter = createConsoleReporter(...) from
  * @xtarwall/xdefend-console (or any object with attach, event, tick, pull and drain).
@@ -110,7 +168,7 @@ const clamp = (v, d, lo, hi) => { const n = Number(v); return Number.isFinite(n)
  *   disable?: string[], rules?: object[], decoys?: { inspect: Function, report: Function },
  *   blockSeconds?: number, rateLimit?: { matches: number, perSeconds: number, holdSeconds: number } | false,
  *   inspectBody?: boolean, ipOf?: (req: any) => string | undefined, workerInspectBody?: boolean, maxBody?: number,
- *   now?: () => number, onError?: (e: unknown) => void }} opts
+ *   trap?: { slam?: boolean, caseSensitivePaths?: boolean }, now?: () => number, onError?: (e: unknown) => void }} opts
  */
 export function createLiveGuard(opts = {}) {
   if (!opts || typeof opts !== "object") throw new Error("live guard: options must be an object");
@@ -144,6 +202,10 @@ export function createLiveGuard(opts = {}) {
   // onError can never break fail-open: a non-function is ignored and a throwing one is swallowed
   const userOnError = typeof o.onError === "function" ? o.onError : null;
   const onError = (e) => { if (userOnError) try { userOnError(e); } catch { /* fail open */ } };
+  // SLAM: absent `trap` or trap.slam !== true = no slam ever applies
+  const tp = o.trap && typeof o.trap === "object" ? Object.assign(Object.create(null), o.trap) : null;
+  const slamOn = !!(tp && tp.slam === true);
+  const slamCase = !!(tp && tp.caseSensitivePaths === true);  // default: routes match in any case (Express's default)
   // the source IP: req.ip (Express with "trust proxy" set), else the socket peer (plain node:http with no proxy). Behind
   // a proxy without "trust proxy", both are the proxy's address: pass ipOf(req) so a block never hits every user.
   // proxyHops = how many proxies YOU run in front of the app: X-Forwarded-For is then read from the right (the entry
@@ -281,6 +343,40 @@ export function createLiveGuard(opts = {}) {
       const ms = clamp(j.blockSeconds, 600, 1, 86_400) * 1000;
       for (const ip of j.block.slice(0, 1000)) if (typeof ip === "string") blockIp(ip, ms);
     }
+    // SLAM: only when the app opted in (trap.slam) and blocking is allowed; the list replaces the old one
+    if (slamOn && allowBlock && Array.isArray(j.slam)) {
+      const list = parseSlams(j.slam, now(), slamCase);
+      for (const s of list) if (!slamSeen.has(s.id)) {
+        if (slamSeen.size >= 1000) slamSeen.clear();
+        slamSeen.add(s.id);
+        trapEvent("rule_slammed", {}, s.path, s.id);
+      }
+      slams = list;
+    }
+  }
+  let slams = [];                  // the active slam list (last verified answer carrying `slam`)
+  const slamSeen = new Set();      // slam ids already reported as applied
+  const activeSlams = () => { if (!slamOn || !allowBlock || !slams.length) return []; const t = now(); return slams.filter((s) => s.until > t); };
+  function slamPathHit(ctx, list) {
+    // the request's path in the same canonical form as the slam's; HEAD is GET (servers answer it with GET's handler)
+    const p = canonPath(ctx.path, slamCase), m = String(ctx.method || "").toUpperCase();
+    for (const s of list) if (s.path && (!s.method || s.method === m || (s.method === "GET" && m === "HEAD")) && (p === s.path || p.startsWith(s.path + "/"))) return s;
+    return null;
+  }
+  const trapSeen = new Map();      // action|source|ref -> { at, n }: one event a minute, repeats ride along as a count
+  /** report one slam action through the reporter's optional trap(); minimal fields only. Never throws. */
+  function trapEvent(kind, info, path, ref) {
+    if (!reporter || typeof reporter.trap !== "function") return null;
+    const t = now(), k = `${kind}|${sourceKey(info.ip) ?? "-"}|${ref ?? "-"}`, s = trapSeen.get(k);
+    if (s && t - s.at < TRAP_COALESCE_MS) { s.n++; return null; }
+    if (!s && trapSeen.size >= TRAP_SOURCES) {
+      const [ok, ov] = trapSeen.entries().next().value;
+      if (t - ov.at < TRAP_COALESCE_MS) { onError(new Error("live guard: too many trap sources this minute; event dropped")); return null; }
+      trapSeen.delete(ok);
+    }
+    const count = s ? s.n + 1 : 1;
+    trapSeen.delete(k); trapSeen.set(k, { at: t, n: 0 });
+    return fire(() => reporter.trap(kind, { ip: info.ip, asn: info.asn, country: info.country, userAgent: uaOf(info.headers), method: info.method, path: path ?? null, ref: ref ?? null, count }));
   }
   // the reporter gets the only way to apply an answer, once, here; it is never exposed on the guard
   if (reporter) reporter.attach(Object.freeze({ apply: (j) => { try { applyConsole(j); } catch (e) { onError(e); } }, onError }));
@@ -305,16 +401,23 @@ export function createLiveGuard(opts = {}) {
         }
       }
       const ctx = requestContext(info, bodyOpt);
-      const r = matchRules(ctx, consoleOff.size ? rules.filter((x) => !consoleOff.has(x.id)) : rules);
-      if (!r) return { respond: null, tasks, rule: null };
-      const action = blocking ? "blocked" : "observed";
       const path = (ctx.path.startsWith("/") ? ctx.path : "/").replace(/[^!-~]/g, "").slice(0, 512) || "/";
+      // SLAM: a path Xtarwall proved for your org is denied (any mode); a slammed rule blocks even in observe mode
+      const sl = activeSlams();
+      const sp = sl.length ? slamPathHit(ctx, sl) : null;
+      if (sp) { const q = trapEvent("slam_blocked", info, path, sp.id); if (q) tasks.push(q); return { respond: { status: 403, text: "Forbidden" }, tasks, rule: null }; }
+      const sr = new Set(sl.filter((s) => s.ruleId).map((s) => s.ruleId));
+      let r = null, forced = false;
+      if (!blocking && sr.size) { r = matchRules(ctx, rules.filter((x) => sr.has(x.id))); forced = !!r; }
+      if (!r) r = matchRules(ctx, consoleOff.size ? rules.filter((x) => !consoleOff.has(x.id) || sr.has(x.id)) : rules);
+      if (!r) return { respond: null, tasks, rule: null };
+      const action = blocking || forced ? "blocked" : "observed";
       if (reporter) {
         const q = fire(() => reporter.event(r.id, action, { ip: info.ip, asn: info.asn, country: info.country, userAgent: ctx.header("user-agent").slice(0, 512), method: ctx.method, path }));
         if (q) tasks.push(q);
       }
-      if (!blocking) return { respond: null, tasks, rule: r.id };
-      noteMatch(info.ip);
+      if (!blocking && !forced) return { respond: null, tasks, rule: r.id };
+      if (blocking) noteMatch(info.ip);
       return { respond: { status: 403, text: "Forbidden" }, tasks, rule: r.id };
     } catch (e) { onError(e); return { respond: null, tasks, rule: null }; }
   }
@@ -353,5 +456,6 @@ export function createLiveGuard(opts = {}) {
   return { local, decide, express, worker, mode, isBlocked, consoleDisabled: () => [...consoleOff], pull: () => (reporter ? fire(() => reporter.pull()) : null), drain,
     sources: () => ({ blocked: blocked.size, held: holds.size, counting: counts.size, networks: nets.size, heapNodes: blockHeap.size, overflowTokens: bucket.tokens }),
     isHeld: (ip) => { const k = sourceKey(ip); const h = k ? holds.get(k) : undefined; return h !== undefined && h > now(); },
+    trap: () => ({ slam: slamOn, slams: activeSlams().map((s) => ({ ...s })) }),
     rules: rules.map((r) => r.id) };
 }

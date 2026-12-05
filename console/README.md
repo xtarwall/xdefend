@@ -59,6 +59,13 @@ events, pulls, answers and decoy reports carry signed telemetry that must not cr
   Anything else is ignored, so nobody else can use your console URL to switch your guard to block mode or get a user
   blocked. The guard bounds what it applies even then (a mode of `observe` or `block`, only the console-switchable
   rules, at most 1,000 blocks per answer, each at most a day).
+- **Slams**: an answer's `slam` list is passed to the guard untouched; this plug-in never creates one. Slam is off
+  unless you set `trap.slam`; it only blocks a path Xtarwall proved for your org (see the Slam section of
+  `@xtarwall/xdefend`'s README).
+- **Trap events**: each slam applied (`rule_slammed`) and each request a slam blocked (`slam_blocked`) that the guard
+  hands over, POSTed to `<consoleUrl>/api/defend/trap`: the kind, the slam id, a count, the source IP (and ASN and
+  country on a Worker), the user agent, the method, the path and the time; never a session, user or credential
+  reference. At most 256 waiting, each retried at most 3 times with the same event id. Other kinds are ignored.
 - **Decoy touches** (`createDecoyReporter`): ids, time and the request's IP / ASN / country / user agent / method /
   path, POSTed to `reportUrl` with an `x-xtarwall-signature` HMAC; retried with backoff on `429`/`5xx` (at most 4
   retries within about 20 seconds, at most 100 waiting, re-signed with the same trip id), then dropped with `onError`.
@@ -77,7 +84,10 @@ npm test
 
 The guard tests (`test/defend-guard.test.js`) run the guard with this plug-in against a fake console that checks every
 signature: block and observe, signed and unsigned answers, decoys, the rate-limit invariants under floods, the console
-being down or hanging, and that the guard bounds whatever a reporter hands it.
+being down or hanging, and that the guard bounds whatever a reporter hands it. The slam tests
+(`test/defend-slam.test.js`) check that only a signed answer reaches a `trap.slam` guard, the refused cases (forged
+signature, slam off, `allowBlock: false`, `"/"`, wildcards, queries, unknown rules), the canonical path form, expiry
+and the one-day cap, and the trap events.
 
 ## Security
 

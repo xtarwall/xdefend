@@ -1,0 +1,31 @@
+# Changelog
+
+## 0.1.2 (both packages)
+
+### @xtarwall/xdefend 0.1.2
+
+- **Slam (new, off by default).** `createLiveGuard({ trap: { slam: true } })` lets a verified console answer deny a
+  path, or switch on a shipped rule, that Xtarwall proved for your organisation: `403` even in observe mode. Slam is
+  off unless you set `trap.slam`; it only blocks a path Xtarwall proved for your org. Never with `allowBlock: false`;
+  at most 100 at once; each for at most a day per answer; `"/"`, wildcards, query strings, unknown rules and malformed
+  entries are refused; paths compare in one canonical form (`trap.caseSensitivePaths` for case-sensitive routes);
+  `HEAD` counts as `GET`; every answer carrying a slam list replaces the list.
+- Each slam applied and each request a slam blocked is handed to the reporter's optional `trap()` as a minimal event.
+- `guard.trap()` returns `{ slam, slams }`. Typings: `trap` option, `Slam`, `LiveReporter.trap?`, `ConsoleAnswer.slam`.
+- No other behaviour changes; still no network code and no dependencies.
+
+### @xtarwall/xdefend-console 0.1.2
+
+- Passes a verified answer's `slam` list to the guard untouched (it never creates a slam).
+- New `trap(kind, info)`: sends `rule_slammed` and `slam_blocked` events, signed, to `<consoleUrl>/api/defend/trap`
+  (at most 256 waiting, at most 3 retries with the same event id); other kinds are ignored. `drain()` waits for them.
+- devDependency `@xtarwall/xdefend` ^0.1.2 (the tests need the slam-capable guard).
+
+## 0.1.1
+
+- Console and decoy report URLs must be https (plain http only for localhost, 127.0.0.1 or [::1]; user-info refused).
+- SSRF rule catches metadata addresses embedded in URL hosts and restores the literal metadata-address check.
+
+## 0.1.0
+
+- Core with no network code; console reporting moved to the `@xtarwall/xdefend-console` plug-in.
