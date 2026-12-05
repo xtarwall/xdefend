@@ -205,6 +205,35 @@ pass in all work as with a console. Nothing leaves the process: no events, no pu
 `decoys.report` (a decoy touch is still answered `404`/`401` and the toucher blocked locally in block mode). The mode
 is your local `mode` option alone; nothing outside your process can change it.
 
+## Slam
+
+**Slam: off unless you set `trap.slam`; only blocks a path Xtarwall proved for your org.**
+
+```js
+const guard = createLiveGuard({ reporter, trap: { slam: true } });
+```
+
+With `trap.slam: true`, a console answer that verifies (signature, time window, your organisation; checked by
+`@xtarwall/xdefend-console`) may carry a slam list: a path, or one of the shipped rules, that Xtarwall proved
+vulnerable for your organisation. The guard then answers `403` on that path (or on that rule's matches) **even in
+observe mode**, until the slam ends. Without `trap.slam: true` (the default), or with `allowBlock: false`, a slam is
+never applied, whatever the console sends; in local-only mode there is no console and so no slam.
+
+- **Only the proven path.** A slam names one path (and, when the proof used one, its method; `HEAD` counts as `GET`).
+  It covers that path and the paths below it, nothing else. `"/"`, anything that resolves to `"/"`, wildcards (`*`),
+  query strings and fragments are refused, as are unknown rule ids and malformed entries.
+- **One canonical form on both sides.** The slam's path and the request's path are compared after one percent-decode,
+  `\` read as `/`, repeated slashes collapsed, `;params` stripped and `.` / `..` resolved, in any case unless you set
+  `trap.caseSensitivePaths: true`.
+- **At most a day each time it is collected.** Each slam lasts the seconds the console gives it, capped at one day per
+  answer; it stays on only while it stays on your console's list and is collected again. At most 100 at once. Every
+  answer that carries a slam list replaces the whole list.
+- **Reported.** Each slam applied (`rule_slammed`) and each request a slam blocked (`slam_blocked`) is handed to the
+  reporter as a minimal trap event (at most one a minute per action, source and slam, with a count).
+- It acts only inside your process, on requests to your own app. It never contacts the source or anyone else.
+
+`guard.trap()` returns `{ slam, slams }`: whether slams are switched on, and the slams in force now.
+
 ## Options
 
 | Option | Default | Meaning |
@@ -221,6 +250,7 @@ is your local `mode` option alone; nothing outside your process can change it.
 | `proxyHops` | `0` | Node without `ipOf`: proxies in front of the app; `X-Forwarded-For` is read that many entries from the right |
 | `maxSources` | `50000` | the size of each in-memory source table |
 | `decoys` | none | a decoy guard (below) whose touchers are blocked too |
+| `trap` | none | `{ slam: true }` applies verified slams (see Slam); `caseSensitivePaths: true` if your routes are case-sensitive |
 | `onError` | none | told about anything that went wrong; the request is served regardless |
 
 The console's own settings (`consoleUrl`, `orgId`, `tripKey`, `pullSeconds`, `timeoutMs`, `maxInFlight`,
@@ -232,7 +262,9 @@ Without the plug-in, nothing: this package has no network code. With it, only to
 plain http just for localhost, 127.0.0.1 or [::1]),
 signed with a key derived from your trip key (`HMAC-SHA256(trip key, "dh-defend-v1")`): per match, at most one event
 per rule and source every few seconds, with the rule id, `observed` or `blocked`, a count, the method, the path
-**without the query string**, the source IP (and ASN and country on a Worker), the user agent and the time. No body,
+**without the query string**, the source IP (and ASN and country on a Worker), the user agent and the time. With
+`trap.slam` on, also one trap event per slam applied and per (source, slam) a slam blocked each minute: the kind, the
+slam id, a count and the same request fields. No body,
 no query string, no cookies, no other headers. Neither package ever contacts the source of a request or anyone else.
 
 ## Decoys (client side)

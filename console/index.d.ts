@@ -24,11 +24,14 @@ export interface ConsoleReporterOptions {
 
 export interface ConsoleReporter {
   /** called once by the guard it is passed to (one reporter per guard) */
-  attach(sink: { apply(answer: { mode?: unknown; disable?: unknown; block?: unknown; blockSeconds?: unknown }): void; onError?(e: unknown): void }): void;
+  attach(sink: { apply(answer: { mode?: unknown; disable?: unknown; block?: unknown; blockSeconds?: unknown; slam?: unknown }): void; onError?(e: unknown): void }): void;
   event(ruleId: string, action: string, source: { ip?: string; asn?: number; country?: string; userAgent?: string; method?: string; path: string }): Promise<unknown> | undefined;
   tick(): Promise<unknown> | undefined;
   pull(): Promise<unknown> | null;
   drain(): Promise<void>;
+  /** a slam action the guard hands over ("rule_slammed" or "slam_blocked"), sent as a minimal signed event to
+   *  <console>/api/defend/trap; any other kind is ignored */
+  trap(kind: "rule_slammed" | "slam_blocked", info: { ip?: string; asn?: number; country?: string; userAgent?: string; method?: string; path?: string | null; ref?: string | null; count?: number }): Promise<number> | undefined;
 }
 
 export interface DecoyReporterOptions {

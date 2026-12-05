@@ -10,7 +10,13 @@
 //     - the console's answers are HMAC-signed. An answer is handed to the guard ONLY when its signature verifies (over
 //       the exact body, inside +-5 minutes, with the key derived from your trip key) and it names your org; anything
 //       else is ignored, so the console URL cannot be used by anyone else to switch your guard to block mode or to get
-//       a user blocked. The guard then bounds what it applies (mode, toggles, block list size and length).
+//       a user blocked. The guard then bounds what it applies (mode, toggles, block list size and length, and the
+//       optional slam list, passed through untouched: only a guard created with trap.slam applies it; this plug-in
+//       never creates a slam).
+//     - trap(kind, info): each slam action the guard hands over (rule_slammed: a slam applied; slam_blocked: a request
+//       a slam denied) becomes a minimal signed event (kind, the slam id, count, IP / ASN / country, user agent,
+//       method, path, time; never a session, user or credential reference) POSTed to <console>/api/defend/trap; at
+//       most 256 waiting, each retried at most 3 times with the same event id.
 //     - it never sits in the request path: every call has a timeout (timeoutMs), at most maxInFlight run at once,
 //       repeats of one (rule, action, source) within coalesceMs ride along as one event with a count (at most 5,000
 //       sources waiting), and a 429 / 5xx / unreachable console is retried at most 3 times, then dropped (onError).
@@ -72,7 +78,7 @@ export function createConsoleReporter(opts) {
   const tripBytes = b64urlToBytes(o.tripKey);
   if (tripBytes.length < 32) throw new Error("console reporter: tripKey must be at least 32 bytes (base64url, from the console)");
   const base = o.consoleUrl.replace(/\/+$/, "");
-  const eventUrl = `${base}/api/defend/event`, pullUrl = `${base}/api/defend/pull`;
+  const eventUrl = `${base}/api/defend/event`, pullUrl = `${base}/api/defend/pull`, trapUrl = `${base}/api/defend/trap`;
   const pullMs = clamp(o.pullSeconds, 30, 0, 3600) * 1000;
   const timeoutMs = clamp(o.timeoutMs, 3000, 100, 30_000);
   const maxInFlight = clamp(o.maxInFlight, 16, 1, 256);
@@ -108,7 +114,7 @@ export function createConsoleReporter(opts) {
     if (!ok) return null;
     let j; try { j = JSON.parse(text); } catch { return null; }
     if (!j || typeof j !== "object" || j.orgId !== o.orgId) return null;
-    if (sink) sink.apply({ mode: j.mode, disable: j.disable, block: j.block, blockSeconds: j.blockSeconds });
+    if (sink) sink.apply({ mode: j.mode, disable: j.disable, block: j.block, blockSeconds: j.blockSeconds, slam: j.slam });
     return j;
   }
   /** one signed POST to the console; resolves to its status (0 = unreachable / timed out). Never throws. */
@@ -172,6 +178,31 @@ export function createConsoleReporter(opts) {
     pulling = post(pullUrl, { v: 1, orgId: o.orgId, kind: "pull" }).finally(() => { pulling = null; });
     return pulling;
   }
+  const TRAP_KINDS = new Set(["rule_slammed", "slam_blocked"]);
+  const traps = new Set();  // trap reports waiting or in flight (drain waits for them)
+  /** one signed slam event; same event id on every retry (the console seals it once). Never throws. */
+  function trap(kind, info) {
+    if (!TRAP_KINDS.has(kind) || !info || typeof info !== "object") return undefined;
+    if (traps.size >= 256) { onError(new Error("console reporter: too many trap events waiting; event dropped")); return undefined; }
+    const str = (v, n) => (typeof v === "string" && v.length ? v.slice(0, n) : undefined);
+    const body = {
+      v: 1, orgId: o.orgId, eventId: crypto.randomUUID(), kind, ref: typeof info.ref === "string" && UUID.test(info.ref) ? info.ref : null,
+      count: Math.floor(clamp(info.count, 1, 1, 100_000)), observedAt: new Date(now()).toISOString(),
+      source: { ip: str(info.ip, 64), asn: typeof info.asn === "number" ? info.asn : undefined, country: str(info.country, 8), userAgent: str(info.userAgent, 512), method: str(info.method, 16), path: str(info.path, 512) },
+    };
+    const p = (async () => {
+      for (let i = 0; i <= 3; i++) {
+        const status = await post(trapUrl, body);
+        if (!(status === 429 || status === 0 || status >= 500)) { if (status !== 200) onError(new Error(`console reporter: trap event refused (status ${status})`)); return status; }
+        if (i < 3) await later(1000 * 2 ** i);
+      }
+      onError(new Error("console reporter: trap event not accepted; dropped"));
+      return 0;
+    })();
+    traps.add(p);
+    p.finally(() => traps.delete(p));
+    return p;
+  }
   return Object.freeze({
     /** called once by the guard it is passed to; the guard hands over the only way to apply a verified answer. */
     attach(s) {
@@ -185,7 +216,9 @@ export function createConsoleReporter(opts) {
     /** pull now, whatever pullSeconds says. */
     pull: () => { lastPull = -Infinity; return maybePull() ?? pulling; },
     /** wait for every report still queued or in flight (tests; a graceful shutdown). */
-    async drain() { for (let i = 0; i < 50 && (entries.size || inFlight || pulling); i++) { await Promise.all([...entries.values()].map((e) => e.timer).concat(pulling ? [pulling] : [])); await later(5); } },
+    async drain() { for (let i = 0; i < 50 && (entries.size || inFlight || pulling || traps.size); i++) { await Promise.all([...entries.values()].map((e) => e.timer).concat(pulling ? [pulling] : [], [...traps])); await later(5); } },
+    /** optional; the guard calls it only when present (older guards never do). Slam events only. */
+    trap,
   });
 }
 
