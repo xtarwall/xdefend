@@ -50,9 +50,10 @@
 // rule of rules.js, that Xtarwall proved for your organisation: 403 even in observe mode. It acts only inside this
 // process, on requests to your own app; it never contacts the source or anyone else, and it adds no network code.
 // Paths compare in one canonical form on both sides (decoded once; '\' as '/', repeated slashes, ';params' and dot
-// segments resolved; any case unless trap.caseSensitivePaths: true); HEAD counts as GET. Never with allowBlock: false;
+// segments resolved; any case unless trap.caseSensitivePaths: true). A slam blocks its EXACT path only, never the paths
+// below it, and only the one method it carries (HEAD counts as GET); a slam with no method is refused. Never with allowBlock: false;
 // at most 100 at once, each for at most a day per answer (it stays on only while the console keeps sending it); "/",
-// wildcards and query strings are refused; every answer carrying `slam` replaces the whole list. A reporter with an
+// wildcards and query strings are refused; every answer carrying `slam` replaces the whole list ([] clears it). A reporter with an
 // optional trap() method gets each slam applied (rule_slammed) and each request a slam blocked (slam_blocked) as a
 // minimal event: at most one per (action, source, slam) a minute, with a count.
 
@@ -122,7 +123,7 @@ const uaOf = (h) => String((typeof h?.get === "function" ? h.get("user-agent") :
  *  collapsed, ';params' stripped from every segment, '.' and '..' resolved (clamped at the root), the trailing slash
  *  dropped, and lower case unless the app says its routes are case-sensitive (trap.caseSensitivePaths). Params are
  *  stripped BEFORE dots resolve, so '/a/..;/admin' is '/admin'. */
-function canonPath(p, caseSensitive) {
+export function canonPath(p, caseSensitive) {
   const out = [];
   for (const raw of String(p).replace(/\\/g, "/").split("/")) {
     const seg = raw.split(";", 1)[0];
@@ -135,7 +136,7 @@ function canonPath(p, caseSensitive) {
 }
 /** a slam path in its canonical form (canonPath); null = refused ("/" or anything that canonicalises to it, empty, a
  *  wildcard, a query or fragment, whitespace, over 256 characters). */
-function slamPath(p, caseSensitive) {
+export function slamPath(p, caseSensitive) {
   if (typeof p !== "string" || p.length < 2 || p.length > 256 || !p.startsWith("/") || /[?#*\s]/.test(p)) return null;
   let n;
   try { n = requestContext({ method: "GET", url: p, headers: {} }).path; } catch { return null; }
@@ -154,7 +155,9 @@ function parseSlams(list, t, caseSensitive) {
     const ruleId = hasRule && typeof s.ruleId === "string" && RULE_IDS.includes(s.ruleId) ? s.ruleId : null;
     const path = hasPath ? slamPath(s.path, caseSensitive) : null;
     if ((hasRule && !ruleId) || (hasPath && !path) || (!ruleId && !path)) continue;
-    const method = typeof s.method === "string" && /^[A-Z]{3,7}$/.test(s.method) ? s.method : null;
+    // every slam carries the one method Xtarwall proved (HEAD read as GET); an entry without one is dropped, never "every method"
+    if (typeof s.method !== "string" || !/^[A-Z]{3,7}$/.test(s.method)) continue;
+    const method = s.method === "HEAD" ? "GET" : s.method;
     out.push(Object.freeze({ id: s.id, path, method, ruleId, until: t + ms }));
   }
   return out;
@@ -358,9 +361,10 @@ export function createLiveGuard(opts = {}) {
   const slamSeen = new Set();      // slam ids already reported as applied
   const activeSlams = () => { if (!slamOn || !allowBlock || !slams.length) return []; const t = now(); return slams.filter((s) => s.until > t); };
   function slamPathHit(ctx, list) {
-    // the request's path in the same canonical form as the slam's; HEAD is GET (servers answer it with GET's handler)
+    // the request's path in the same canonical form as the slam's; HEAD is GET (servers answer it with GET's handler).
+    // EXACT match only: a slam never covers the paths below its own, and only its one method is denied.
     const p = canonPath(ctx.path, slamCase), m = String(ctx.method || "").toUpperCase();
-    for (const s of list) if (s.path && (!s.method || s.method === m || (s.method === "GET" && m === "HEAD")) && (p === s.path || p.startsWith(s.path + "/"))) return s;
+    for (const s of list) if (s.path && (s.method === m || (s.method === "GET" && m === "HEAD")) && p === s.path) return s;
     return null;
   }
   const trapSeen = new Map();      // action|source|ref -> { at, n }: one event a minute, repeats ride along as a count

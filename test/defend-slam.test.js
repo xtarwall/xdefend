@@ -20,7 +20,7 @@ test("slam is off by default and in local-only mode", async () => {
   assert.deepEqual(createLiveGuard().trap(), { slam: false, slams: [] });
   const f = fakeReporter();
   const g = createLiveGuard({ reporter: f.r });
-  f.answer({ slam: [{ id: randomUUID(), path: "/api/export", seconds: 600 }] });
+  f.answer({ slam: [{ id: randomUUID(), path: "/api/export", method: "GET", seconds: 600 }] });
   assert.deepEqual(g.trap(), { slam: false, slams: [] });
   assert.equal((await g.decide(req("203.0.113.5", "/api/export"))).respond, null);
   assert.equal(f.traps.length, 0);
@@ -30,7 +30,7 @@ test("trap.slam: a handed-over slam denies its path in observe mode and is repor
   const f = fakeReporter();
   const g = createLiveGuard({ reporter: f.r, trap: { slam: true } });
   const id = randomUUID();
-  f.answer({ slam: [{ id, path: "/api/export", method: "POST", seconds: 600 }, { id: randomUUID(), path: "/*", seconds: 600 }, { id: randomUUID(), ruleId: "no.such-rule", seconds: 600 }] });
+  f.answer({ slam: [{ id, path: "/api/export", method: "POST", seconds: 600 }, { id: randomUUID(), path: "/*", method: "POST", seconds: 600 }, { id: randomUUID(), ruleId: "no.such-rule", method: "POST", seconds: 600 }] });
   assert.equal(g.trap().slams.length, 1, "the wildcard and the unknown rule are dropped");
   assert.equal((await g.decide(req("203.0.113.6", "/api/export", "POST"))).respond?.status, 403);
   assert.equal((await g.decide(req("203.0.113.6", "/api/export", "GET"))).respond, null, "only the proven method");
@@ -44,9 +44,41 @@ test("trap.slam with a slammed shipped rule: blocks in observe mode; a reporter 
   const g = createLiveGuard({ reporter: f.r, trap: { slam: true } });
   const rule = RULE_IDS.find((r) => r.includes("secret")) ?? RULE_IDS[0];
   assert.equal((await g.decide(req("203.0.113.7", "/.env"))).respond, null, "observe mode: through before the slam");
-  f.answer({ slam: [{ id: randomUUID(), ruleId: rule, seconds: 600 }] });
+  f.answer({ slam: [{ id: randomUUID(), ruleId: rule, method: "GET", seconds: 600 }] });
   const d = await g.decide(req("203.0.113.7", "/.env"));
   assert.equal(d.respond?.status, 403);
   assert.equal(d.rule, rule);
   assert.equal((await g.decide(req("203.0.113.7", "/"))).respond, null);
+});
+
+// ---- slam fix round (engine f691e83): exact path, the one method, [] clears, no method refused, one clean-up step ----
+import { slamPath } from "../guard.js";
+
+test("slam fix round: exact path only, the slam's one method only, a no-method slam refused, [] clears the list", async () => {
+  const f = fakeReporter();
+  const g = createLiveGuard({ reporter: f.r, trap: { slam: true } });
+  const OK = randomUUID();
+  f.answer({ slam: [{ id: OK, path: "/api/export", method: "GET", seconds: 600 }, { id: randomUUID(), path: "/api/admin", seconds: 600 }, { id: randomUUID(), path: "/api/admin", method: null, seconds: 600 }] });
+  assert.deepEqual(g.trap().slams.map((s) => s.id), [OK], "the slams with no method are dropped");
+  assert.equal((await g.decide(req("203.0.113.8", "/api/export"))).respond?.status, 403);
+  assert.equal((await g.decide(req("203.0.113.8", "/api/export", "HEAD"))).respond?.status, 403, "HEAD is GET");
+  for (const u of ["/api/export/x", "/api/export/all/2026", "/api/exporter"]) assert.equal((await g.decide(req("203.0.113.8", u))).respond, null, u);
+  for (const m of ["POST", "DELETE"]) assert.equal((await g.decide(req("203.0.113.8", "/api/export", m))).respond, null, m);
+  for (const m of ["GET", "DELETE"]) assert.equal((await g.decide(req("203.0.113.8", "/api/admin", m))).respond, null, `no-method slam: ${m} served`);
+  f.answer({ slam: [] });
+  assert.deepEqual(g.trap().slams, [], "an empty list clears every slam");
+  assert.equal((await g.decide(req("203.0.113.8", "/api/export"))).respond, null);
+});
+
+test("slamPath is the engine guard's clean-up step: same results (engine f691e83 engine/src/defend/guard.js)", () => {
+  // expected values computed with the engine's own slamPath at f691e83; any drift here means the two sides disagree
+  const cases = [
+    ["/api/export", false, "/api/export"], ["/API/Export", false, "/api/export"], ["/API/Export", true, "/API/Export"],
+    ["//api//export/", false, "/api/export"], ["/api/x/../export", false, "/api/export"], ["/a/..;/admin", false, "/admin"],
+    ["/api;y/export;x", false, "/api/export"], ["/api\\export", false, "/api/export"], ["/api/%2e%2e/api/export", false, "/api/export"],
+    ["/static/../api", false, "/api"], ["/", false, null], ["/a/..", false, null], ["/%2e%2e/", false, null], ["/*", false, null],
+    ["/api/*", false, null], ["/a?b=1", false, null], ["/a#b", false, null], ["/a b", false, null], ["api", false, null],
+    ["/" + "a".repeat(256), false, null], [null, false, null],
+  ];
+  for (const [p, cs, want] of cases) assert.equal(slamPath(p, cs), want, String(p));
 });

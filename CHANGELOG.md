@@ -8,8 +8,10 @@
   path, or switch on a shipped rule, that Xtarwall proved for your organisation: `403` even in observe mode. Slam is
   off unless you set `trap.slam`; it only blocks a path Xtarwall proved for your org. Never with `allowBlock: false`;
   at most 100 at once; each for at most a day per answer; `"/"`, wildcards, query strings, unknown rules and malformed
-  entries are refused; paths compare in one canonical form (`trap.caseSensitivePaths` for case-sensitive routes);
-  `HEAD` counts as `GET`; every answer carrying a slam list replaces the list.
+  entries are refused; paths compare in one canonical form (`trap.caseSensitivePaths` for case-sensitive routes).
+- A slam blocks its exact path only, never the paths below it, and only the one method it carries (`HEAD` counts as
+  `GET`); a slam without a method is refused. The path clean-up is the same `slamPath` the Xtarwall engine uses.
+- Every answer carrying a slam list replaces the list; an empty list (`slam: []`) clears every slam.
 - Each slam applied and each request a slam blocked is handed to the reporter's optional `trap()` as a minimal event.
 - `guard.trap()` returns `{ slam, slams }`. Typings: `trap` option, `Slam`, `LiveReporter.trap?`, `ConsoleAnswer.slam`.
 - No other behaviour changes; still no network code and no dependencies.
