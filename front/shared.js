@@ -113,7 +113,9 @@ export function bodyText(b, maxBody) {
     try { other = new TextDecoder(cs).decode(head); } catch { p(415, "charset"); }
     if (other !== undefined && other !== utf8) text = `${other}\n${utf8}`;   // both views: the declared one and UTF-8
   }
-  if (b.more || bytes.length > max || text.length > MAX_BODY) p(413, "body-too-large");
+  // the bound is in BYTES: the second view of a non-UTF-8 body may be cut at MAX_BODY characters, and loses nothing
+  // (an ASCII-compatible charset's own view holds every ASCII payload; a UTF-16/32 view is at most half the bound)
+  if (b.more || bytes.length > max) p(413, "body-too-large");
   return { text: text.slice(0, MAX_BODY), problem, binary, contentType: t.value };
 }
 

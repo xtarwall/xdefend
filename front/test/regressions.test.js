@@ -149,6 +149,10 @@ test("F3/F4/F5 proxy (proof script): UTF-16 charset, gzip label, no Content-Type
   const mp = "--XX\r\nContent-Disposition: form-data; name=\"url\"\r\n\r\nhttp://169.254.169.254/latest/meta-data/\r\n--XX--\r\n";
   assert.match((await raw(port, post("/x", { "Content-Type": "multipart/form-data; boundary=XX" }, mp))).line, / 403 /, "multipart fields are read");
   assert.equal(u.seen.length, 0, "none of them reached the upstream");
+  // a legitimate 40 KB windows-1252 body with one non-ASCII byte is NOT refused (the bound counts bytes, not both views)
+  const n = u.seen.length;
+  assert.match((await raw(port, post("/w", { "Content-Type": "text/plain; charset=windows-1252" }, "a".repeat(40_000) + "\xe9"), 500)).line, / 200 /);
+  assert.equal(u.seen.length, n + 1);
   assert.ok(logs.some((l) => l.rule === "front.body-content-encoding" && l.xdefend === "blocked"), "a refusal is logged");
 });
 
