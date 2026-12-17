@@ -105,11 +105,20 @@ export function parseTrusted(v) {
   return (addr) => { const ip = normIp(addr); if (!ip) return false; try { return bl.check(ip, net.isIP(ip) === 6 ? "ipv6" : "ipv4"); } catch { return false; } };
 }
 
-/** every value a header was sent with, one entry per header line (never comma-joined) */
+/** a header name as the app's stack may see it: lower case, '_' read as '-' (CGI, WSGI and PHP map both to one name) */
+const normName = (n) => String(n).toLowerCase().replace(/_/g, "-");
+
+/** every value a header was sent with, one entry per header line (never comma-joined); X_Original_URL counts as
+ *  X-Original-URL, since the app behind the proxy may read the two as one */
 function values(req, name) {
   const raw = req.rawHeaders || [], out = [];
-  for (let i = 0; i + 1 < raw.length; i += 2) if (raw[i].toLowerCase() === name) out.push(String(raw[i + 1]));
-  if (!raw.length) { const v = req.headers?.[name]; if (typeof v === "string") out.push(v); else if (Array.isArray(v)) out.push(...v.map(String)); }
+  for (let i = 0; i + 1 < raw.length; i += 2) if (normName(raw[i]) === name) out.push(String(raw[i + 1]));
+  if (!raw.length) {
+    for (const [k, v] of Object.entries(req.headers || {})) {
+      if (normName(k) !== name) continue;
+      if (typeof v === "string") out.push(v); else if (Array.isArray(v)) out.push(...v.map(String));
+    }
+  }
   return out;
 }
 
@@ -176,8 +185,8 @@ export function createAuth(opts = {}) {
   function ruleHeaders(req) {
     const h = Object.create(null);
     for (const [k, v] of Object.entries(req.headers || {})) {
-      const n = k.toLowerCase();
-      if (v === undefined || META.has(n) || HOP_BY_HOP.has(n) || n.startsWith("x-envoy-")) continue;
+      const n = k.toLowerCase(), nn = normName(k);
+      if (v === undefined || META.has(n) || META.has(nn) || HOP_BY_HOP.has(n) || n.startsWith("x-envoy-")) continue;
       h[n] = v;
     }
     return h;
@@ -198,7 +207,9 @@ export function createAuth(opts = {}) {
       const p = pv[0].trim();
       // Traefik's stripPrefix sets it to the part it removed: a clean path. Anything else, or a path a rule matches, is
       // a client's attempt to make the app build or route to a path that was never checked ("//host" = another site).
-      if (p && (!safePath(p) || /[?#\\\s]|\/\//.test(p) || matchRules(requestContext({ method: o.method, url: p, headers: {} }), pathRules))) return bad("front.auth-routing-override");
+      if (p && (!safePath(p) || /[?#\\\s]|\/\//.test(p) || matchRules(requestContext({ method: o.method, url: p, headers: {} }), pathRules)
+        // the app routes prefix + path as ONE path: check the joined form too (each part alone may look clean)
+        || matchRules(requestContext({ method: o.method, url: p.replace(/\/+$/, "") + o.uri, headers: {} }), pathRules))) return bad("front.auth-routing-override");
     }
     let method = o.method;
     for (const n of METHOD_OVERRIDE) {

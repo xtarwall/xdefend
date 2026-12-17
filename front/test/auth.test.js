@@ -78,7 +78,7 @@ for (const proxy of PROXIES) {
     const b = await start({ proxy, mode: "block" });
     const bad = [{ "x-original-url": "/.env" }, { "x-original-url": "/admin" }, { "x-rewrite-url": "/.git/config" }, { "x-original-host": "admin.internal" }, { "x-host": "evil.example" },
       { "x-forwarded-prefix": "/../.git" }, { "x-forwarded-prefix": "/%2e%2e/admin" }, { "x-forwarded-prefix": "/.git" }, { "x-forwarded-prefix": "/.env" }, { "x-forwarded-prefix": "api" },
-      { "x-forwarded-prefix": "/a?x=1" }, { "x-forwarded-prefix": "//evil.example" }];
+      { "x-forwarded-prefix": "/a?x=1" }, { "x-forwarded-prefix": "//evil.example" }, { "x_original_url": "/admin" }, { "X_Rewrite_URL": "/.env" }, { "x_forwarded_prefix": "/.git" }];
     for (const headers of bad) {
       const s = shape(proxy, { method: "GET", uri: "/", ip: "203.0.113.50", headers });
       const r = await b.ask(s.headers, s);
