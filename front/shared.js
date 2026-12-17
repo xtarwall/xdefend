@@ -5,8 +5,14 @@
 /** hop-by-hop headers: they describe one connection, so a proxy never passes them on (RFC 9110 7.6.1) */
 export const HOP_BY_HOP = new Set(["connection", "keep-alive", "proxy-connection", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade"]);
 
-/** forwarding headers a client can write: dropped unless you told the adapter to trust the proxy in front of it */
-export const CLIENT_FORWARDING = ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port", "x-real-ip", "x-client-ip", "true-client-ip", "cf-connecting-ip", "fastly-client-ip"];
+/** forwarding and routing-override headers a client can write. Every adapter drops all of them, always (whatever
+ *  trustProxy says), then sets X-Forwarded-For / X-Real-IP from the client IP it computed itself. X-Original-URL and
+ *  X-Rewrite-URL are here because some frameworks route by them: a guard that checked the path would be bypassed. */
+export const CLIENT_FORWARDING = ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port", "x-forwarded-ssl",
+  "x-forwarded-scheme", "x-forwarded-server", "x-forwarded-prefix", "x-forwarded-uri", "x-original-forwarded-for", "x-real-ip", "x-client-ip",
+  "x-cluster-client-ip", "true-client-ip", "cf-connecting-ip", "cf-connecting-ipv6", "fastly-client-ip", "x-azure-clientip", "x-azure-socketip",
+  "x-original-host", "x-host", "x-original-url", "x-rewrite-url", "front-end-https", "x-url-scheme"];
+const FORWARDING = new Set(CLIENT_FORWARDING);
 
 /** a copy of a plain header object without hop-by-hop headers and without the headers `Connection` names */
 export function stripHopByHop(headers) {
@@ -21,12 +27,165 @@ export function stripHopByHop(headers) {
 }
 
 const TEXT_TYPE = /^(?:application\/(?:json|[\w.+-]+\+json|x-www-form-urlencoded|graphql|xml|[\w.+-]+\+xml)|text\/[\w.+-]+)\s*(?:;|$)/i;
-/** whether a body of this type can be read as text by the rules (JSON, forms, GraphQL, XML, text); never multipart,
- *  never a compressed body */
+/** whether a body of this type is text the rules were written for (JSON, forms, GraphQL, XML, text). Kept for callers
+ *  of 0.1.x; the adapters no longer use it to decide whether a body is read (see bodyText: every body is read). */
 export function inspectableBody(contentType, contentEncoding) {
   const enc = String(contentEncoding ?? "").trim().toLowerCase();
   if (enc && enc !== "identity") return false;
   return TEXT_TYPE.test(String(contentType ?? "").trim());
+}
+
+/* ---------- request bodies: one rule set for every adapter ----------
+ * Every body is read, whatever its method (GET too) and whatever Content-Type it claims (none, multipart, binary):
+ * the client must not decide whether its body is inspected. The first maxBody bytes are decoded and handed to the
+ * rules. A body the front door cannot read faithfully is a "problem":
+ *   400 duplicate-header   two Content-Type or Content-Encoding values (the app may pick the other one)
+ *   415 content-encoding   gzip / deflate / br / anything but identity (the rules would read compressed bytes)
+ *   415 charset            a charset this runtime cannot decode (utf-7, ebcdic, ...), or two charset parameters
+ *   413 body-too-large     more than maxBody bytes (the rules would never see the rest)
+ * In block mode a problem is refused with that status (fail closed) unless the operator opted out
+ * (uninspectable: "pass", oversizeBody: "pass" | "pass-binary"); in observe mode it is logged and the request goes on.
+ * guard.js itself has no rule for an unreadable body, so this is the front door's own, documented, behaviour. */
+
+/** the most body bytes the rules read (rules.js clamps to the same number) */
+export const MAX_BODY = 65_536;
+/** an operator's maxBody, 1..MAX_BODY; default MAX_BODY */
+export const clampBody = (v) => Math.max(1, Math.min(Number(v) || MAX_BODY, MAX_BODY));
+/** declared binary uploads: only oversizeBody "pass-binary" looks at this (they are still read like any body) */
+const BINARY_TYPE = /^(?:(?:image|audio|video|font|model)\/|multipart\/|application\/(?:octet-stream|pdf|zip|gzip|x-tar|x-7z-compressed|wasm)\b)/i;
+const UTF8 = new Set(["", "utf-8", "utf8", "unicode-1-1-utf-8", "us-ascii", "ascii"]);
+const STATUS_TEXT = { 400: "Bad Request", 413: "Content Too Large", 415: "Unsupported Media Type" };
+const off = (v) => /^(?:0|false|off|no)$/i.test(String(v ?? "").trim());
+const pick = (v, allowed, d) => { const s = String(v ?? "").trim().toLowerCase(); return allowed.includes(s) ? s : d; };
+
+/** body settings from options, else environment variables. An unknown value means the safe default ("refuse").
+ *  @returns {{ inspect: boolean, maxBody: number, uninspectable: "refuse"|"pass", oversize: "refuse"|"pass-binary"|"pass" }} */
+export function bodyPolicy(o = {}, env = {}) {
+  return {
+    inspect: o.inspectBody !== undefined ? o.inspectBody !== false : !off(env.XDEFEND_INSPECT_BODY),
+    maxBody: clampBody(o.maxBody ?? env.XDEFEND_MAX_BODY),
+    uninspectable: pick(o.uninspectable ?? env.XDEFEND_UNINSPECTABLE, ["refuse", "pass"], "refuse"),
+    oversize: pick(o.oversizeBody ?? env.XDEFEND_OVERSIZE_BODY, ["refuse", "pass-binary", "pass"], "refuse"),
+  };
+}
+
+/** one value of a header that steers body reading. An array of 2+ values, or a comma before the first ';' (how
+ *  API Gateway HTTP APIs and fetch Headers join duplicates), is a duplicate; the LAST value is the one used then. */
+export function steeringValue(v, isType = true) {
+  if (Array.isArray(v)) { const xs = v.map((x) => String(x ?? "").trim()).filter(Boolean); if (xs.length > 1) return { dup: true, value: xs[xs.length - 1] }; v = xs[0]; }
+  const s = String(v ?? "").trim();
+  if (isType && s.split(";")[0].includes(",")) return { dup: true, value: s.split(",").pop().trim() };
+  return { dup: false, value: s };
+}
+
+/** the charset parameter: "" when absent, null when given twice (ambiguous) */
+function charsetOf(ct) {
+  const m = [...String(ct).matchAll(/;\s*charset\s*=\s*"?([^";,\s]*)"?/gi)];
+  if (m.length > 1) return null;
+  return m.length ? m[0][1].toLowerCase() : "";
+}
+
+/** what the rules read from a body.
+ *  @param {{ contentType?: string|string[], contentEncoding?: string|string[], bytes?: Uint8Array, more?: boolean, decoded?: boolean }} b
+ *    bytes = the first bytes read (at least maxBody + 1 when there are that many); more = there were more than maxBody;
+ *    decoded = the platform already undid Content-Encoding (Express body parsers)
+ *  @returns {{ text?: string, problem: null | { status: number, reason: string }, binary: boolean, contentType: string }} */
+export function bodyText(b, maxBody) {
+  const max = clampBody(maxBody);
+  const t = steeringValue(b.contentType, true), e = steeringValue(b.contentEncoding, false);
+  let problem = null;
+  const p = (status, reason) => { problem ??= { status, reason }; };
+  const binary = BINARY_TYPE.test(t.value);
+  if (t.dup || (e.dup && !b.decoded)) p(400, "duplicate-header");
+  const codings = b.decoded ? [] : e.value.toLowerCase().split(",").map((x) => x.trim()).filter((x) => x && x !== "identity");
+  if (codings.length) { p(415, "content-encoding"); return { problem, binary, contentType: t.value }; }
+  const bytes = b.bytes;
+  if (!bytes || !bytes.length) return { problem, binary, contentType: t.value };
+  const head = bytes.length > max ? bytes.subarray(0, max) : bytes;
+  // the UTF-8 view, NULs removed: what an app that ignores the charset reads, and (NULs gone) the ASCII inside a
+  // UTF-16 / UTF-32 body that a parser sniffing the BOM would read
+  const utf8 = new TextDecoder().decode(head).replace(/\0/g, "");
+  let text = utf8;
+  const cs = charsetOf(t.value);
+  if (cs === null) p(415, "charset");
+  else if (!UTF8.has(cs)) {
+    let other;
+    try { other = new TextDecoder(cs).decode(head); } catch { p(415, "charset"); }
+    if (other !== undefined && other !== utf8) text = `${other}\n${utf8}`;   // both views: the declared one and UTF-8
+  }
+  if (b.more || bytes.length > max || text.length > MAX_BODY) p(413, "body-too-large");
+  return { text: text.slice(0, MAX_BODY), problem, binary, contentType: t.value };
+}
+
+/** apply the body policy to bodyText's result: the answer to send (block mode, fail closed) or null. A problem is
+ *  logged either way (one line, rule "front.body-<reason>"). */
+export function bodyGate(r, policy, blocking, log, info) {
+  if (!r || !r.problem) return null;
+  const { status, reason } = r.problem;
+  const refuse = blocking && (status === 413 ? policy.oversize === "refuse" || (policy.oversize === "pass-binary" && !r.binary) : policy.uninspectable === "refuse");
+  const d = { rule: `front.body-${reason}`, respond: refuse ? { status, text: STATUS_TEXT[status] || "Bad Request" } : null };
+  logDecision(log, d, info);
+  return d.respond;
+}
+
+/** the first max+1 bytes of a ReadableStream (the rest is never read: the reader is cancelled) */
+export async function readPrefix(stream, max) {
+  const reader = stream.getReader();
+  const parts = [];
+  let n = 0;
+  try {
+    while (n <= max) { const { done, value } = await reader.read(); if (done) break; parts.push(value); n += value.length; }
+  } finally { reader.cancel().catch(() => {}); }
+  const all = new Uint8Array(n);
+  let o = 0;
+  for (const x of parts) { all.set(x, o); o += x.length; }
+  return { bytes: all, more: n > max };
+}
+
+/** whether the guard is in block mode right now (the console can switch it while running) */
+export const isBlocking = (guard) => { try { return typeof guard?.mode === "function" && guard.mode() === "block"; } catch { return false; } };
+
+/* ---------- paths ---------- */
+
+/** a request path the front door may append to its upstream base: starts with '/', and no segment is '.' or '..'
+ *  however it is written (%2e, %252e, %u002e, %c0%ae, '\\' as a separator, ';params'). false = answer 400. */
+export function safePath(url) {
+  const s = String(url ?? "");
+  if (!s.startsWith("/")) return false;
+  let p = s.split(/[?#]/)[0];
+  for (let i = 0; i < 4; i++) {
+    const d = p.replace(/%u([0-9a-f]{4})/gi, (_, h) => String.fromCharCode(parseInt(h, 16))).replace(/%([0-9a-f]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
+    if (d === p) break;
+    p = d;
+  }
+  p = p.replace(/\xc0\xae|\xe0\x80\xae/g, ".");
+  return !p.split(/[/\\]/).some((seg) => /^\.+$/.test(seg.split(";")[0].trim()));
+}
+
+/* ---------- forwarding headers ---------- */
+
+/** the trusted end of an X-Forwarded-For chain: the right-most `hops` entries (what your own proxies appended) */
+export function trustedChain(value, hops) {
+  if (!(hops > 0)) return [];
+  const parts = (Array.isArray(value) ? value.join(",") : String(value ?? "")).split(",").map((x) => x.trim()).filter(Boolean);
+  return parts.slice(-hops).map(cleanIp).filter(Boolean);
+}
+
+/** for adapters that hand the request to your code in the same process (Lambda withXDefend, GCP, Azure): drop every
+ *  client forwarding header except the platform's own `keep` names, then set X-Forwarded-For and X-Real-IP to the
+ *  client IP the adapter computed. Works on a plain object (any case; `multi` = values are arrays) or a Headers. */
+export function rewriteForwarding(headers, ip, keep = [], multi = false) {
+  if (!headers || typeof headers !== "object") return;
+  const drop = (k) => { const n = k.toLowerCase(); return FORWARDING.has(n) && !keep.includes(n); };
+  if (typeof headers.forEach === "function" && typeof headers.delete === "function" && typeof headers.set === "function") {
+    const names = [];
+    headers.forEach((_v, k) => { if (drop(k)) names.push(k); });
+    for (const k of names) headers.delete(k);
+    if (ip) { headers.set("x-forwarded-for", ip); headers.set("x-real-ip", ip); }
+    return;
+  }
+  for (const k of Object.keys(headers)) if (drop(k)) delete headers[k];
+  if (ip) { headers["x-forwarded-for"] = multi ? [ip] : ip; headers["x-real-ip"] = multi ? [ip] : ip; }
 }
 
 const IPV4 = /^(?:\d{1,3}\.){3}\d{1,3}$/;

@@ -39,7 +39,7 @@ async function upstream() {
   srv.on("upgrade", (req, socket) => {
     socks.add(socket);
     seen.push({ method: req.method, url: req.url, headers: req.headers, upgrade: true });
-    socket.write("HTTP/1.1 101 Switching Protocols\r\nupgrade: echo\r\nconnection: Upgrade\r\n\r\n");
+    socket.write("HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\n\r\n");
     socket.on("data", (c) => socket.write(c));
   });
   await new Promise((r) => srv.listen(0, "127.0.0.1", r));
@@ -123,15 +123,15 @@ test("block: a probe in a JSON body is caught with Content-Length and when sent 
   assert.equal(JSON.parse(clean.text).sha, createHash("sha256").update(JSON.stringify({ url: "https://example.com/" })).digest("hex"));
 });
 
-test("large bodies stream both ways, byte for byte (8 MB up chunked, 8 MB up with a text type, 8 MB down)", async () => {
+test("large bodies stream both ways, byte for byte (8 MB up chunked, 8 MB up with a text type, 8 MB down), with oversizeBody: pass", async () => {
   const u = await upstream();
-  const { port } = await front({ upstream: u.url, mode: "block" });
+  const { port } = await front({ upstream: u.url, mode: "block", oversizeBody: "pass" });
   const up = await send(port, { method: "PUT", path: "/upload", headers: { "content-type": "application/octet-stream" }, body: chunks(128, 64 * 1024) });
   assert.equal(up.status, 200);
   const rec = JSON.parse(up.text);
   assert.equal(rec.bytes, 128 * 64 * 1024);
   assert.equal(rec.sha, shaOf(128, 64 * 1024));
-  // a text type: the first 16 KB are read for the rules, the rest streams on after them
+  // a text type: the first 64 KB are read for the rules, the rest streams on after them (oversizeBody: pass)
   const t = await send(port, { method: "POST", path: "/upload", headers: { "content-type": "text/plain" }, body: chunks(128, 64 * 1024, 66) });
   assert.equal(t.status, 200);
   assert.equal(JSON.parse(t.text).sha, shaOf(128, 64 * 1024, 66));
@@ -169,11 +169,11 @@ test("client IP: the socket peer by default (a spoofed X-Forwarded-For changes n
   const off = await front({ upstream: u.url });
   await send(off.port, { path: "/.env", headers: { "x-forwarded-for": "203.0.113.9", "cf-connecting-ip": "203.0.113.9" } });
   assert.equal(off.logs.at(-1).ip, "127.0.0.1");
-  // trust 1 hop: the right-most X-Forwarded-For entry is the client, and our hop is appended for the app
+  // trust 1 hop: the right-most X-Forwarded-For entry is the client; the app gets the trusted end of the chain + our peer
   const hops = await front({ upstream: u.url, trustProxy: parseTrust("1") });
   const r = await send(hops.port, { path: "/.env", headers: { "x-forwarded-for": "198.51.100.1, 203.0.113.9" } });
   assert.equal(hops.logs.at(-1).ip, "203.0.113.9");
-  assert.equal(JSON.parse(r.text).headers["x-forwarded-for"], "198.51.100.1, 203.0.113.9, 127.0.0.1");
+  assert.equal(JSON.parse(r.text).headers["x-forwarded-for"], "203.0.113.9, 127.0.0.1", "the client-written left part is dropped");
   // trust a header your edge sets
   const hdr = await front({ upstream: u.url, trustProxy: parseTrust("cf-connecting-ip") });
   await send(hdr.port, { path: "/.env", headers: { "cf-connecting-ip": "203.0.113.50" } });
@@ -219,11 +219,11 @@ test("health endpoint, upstream down (502), upstream too slow (504)", async () =
   assert.equal(r.text, "Bad Gateway");
 });
 
-test("Upgrade (generic handshake, as WebSocket uses): guarded, then tunnelled; a probe is refused in block mode", async () => {
+test("Upgrade: websocket: guarded, then tunnelled; a probe is refused in block mode", async () => {
   const u = await upstream();
   const { port } = await front({ upstream: u.url, mode: "block" });
   const upgrade = (path) => new Promise((resolve, reject) => {
-    const req = http.request({ host: "127.0.0.1", port, path, headers: { connection: "Upgrade", upgrade: "echo" } });
+    const req = http.request({ host: "127.0.0.1", port, path, headers: { connection: "Upgrade", upgrade: "websocket" } });
     req.on("upgrade", (res, socket) => { socket.write("ping"); socket.once("data", (c) => { socket.destroy(); resolve({ status: res.statusCode, echo: String(c) }); }); });
     req.on("response", (res) => { res.resume(); resolve({ status: res.statusCode }); });
     req.on("error", reject);

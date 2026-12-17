@@ -9,34 +9,40 @@
 //   - the health path (default /__xdefend/health) is answered here and never forwarded;
 //   - a request target that is not a path (absolute-form "http://other/", CONNECT, "*") is answered 400: the upstream
 //     is fixed at start and no request can pick another one;
-//   - a text body (JSON, form, GraphQL, XML, text; not multipart, not compressed) has its first maxBody bytes (16 KB)
-//     read for the rules, however it is framed (Content-Length or chunked); the rest streams on untouched;
+//   - a path with a '.' or '..' segment (however encoded) is answered 400: no request leaves the upstream's base path;
+//   - every body (any method, any Content-Type) has its first maxBody bytes (64 KB) read for the rules, however it is
+//     framed; in block mode a body the rules cannot fully read (longer than maxBody, compressed, an unknown charset,
+//     two Content-Types) is refused 413/415/400 unless you opted out (see shared.js bodyText and front/README.md);
 //   - observe mode (default): a match is logged (one JSON line) and the request goes through; block mode: a match is
 //     answered 403 here and never reaches your app; a source that keeps matching gets 429 (the guard's rate limit);
 //   - forwarded requests and responses stream both ways; hop-by-hop headers are dropped in both directions;
-//     Upgrade requests (such as WebSocket) are checked, then tunnelled;
-//   - the client IP is the socket peer unless you set trustProxy; client-written X-Forwarded-* / Forwarded headers
-//     are then replaced, never passed on.
+//     only a WebSocket upgrade (GET, Upgrade: websocket) is checked and tunnelled, and only when the upstream's 101
+//     names websocket too; any other Upgrade (h2c, ...) is answered 400;
+//   - the client IP is the socket peer unless you set trustProxy; every client-written forwarding header is dropped,
+//     always, and X-Forwarded-For / X-Real-IP are rebuilt from the IP computed here.
 import http from "node:http";
 import https from "node:https";
 import { createLiveGuard } from "@xtarwall/xdefend";
-import { stripHopByHop, inspectableBody, fromForwardedFor, cleanIp, CLIENT_FORWARDING, logDecision, jsonLog } from "../shared.js";
+import { stripHopByHop, fromForwardedFor, cleanIp, CLIENT_FORWARDING, logDecision, jsonLog, bodyPolicy, bodyText, bodyGate, isBlocking, safePath, trustedChain, MAX_BODY } from "../shared.js";
 
 const DEFAULT_HEALTH = "/__xdefend/health";
 
 /**
  * @param {{ upstream: string, mode?: "observe"|"block", guard?: any, guardOptions?: object, trustProxy?: null | { hops?: number, header?: string },
- *   preserveHost?: boolean, inspectBody?: boolean, maxBody?: number, healthPath?: string, timeoutMs?: number, bodyPeekMs?: number,
- *   log?: false | ((rec: object) => void), onError?: (e: unknown) => void }} opts
+ *   preserveHost?: boolean, trustForwardedHost?: boolean, inspectBody?: boolean, maxBody?: number, uninspectable?: "refuse"|"pass",
+ *   oversizeBody?: "refuse"|"pass-binary"|"pass", healthPath?: string, timeoutMs?: number, bodyPeekMs?: number, tunnelIdleMs?: number,
+ *   maxConnections?: number, log?: false | ((rec: object) => void), onError?: (e: unknown) => void }} opts
  */
 export function createProxy(opts = {}) {
   const up = parseUpstream(opts.upstream);
   const onError = typeof opts.onError === "function" ? opts.onError : () => {};
-  const maxBody = Math.max(1, Math.min(Number(opts.maxBody) || 16_384, 65_536));
-  const guard = opts.guard || createLiveGuard({ mode: opts.mode === "block" ? "block" : "observe", maxBody, onError, ...(opts.guardOptions || {}) });
+  const policy = bodyPolicy(opts);
+  const maxBody = policy.maxBody;
+  const guard = opts.guard || createLiveGuard({ mode: opts.mode === "block" ? "block" : "observe", maxBody: MAX_BODY, onError, hints: false, ...(opts.guardOptions || {}) });
   const trust = opts.trustProxy || null;
   const preserveHost = opts.preserveHost === true;
-  const inspect = opts.inspectBody !== false;
+  const trustFwdHost = !!trust && opts.trustForwardedHost === true;   // the client's X-Forwarded-Host/Proto: only on this opt-in
+  const tunnelIdleMs = Number(opts.tunnelIdleMs) > 0 ? Number(opts.tunnelIdleMs) : 300_000;
   const healthPath = opts.healthPath || DEFAULT_HEALTH;
   const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 60_000;
   const bodyPeekMs = Number(opts.bodyPeekMs) > 0 ? Number(opts.bodyPeekMs) : 10_000;
@@ -52,17 +58,22 @@ export function createProxy(opts = {}) {
     return fromForwardedFor(req.headers["x-forwarded-for"], trust.hops) || peer;
   }
 
-  /** the headers sent upstream: hop-by-hop dropped, forwarding headers rebuilt */
+  /** the headers sent upstream: hop-by-hop dropped; EVERY client forwarding header dropped, whatever trustProxy says;
+   *  X-Forwarded-For = the trusted end of the chain + the peer; X-Real-IP = the computed client IP */
   function upstreamHeaders(req, ip) {
     const h = stripHopByHop(req.headers);
-    const peer = req.socket?.remoteAddress || "";
-    const was = { xff: req.headers["x-forwarded-for"], host: req.headers["x-forwarded-host"], proto: req.headers["x-forwarded-proto"] };
-    if (!trust) for (const n of CLIENT_FORWARDING) delete h[n];
-    const ownProto = req.socket?.encrypted ? "https" : "http";
-    h["x-forwarded-for"] = trust && was.xff ? `${Array.isArray(was.xff) ? was.xff.join(", ") : was.xff}, ${peer}` : peer;
-    h["x-forwarded-host"] = (trust && was.host) || req.headers.host || up.host;
-    h["x-forwarded-proto"] = (trust && was.proto) || ownProto;
-    if (ip) h["x-real-ip"] = ip;
+    const peer = cleanIp(req.socket?.remoteAddress) || req.socket?.remoteAddress || "";
+    const last = (v) => String(Array.isArray(v) ? v[v.length - 1] : v ?? "").split(",").pop().trim();
+    const fHost = trustFwdHost ? last(req.headers["x-forwarded-host"]) : "";
+    const fProto = trustFwdHost ? last(req.headers["x-forwarded-proto"]).toLowerCase() : "";
+    const chain = trust?.hops ? trustedChain(req.headers["x-forwarded-for"], trust.hops) : trust?.header && ip && ip !== peer ? [ip] : [];
+    for (const n of CLIENT_FORWARDING) delete h[n];
+    delete h["http2-settings"];
+    if (trust?.header) delete h[trust.header];
+    h["x-forwarded-for"] = [...chain, peer].filter(Boolean).join(", ");
+    h["x-real-ip"] = ip || peer;
+    h["x-forwarded-host"] = (/^[a-z0-9.-]+(?::\d{1,5})?$|^\[[0-9a-f:.]+\](?::\d{1,5})?$/i.test(fHost) ? fHost : "") || req.headers.host || up.host;
+    h["x-forwarded-proto"] = fProto === "http" || fProto === "https" ? fProto : req.socket?.encrypted ? "https" : "http";
     h.host = preserveHost && req.headers.host ? req.headers.host : up.host;
     return h;
   }
@@ -81,15 +92,21 @@ export function createProxy(opts = {}) {
         res.end(req.method === "HEAD" ? undefined : JSON.stringify({ ok: true, mode: guard.mode() }));
         return;
       }
-      if (req.method === "CONNECT" || !target.startsWith("/")) { answer(res, { status: 400, text: "Bad Request" }, { connection: "close" }); return; }
+      if (req.method === "CONNECT" || !target.startsWith("/") || !safePath(target)) { answer(res, { status: 400, text: "Bad Request" }, { connection: "close" }); return; }
       const ip = clientIp(req);
+      const info = { method: req.method, url: target, headers: req.headers, ip, body: undefined };
       let peek = null;
-      if (inspect && req.method !== "GET" && req.method !== "HEAD" && inspectableBody(req.headers["content-type"], req.headers["content-encoding"])) {
+      // every body is read (GET too, any Content-Type): the client never decides whether the rules see it
+      if (policy.inspect && hasBody(req)) {
         peek = await peekBody(req, maxBody, bodyPeekMs);
         if (peek.error) { answer(res, peek.timeout ? { status: 408, text: "Request Timeout" } : { status: 400, text: "Bad Request" }, { connection: "close" }); return; }
+        const bytes = Buffer.concat(peek.chunks);
+        const r = bodyText({ contentType: req.headers["content-type"], contentEncoding: req.headers["content-encoding"], bytes, more: bytes.length > maxBody }, maxBody);
+        info.body = r.text;
+        const refused = bodyGate(r, policy, isBlocking(guard), log, info);
+        if (refused) { answer(res, refused, { connection: "close" }); return; }
       }
-      const info = { method: req.method, url: target, headers: req.headers, ip, body: peek ? Buffer.concat(peek.chunks).toString("utf8").slice(0, maxBody) : undefined };
-      const d = await guard.decide(info, { inspectBody: !!peek, maxBody });
+      const d = await guard.decide(info, { inspectBody: info.body !== undefined, maxBody: MAX_BODY });
       logDecision(log, d, info);
       // an unread body is never forwarded: close the connection after the answer rather than read it
       const bodyLeft = peek ? !peek.ended : Number(req.headers["content-length"] || 0) > 0 || !!req.headers["transfer-encoding"];
@@ -123,15 +140,18 @@ export function createProxy(opts = {}) {
     socket.on("error", () => {});
     try {
       const target = req.url || "";
-      if (!target.startsWith("/")) { rawAnswer(socket, { status: 400, text: "Bad Request" }); return; }
+      // a WebSocket handshake only: GET, one token "websocket", no body. h2c (and any other protocol) would let the
+      // client talk to the upstream directly after the 101, past the guard.
+      const token = String(req.headers.upgrade ?? "").trim().toLowerCase();
+      if (!target.startsWith("/") || !safePath(target) || req.method !== "GET" || token !== "websocket" || hasBody(req)) { rawAnswer(socket, { status: 400, text: "Bad Request" }); return; }
       const ip = clientIp(req);
       const info = { method: req.method, url: target, headers: req.headers, ip };
-      const d = await guard.decide(info, { inspectBody: false, maxBody });
+      const d = await guard.decide(info, { inspectBody: false, maxBody: MAX_BODY });
       logDecision(log, d, info);
       if (d.respond) { rawAnswer(socket, d.respond); return; }
       const headers = upstreamHeaders(req, ip);
       headers.connection = "Upgrade";
-      headers.upgrade = req.headers.upgrade;
+      headers.upgrade = "websocket";
       const upReq = mod.request({ protocol: up.protocol, hostname: up.hostname, port: up.port, method: req.method, path: up.base + target, headers, servername: up.servername });
       upReq.setTimeout(timeoutMs, () => upReq.destroy());
       upReq.on("error", (e) => { onError(e); rawAnswer(socket, { status: 502, text: "Bad Gateway" }); });
@@ -141,6 +161,11 @@ export function createProxy(opts = {}) {
       });
       upReq.on("upgrade", (ur, upSock, upHead) => {
         upReq.setTimeout(0);
+        // the upstream must switch to the protocol that was checked, nothing else
+        if (ur.statusCode !== 101 || String(ur.headers.upgrade ?? "").trim().toLowerCase() !== "websocket") {
+          upSock.destroy(); onError(new Error("xdefend: upstream switched to a protocol other than websocket"));
+          rawAnswer(socket, { status: 502, text: "Bad Gateway" }); return;
+        }
         socket.write(statusLine(ur.statusCode, ur.statusMessage) + headerLines(ur.rawHeaders, false) + "\r\n");
         if (upHead?.length) socket.write(upHead);
         if (head?.length) upSock.write(head);
@@ -148,6 +173,7 @@ export function createProxy(opts = {}) {
         const end = () => { socket.destroy(); upSock.destroy(); tunnels.delete(socket); tunnels.delete(upSock); };
         upSock.on("error", end); socket.on("error", end);
         upSock.on("close", end); socket.on("close", end);
+        socket.setTimeout(tunnelIdleMs, end); upSock.setTimeout(tunnelIdleMs, end);   // an idle tunnel is closed
         upSock.pipe(socket).pipe(upSock);
       });
       upReq.end();
@@ -155,6 +181,7 @@ export function createProxy(opts = {}) {
   }
 
   const server = http.createServer(onRequest);
+  if (Number(opts.maxConnections) > 0) server.maxConnections = Number(opts.maxConnections);
   const tunnels = new Set();   // upgraded connections: the server no longer tracks them, so close() ends them itself
   server.on("upgrade", onUpgrade);
   server.on("connect", (_req, socket) => { socket.on("error", () => {}); rawAnswer(socket, { status: 400, text: "Bad Request" }); });
@@ -185,6 +212,9 @@ export function parseUpstream(v) {
   return { protocol: u.protocol, hostname: u.hostname.replace(/^\[|\]$/g, ""), port: u.port || (u.protocol === "https:" ? 443 : 80), host: u.host,
     base: u.pathname.replace(/\/+$/, ""), servername: /^[\d.]+$|:/.test(u.hostname) ? undefined : u.hostname };
 }
+
+/** whether the request carries a body (Content-Length above 0, or any Transfer-Encoding) */
+const hasBody = (req) => Number(req.headers["content-length"] || 0) > 0 || !!req.headers["transfer-encoding"];
 
 /** read a body until it ends or passes max bytes; the stream is then paused (the rest is piped on later) */
 function peekBody(req, max, ms) {

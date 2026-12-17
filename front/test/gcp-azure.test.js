@@ -27,9 +27,9 @@ test("GCP Cloud Functions: block answers 403 before the function; observe runs i
   const logs = [];
   const observing = gcp(fn, { log: (x) => logs.push(x) });
   const r4 = fakeRes();
-  await observing({ method: "GET", url: "/.env", headers: { "x-forwarded-for": "6.6.6.6" }, ip: "203.0.113.63" }, r4);
+  await observing({ method: "GET", url: "/.env", headers: { "x-forwarded-for": "6.6.6.6, 203.0.113.63" }, ip: "6.6.6.6" }, r4);
   assert.equal(r4.body, "fn ran");
-  assert.equal(logs[0].ip, "203.0.113.63", "req.ip by default; X-Forwarded-For is not read unless trustProxy is set");
+  assert.equal(logs[0].ip, "203.0.113.63", "the right-most X-Forwarded-For entry (Google's front end appends it), never req.ip (the left-most)");
   const trusted = gcp(fn, { trustProxy: 1, log: (x) => logs.push(x) });
   await trusted({ method: "GET", url: "/.env", headers: { "x-forwarded-for": "6.6.6.6, 203.0.113.64" }, socket: { remoteAddress: "10.0.0.1" } }, fakeRes());
   assert.equal(logs.at(-1).ip, "203.0.113.64");

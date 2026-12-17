@@ -57,10 +57,10 @@ test("forwarding: the origin's host always (a '//host' path cannot retarget), fo
   assert.equal(c.redirect, "manual", "redirects go back to the client, not followed at the edge");
 });
 
-test("body inspection (XDEFEND_INSPECT_BODY=1): a probe in a JSON body is blocked; the forwarded body is intact", async () => {
+test("body inspection (on by default; XDEFEND_OVERSIZE_BODY=pass): a probe in a JSON body is blocked; the forwarded body is intact", async () => {
   const { f, calls } = fakeFetch();
   const w = createOriginWorker({ fetch: f, log: false });
-  const e = env({ XDEFEND_MODE: "block", XDEFEND_INSPECT_BODY: "1" });
+  const e = env({ XDEFEND_MODE: "block", XDEFEND_OVERSIZE_BODY: "pass" });
   const bad = await w.fetch(req("https://app.example.com/fetch", { method: "POST", body: JSON.stringify({ url: "http://169.254.169.254/latest/meta-data/" }), headers: { "content-type": "application/json" } }), e, {});
   assert.equal(bad.status, 403);
   assert.equal(calls.length, 0);

@@ -11,9 +11,14 @@
 //
 // Blocks and rate-limit holds live in memory per Lambda execution environment (each warm instance has its own).
 import { createLiveGuard } from "@xtarwall/xdefend";
-import { inspectableBody, fromForwardedFor, cleanIp, stripHopByHop, parseMode, parseList, logDecision, jsonLog } from "../shared.js";
+import { fromForwardedFor, cleanIp, stripHopByHop, parseMode, parseList, logDecision, jsonLog, bodyPolicy, bodyText, bodyGate, isBlocking,
+  safePath, steeringValue, rewriteForwarding, CLIENT_FORWARDING, MAX_BODY, clampBody } from "../shared.js";
 
-const STATUS_TEXT = { 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 429: "Too Many Requests", 502: "Bad Gateway", 504: "Gateway Timeout" };
+const STATUS_TEXT = { 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 413: "Content Too Large", 415: "Unsupported Media Type", 429: "Too Many Requests", 502: "Bad Gateway", 504: "Gateway Timeout" };
+/** headers API Gateway / ALB / function URLs set themselves (a client cannot): kept for the handler */
+const PLATFORM_OWN = ["x-forwarded-proto", "x-forwarded-port"];
+/** headers that steer how a body is read: every value is kept, so a duplicate is seen (not silently joined) */
+const STEERING = ["content-type", "content-encoding"];
 
 /** which event shape this is: "v1" (REST API), "v2" (HTTP API / function URL), "alb", or null */
 export function eventKind(event) {
@@ -24,13 +29,23 @@ export function eventKind(event) {
   return null;
 }
 
-/** headers as one lower-case object; multi-value headers joined with ", " */
+/** headers as one lower-case object; multi-value headers joined with ", ", except Content-Type / Content-Encoding,
+ *  whose values are kept apart in `steer` (two values = a duplicate: refused in block mode, else the last one is used,
+ *  as API Gateway's single-value `headers` does) */
 function headersOf(event) {
-  const h = {};
+  const h = {}, steer = {};
   for (const [k, v] of Object.entries(event.headers || {})) if (v != null) h[k.toLowerCase()] = String(v);
-  for (const [k, v] of Object.entries(event.multiValueHeaders || {})) if (Array.isArray(v) && v.length) h[k.toLowerCase()] = v.join(", ");
+  for (const [k, v] of Object.entries(event.multiValueHeaders || {})) {
+    if (!Array.isArray(v) || !v.length) continue;
+    const n = k.toLowerCase();
+    if (STEERING.includes(n)) steer[n] = v.map(String); else h[n] = v.join(", ");
+  }
+  for (const n of STEERING) {
+    if (!steer[n] && h[n] !== undefined) steer[n] = h[n];
+    if (steer[n] !== undefined) h[n] = steeringValue(steer[n], n === "content-type").value;
+  }
   if (Array.isArray(event.cookies) && event.cookies.length && !h.cookie) h.cookie = event.cookies.join("; ");
-  return h;
+  return { h, steer };
 }
 
 /** the query string as sent: v2 has it raw; ALB passes it as received (still encoded); REST API decodes it, so it is
@@ -48,17 +63,18 @@ function queryOf(event, kind) {
   return parts.join("&");
 }
 
-/** the request body as text (base64 decoded), or undefined */
-function bodyText(event) {
+/** the request body's bytes (base64 decoded; a text body as the UTF-8 bytes the origin is sent), or undefined */
+function bodyBytes(event) {
   if (typeof event.body !== "string" || event.body === "") return undefined;
-  return event.isBase64Encoded ? Buffer.from(event.body, "base64").toString("utf8") : event.body;
+  return event.isBase64Encoded ? Buffer.from(event.body, "base64") : Buffer.from(event.body, "utf8");
 }
 
-/** what the guard reads from an API Gateway / HTTP API / ALB event */
-export function eventInfo(event, { inspectBody = true, maxBody = 16_384 } = {}) {
+/** what the guard reads from an API Gateway / HTTP API / ALB event. `bodyCheck` is bodyText's result (any method,
+ *  any Content-Type), or null when bodies are not inspected. */
+export function eventInfo(event, { inspectBody = true, maxBody = MAX_BODY } = {}) {
   const kind = eventKind(event);
   if (!kind) return null;
-  const headers = headersOf(event);
+  const { h: headers, steer } = headersOf(event);
   const method = kind === "v2" ? event.requestContext.http.method : event.httpMethod;
   const path = (kind === "v2" ? event.rawPath : event.path) || "/";
   const q = queryOf(event, kind);
@@ -67,9 +83,13 @@ export function eventInfo(event, { inspectBody = true, maxBody = 16_384 } = {}) 
   const ip = kind === "v1" ? cleanIp(event.requestContext?.identity?.sourceIp)
     : kind === "v2" ? cleanIp(event.requestContext.http.sourceIp)
     : fromForwardedFor(headers["x-forwarded-for"], 1);
-  let body;
-  if (inspectBody && inspectableBody(headers["content-type"], headers["content-encoding"])) body = bodyText(event)?.slice(0, maxBody);
-  return { kind, info: { method, url: q ? `${path}?${q}` : path, headers, ip, body } };
+  let bodyCheck = null;
+  if (inspectBody) {
+    const max = clampBody(maxBody);
+    const bytes = bodyBytes(event);
+    bodyCheck = bodyText({ contentType: steer["content-type"], contentEncoding: steer["content-encoding"], bytes, more: !!bytes && bytes.length > max }, max);
+  }
+  return { kind, bodyCheck, info: { method, url: q ? `${path}?${q}` : path, headers, ip, body: bodyCheck?.text } };
 }
 
 /** the guard's answer in the event's own response shape */
@@ -88,34 +108,45 @@ function guardFrom(opts) {
   return opts.guard || createLiveGuard({
     mode: parseMode(opts.mode ?? process.env.XDEFEND_MODE, (m) => console.warn(m)),
     disable: opts.disable ?? parseList(process.env.XDEFEND_DISABLE),
+    hints: false,
     ...(opts.guardOptions || {}),
   });
 }
 const logOf = (opts) => (opts.log === false ? null : typeof opts.log === "function" ? opts.log : jsonLog);
 
-async function check(guard, log, event, maxBody, inspectBody) {
-  const e = eventInfo(event, { maxBody, inspectBody });
+async function check(guard, log, event, policy) {
+  const e = eventInfo(event, { maxBody: policy.maxBody, inspectBody: policy.inspect });
   if (!e) return null;
-  const d = await guard.decide(e.info, { inspectBody: e.info.body !== undefined, maxBody });
+  const refused = bodyGate(e.bodyCheck, policy, isBlocking(guard), log, e.info);
+  if (refused) return { ...e, d: { respond: refused, tasks: [], rule: null } };
+  const d = await guard.decide(e.info, { inspectBody: e.info.body !== undefined, maxBody: MAX_BODY });
   logDecision(log, d, e.info);
   return { ...e, d };
+}
+
+/** the event's headers as the handler gets them: client forwarding headers dropped (API Gateway / ALB's own
+ *  X-Forwarded-Proto / -Port kept), X-Forwarded-For and X-Real-IP = the client IP the guard used */
+function rewriteEvent(event, ip) {
+  rewriteForwarding(event.headers, ip, PLATFORM_OWN);
+  if (event.multiValueHeaders && typeof event.multiValueHeaders === "object") rewriteForwarding(event.multiValueHeaders, ip, PLATFORM_OWN, true);
 }
 
 /**
  * Wrap a Node.js Lambda handler (async (event, context) => result).
  * @param {(event: any, context: any) => any} handler
- * @param {{ guard?: any, mode?: "observe"|"block", disable?: string[], guardOptions?: object, inspectBody?: boolean, maxBody?: number, log?: false | ((rec: object) => void) }} [opts]
+ * @param {{ guard?: any, mode?: "observe"|"block", disable?: string[], guardOptions?: object, inspectBody?: boolean, maxBody?: number,
+ *   uninspectable?: "refuse"|"pass", oversizeBody?: "refuse"|"pass-binary"|"pass", log?: false | ((rec: object) => void) }} [opts]
  */
 export function withXDefend(handler, opts = {}) {
   if (typeof handler !== "function") throw new Error("withXDefend: handler must be a function");
   const guard = guardFrom(opts);
   const log = logOf(opts);
-  const maxBody = Math.max(1, Math.min(Number(opts.maxBody) || 16_384, 65_536));
-  const inspectBody = opts.inspectBody !== false;
+  const policy = bodyPolicy(opts, process.env);
   return async (event, context) => {
     let c = null;
-    try { c = await check(guard, log, event, maxBody, inspectBody); } catch { c = null; }   // fail open
+    try { c = await check(guard, log, event, policy); } catch { c = null; }   // fail open
     if (c && c.d.respond) return toLambdaResponse(c.kind, event, c.d.respond);
+    if (c) { try { rewriteEvent(event, c.info.ip); } catch { /* fail open */ } }
     return handler(event, context);
   };
 }
@@ -123,32 +154,36 @@ export function withXDefend(handler, opts = {}) {
 /**
  * A Lambda that guards, then forwards what passes to one origin (any language, any host) and returns its answer.
  * @param {{ upstream?: string, fetch?: typeof fetch, guard?: any, mode?: "observe"|"block", guardOptions?: object, inspectBody?: boolean,
- *   maxBody?: number, timeoutMs?: number, preserveHost?: boolean, log?: false | ((rec: object) => void) }} [opts]
+ *   maxBody?: number, uninspectable?: "refuse"|"pass", oversizeBody?: "refuse"|"pass-binary"|"pass", timeoutMs?: number, preserveHost?: boolean,
+ *   log?: false | ((rec: object) => void) }} [opts]
  */
 export function createOriginForwarder(opts = {}) {
   const upstream = parseUpstream(opts.upstream ?? process.env.XDEFEND_UPSTREAM);
   const f = opts.fetch || ((...a) => fetch(...a));
   const guard = guardFrom(opts);
   const log = logOf(opts);
-  const maxBody = Math.max(1, Math.min(Number(opts.maxBody) || 16_384, 65_536));
-  const inspectBody = opts.inspectBody !== false;
+  const policy = bodyPolicy(opts, process.env);
   const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 25_000;
   return async (event) => {
-    let c = null;
-    try { c = await check(guard, log, event, maxBody, inspectBody); } catch { c = null; }
-    const kind = c?.kind ?? eventKind(event);
+    const kind = eventKind(event);
     if (!kind) return { statusCode: 400, headers: { "content-type": "text/plain" }, body: "Bad Request" };
+    const path = (kind === "v2" ? event.rawPath : event.path) || "/";
+    // the path never leaves the origin's base: a '.' / '..' segment, however encoded, is refused before anything else
+    if (!safePath(path)) return toLambdaResponse(kind, event, { status: 400, text: "Bad Request" });
+    let c = null;
+    try { c = await check(guard, log, event, policy); } catch { c = null; }
     if (c && c.d.respond) return toLambdaResponse(kind, event, c.d.respond);
     const info = c?.info ?? eventInfo(event, { inspectBody: false }).info;
     if (!String(info.url).startsWith("/")) return toLambdaResponse(kind, event, { status: 400, text: "Bad Request" });
     const target = upstream.href + info.url;   // string concatenation: always the configured origin's host
     const h = stripHopByHop(info.headers);
-    for (const n of ["host", "content-length", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "forwarded", "x-real-ip"]) delete h[n];
+    for (const n of [...CLIENT_FORWARDING, "host", "content-length"]) delete h[n];   // every client forwarding header
     const host = info.headers.host;
     if (opts.preserveHost === true && host) h.host = host;
     if (info.ip) { h["x-forwarded-for"] = info.ip; h["x-real-ip"] = info.ip; }
     if (host) h["x-forwarded-host"] = host;
-    h["x-forwarded-proto"] = (info.headers["x-forwarded-proto"] || "https").split(",")[0].trim();
+    const proto = String(info.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();   // set by API Gateway / ALB
+    h["x-forwarded-proto"] = proto === "http" ? "http" : "https";
     const hasBody = info.method !== "GET" && info.method !== "HEAD" && typeof event.body === "string" && event.body !== "";
     const body = hasBody ? (event.isBase64Encoded ? Buffer.from(event.body, "base64") : event.body) : undefined;
     let res;
@@ -195,34 +230,61 @@ export function parseUpstream(v) {
   return { href: `${u.protocol}//${u.host}${u.pathname.replace(/\/+$/, "")}` };
 }
 
+/** headers a viewer-request function leaves alone (see createEdgeHandler) */
+const EDGE_UNTOUCHABLE = ["x-forwarded-for", "x-real-ip", "x-forwarded-proto"];
+
 /**
  * CloudFront viewer-request handler (Lambda@Edge). Lambda@Edge has no environment variables: pass the options in code.
- * To let the rules read bodies, tick "Include body" on the CloudFront association (CloudFront may truncate it).
- * @param {{ guard?: any, mode?: "observe"|"block", guardOptions?: object, inspectBody?: boolean, maxBody?: number, log?: false | ((rec: object) => void) }} [opts]
+ * To let the rules read bodies, tick "Include body" on the CloudFront association: a request with a body CloudFront did
+ * not include, or truncated, counts as "body-too-large" (413 in block mode unless oversizeBody says otherwise).
+ * Forwarding headers: the client's are deleted from the request CloudFront sends on, except X-Forwarded-For (CloudFront
+ * appends the viewer address on the right: your origin reads the right-most entry) and X-Real-IP / X-Forwarded-Proto
+ * (CloudFront does not let a function change those two; do not trust them at the origin).
+ * @param {{ guard?: any, mode?: "observe"|"block", guardOptions?: object, inspectBody?: boolean, maxBody?: number,
+ *   uninspectable?: "refuse"|"pass", oversizeBody?: "refuse"|"pass-binary"|"pass", log?: false | ((rec: object) => void) }} [opts]
  */
 export function createEdgeHandler(opts = {}) {
-  const guard = opts.guard || createLiveGuard({ mode: opts.mode === "block" ? "block" : "observe", ...(opts.guardOptions || {}) });
+  const guard = opts.guard || createLiveGuard({ mode: opts.mode === "block" ? "block" : "observe", hints: false, ...(opts.guardOptions || {}) });
   const log = logOf(opts);
-  const maxBody = Math.max(1, Math.min(Number(opts.maxBody) || 16_384, 65_536));
-  const inspectBody = opts.inspectBody !== false;
+  const policy = bodyPolicy(opts);   // Lambda@Edge has no environment variables
   return async (event) => {
     const request = event?.Records?.[0]?.cf?.request;
     if (!request) return request;
     try {
-      const headers = {};
-      for (const [k, list] of Object.entries(request.headers || {})) headers[k.toLowerCase()] = (list || []).map((x) => x.value).join(", ");
-      let body;
-      const b = request.body;
-      if (inspectBody && b && typeof b.data === "string" && b.data && inspectableBody(headers["content-type"], headers["content-encoding"])) {
-        body = (b.encoding === "base64" ? Buffer.from(b.data, "base64").toString("utf8") : b.data).slice(0, maxBody);
+      const headers = {}, steer = {};
+      for (const [k, list] of Object.entries(request.headers || {})) {
+        const n = k.toLowerCase(), vals = (list || []).map((x) => String(x?.value ?? ""));
+        if (STEERING.includes(n)) { steer[n] = vals; headers[n] = steeringValue(vals, n === "content-type").value; } else headers[n] = vals.join(", ");
       }
-      const info = { method: request.method, url: request.uri + (request.querystring ? `?${request.querystring}` : ""), headers, ip: cleanIp(request.clientIp), body };
-      const d = await guard.decide(info, { inspectBody: body !== undefined, maxBody });
+      const info = { method: request.method, url: request.uri + (request.querystring ? `?${request.querystring}` : ""), headers, ip: cleanIp(request.clientIp), body: undefined };
+      if (policy.inspect) {
+        const b = request.body;
+        const has = b && typeof b.data === "string" && b.data !== "";
+        const declared = Number(headers["content-length"] || 0) > 0 || !!headers["transfer-encoding"];
+        const bytes = has ? (b.encoding === "base64" ? Buffer.from(b.data, "base64") : Buffer.from(b.data, "utf8")) : undefined;
+        const more = (has && (b.inputTruncated === true || bytes.length > policy.maxBody)) || (!has && declared);
+        const r = bodyText({ contentType: steer["content-type"], contentEncoding: steer["content-encoding"], bytes, more }, policy.maxBody);
+        if (!has && declared && !r.problem) r.problem = { status: 413, reason: "body-too-large" };
+        info.body = r.text;
+        const refused = bodyGate(r, policy, isBlocking(guard), log, info);
+        if (refused) return edgeAnswer(refused);
+      }
+      const d = await guard.decide(info, { inspectBody: info.body !== undefined, maxBody: MAX_BODY });
       logDecision(log, d, info);
-      if (!d.respond) return request;
-      const rh = { "content-type": [{ key: "Content-Type", value: "text/plain" }] };
-      for (const [k, v] of Object.entries(d.respond.headers || {})) rh[k.toLowerCase()] = [{ key: k, value: String(v) }];
-      return { status: String(d.respond.status), statusDescription: STATUS_TEXT[d.respond.status] || "", headers: rh, body: d.respond.text };
+      if (!d.respond) {
+        for (const k of Object.keys(request.headers || {})) {
+          const n = k.toLowerCase();
+          if (CLIENT_FORWARDING.includes(n) && !EDGE_UNTOUCHABLE.includes(n)) delete request.headers[k];
+        }
+        return request;
+      }
+      return edgeAnswer(d.respond);
     } catch { return request; }   // fail open
   };
+}
+
+function edgeAnswer(r) {
+  const rh = { "content-type": [{ key: "Content-Type", value: "text/plain" }] };
+  for (const [k, v] of Object.entries(r.headers || {})) rh[k.toLowerCase()] = [{ key: k, value: String(v) }];
+  return { status: String(r.status), statusDescription: STATUS_TEXT[r.status] || "", headers: rh, body: r.text };
 }

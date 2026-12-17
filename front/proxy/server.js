@@ -7,8 +7,16 @@
 //                               (X-Forwarded-For read N entries from the right); a header name = read that one header
 //   XDEFEND_PRESERVE_HOST       1 = send the client's Host upstream (default: the upstream's host; the client's host
 //                               goes in X-Forwarded-Host either way)
-//   XDEFEND_INSPECT_BODY        0 = never read bodies (default on: the first XDEFEND_MAX_BODY bytes of a text body)
-//   XDEFEND_MAX_BODY            body bytes the rules read (default 16384, max 65536)
+//   XDEFEND_INSPECT_BODY        0 = never read bodies (default on: the first XDEFEND_MAX_BODY bytes of every body)
+//   XDEFEND_MAX_BODY            body bytes the rules read (default and max 65536)
+//   XDEFEND_OVERSIZE_BODY       block mode, a body longer than XDEFEND_MAX_BODY: refuse (default, 413) | pass-binary
+//                               (pass declared uploads: multipart, image/*, octet-stream, ...) | pass (all); passing is logged
+//   XDEFEND_UNINSPECTABLE       block mode, a compressed body, an unknown charset or two Content-Types: refuse (default,
+//                               415/400) | pass (logged)
+//   XDEFEND_TRUST_FORWARDED_HOST 1 = with XDEFEND_TRUST_PROXY set, pass your edge's X-Forwarded-Host/Proto (default: the
+//                               Host this proxy received and its own scheme)
+//   XDEFEND_TUNNEL_IDLE_SECONDS idle WebSocket tunnels are closed after this (default 300)
+//   XDEFEND_MAX_CONNECTIONS     connections held at once (default: no limit)
 //   XDEFEND_DISABLE             rule ids to leave out, comma-separated
 //   XDEFEND_HEALTH_PATH         default /__xdefend/health
 //   XDEFEND_UPSTREAM_TIMEOUT    seconds to wait for the upstream (default 60)
@@ -29,7 +37,12 @@ try {
     trustProxy: parseTrust(env.XDEFEND_TRUST_PROXY),
     preserveHost: on(env.XDEFEND_PRESERVE_HOST, false),
     inspectBody: on(env.XDEFEND_INSPECT_BODY, true),
-    maxBody: num(env.XDEFEND_MAX_BODY, 16_384),
+    maxBody: num(env.XDEFEND_MAX_BODY, 65_536),
+    oversizeBody: env.XDEFEND_OVERSIZE_BODY || undefined,
+    uninspectable: env.XDEFEND_UNINSPECTABLE || undefined,
+    trustForwardedHost: on(env.XDEFEND_TRUST_FORWARDED_HOST, false),
+    tunnelIdleMs: num(env.XDEFEND_TUNNEL_IDLE_SECONDS, 300) * 1000,
+    maxConnections: num(env.XDEFEND_MAX_CONNECTIONS, 0),
     healthPath: env.XDEFEND_HEALTH_PATH || undefined,
     timeoutMs: num(env.XDEFEND_UPSTREAM_TIMEOUT, 60) * 1000,
     log: /^(?:off|0|false|no)$/i.test(env.XDEFEND_LOG || "") ? false : undefined,

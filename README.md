@@ -342,7 +342,9 @@ docker run -p 8080:8080 -e XDEFEND_UPSTREAM=http://your-app:8000 -e XDEFEND_MODE
 ```
 
 Observe is the default here too: a match is written as one JSON line to your own logs (rule, method, path without
-query, client IP; never headers or bodies) and the request goes through. `XDEFEND_MODE=block` answers it `403`.
+query, client IP; never headers or bodies) and the request goes through. `XDEFEND_MODE=block` answers it `403`, and
+refuses a body it cannot fully read (over 64 KB, compressed, an unknown charset: `413` / `415`) unless you opt out, so
+set `XDEFEND_OVERSIZE_BODY=pass-binary` first if your app takes uploads ([front/README.md](front/README.md#bodies-what-the-rules-read-and-what-block-mode-refuses)).
 
 The guard still has no network code. **The front-door pieces are proxies and do forward traffic**, to the one upstream
 you configure and nothing else; they live in [`front/`](front/), apart from the library files, and are not in the npm
