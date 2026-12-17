@@ -461,6 +461,9 @@ cannot change), with no change to the app:
   are not (proxies send none: use the reverse proxy or an in-app version for body rules). Tested in CI with nginx
   `auth_request`, Traefik `forwardAuth`, Caddy `forward_auth` and Envoy `ext_authz`; examples in
   [`examples/front/`](examples/front/), setup in [front/README.md](front/README.md#forward-auth-the-proxy-you-already-run-asks).
+  Unlike the in-app guard, this mode is only as available as XDefend itself: when it is down or slow, each example
+  proxy fails closed (an error for every request); how to fail open instead, and its trade-off, is in
+  [front/README.md](front/README.md#when-xdefend-is-down-or-slow).
 
 ```sh
 docker build -f front/proxy/Dockerfile -t xdefend-front .

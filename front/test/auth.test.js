@@ -6,7 +6,7 @@ import http from "node:http";
 import { readFileSync } from "node:fs";
 import { createLiveGuard } from "../../guard.js";
 import { createDecoyGuard } from "../../client.js";
-import { createAuth, parseTrusted, normIp, PROXIES, DEFAULT_ENVOY_PREFIX } from "../auth/auth.js";
+import { createAuth, parseTrusted, parseAllowHeaders, normIp, PROXIES, DEFAULT_ENVOY_PREFIX } from "../auth/auth.js";
 
 const closers = [];
 after(async () => { for (const c of closers) await c(); });
@@ -70,6 +70,67 @@ for (const proxy of PROXIES) {
     const h = await b.ask({}, { path: "/__xdefend/health" });
     assert.equal(h.status, 200);
     assert.equal(JSON.parse(h.text).front, "auth");
+    // and never tells a caller the mode or the proxy
+    assert.deepEqual(Object.keys(JSON.parse(h.text)).sort(), ["front", "ok"]);
+  });
+
+  test(`${proxy}: routing-override headers (X-Original-URL, X-Rewrite-URL, X-Original-Host, X-Host, a bad X-Forwarded-Prefix) are denied in block mode`, async () => {
+    const b = await start({ proxy, mode: "block" });
+    const bad = [{ "x-original-url": "/.env" }, { "x-original-url": "/admin" }, { "x-rewrite-url": "/.git/config" }, { "x-original-host": "admin.internal" }, { "x-host": "evil.example" },
+      { "x-forwarded-prefix": "/../.git" }, { "x-forwarded-prefix": "/%2e%2e/admin" }, { "x-forwarded-prefix": "/.git" }, { "x-forwarded-prefix": "/.env" }, { "x-forwarded-prefix": "api" },
+      { "x-forwarded-prefix": "/a?x=1" }, { "x-forwarded-prefix": "//evil.example" }];
+    for (const headers of bad) {
+      const s = shape(proxy, { method: "GET", uri: "/", ip: "203.0.113.50", headers });
+      const r = await b.ask(s.headers, s);
+      assert.equal(r.status, 403, `${proxy} ${JSON.stringify(headers)}`);
+      assert.equal(b.logs.at(-1).rule, "front.auth-routing-override", JSON.stringify(headers));
+    }
+    // a doubled X-Forwarded-Prefix is denied, never comma-joined and guessed
+    const s0 = shape(proxy, { method: "GET", uri: "/", ip: "203.0.113.51" });
+    const flat = Object.entries(s0.headers).flat().concat(["X-Forwarded-Prefix", "/api", "X-Forwarded-Prefix", "/api"]);
+    const raw = await new Promise((resolve, reject) => {
+      const rq = http.request({ host: "127.0.0.1", port: b.a.server.address().port, method: s0.method, path: s0.path, agent: false, headers: ["host", "127.0.0.1", ...flat, "connection", "close"] }, (res) => { res.resume(); resolve(res.statusCode); });
+      rq.on("error", reject); rq.end();
+    });
+    assert.equal(raw, 403);
+    // a clean prefix (Traefik's stripPrefix) and a plain request still pass
+    for (const headers of [{}, { "x-forwarded-prefix": "/api" }, { "x-forwarded-prefix": "/api/" }, { "x-forwarded-prefix": "/" }, { "x-forwarded-prefix": "" }]) {
+      const s = shape(proxy, { method: "GET", uri: "/products", ip: "203.0.113.52", headers });
+      assert.equal((await b.ask(s.headers, s)).status, 200, `${proxy} ${JSON.stringify(headers)}`);
+    }
+    // observe: logged, answered 200, and the rules still run on the original request
+    const o = await start({ proxy, mode: "observe" });
+    const so = shape(proxy, { method: "GET", uri: "/.env", ip: "203.0.113.53", headers: { "x-original-url": "/admin" } });
+    assert.equal((await o.ask(so.headers, so)).status, 200);
+    assert.ok(o.logs.some((l) => l.rule === "front.auth-routing-override"));
+    assert.ok(o.logs.some((l) => l.rule === "probe.secret-file"));
+  });
+
+  test(`${proxy}: a method-override header naming another method is denied in block mode unless allow-listed`, async () => {
+    const b = await start({ proxy, mode: "block" });
+    for (const n of ["x-http-method-override", "x-http-method", "x-method-override"]) {
+      const s = shape(proxy, { method: "POST", uri: "/api/items/1", ip: "203.0.113.54", headers: { [n]: "DELETE" } });
+      assert.equal((await b.ask(s.headers, s)).status, 403, `${proxy} ${n}`);
+      assert.equal(b.logs.at(-1).rule, "front.auth-method-override");
+      // the same method, written again, is harmless
+      const same = shape(proxy, { method: "POST", uri: "/api/items/1", ip: "203.0.113.54", headers: { [n]: "post" } });
+      assert.equal((await b.ask(same.headers, same)).status, 200, `${proxy} ${n} same`);
+      const junk = shape(proxy, { method: "POST", uri: "/api/items/1", ip: "203.0.113.54", headers: { [n]: "DE LETE" } });
+      assert.equal((await b.ask(junk.headers, junk)).status, 403, `${proxy} ${n} junk`);
+    }
+    // allow-listed: let through, and the rules see the overridden method
+    const seen = [];
+    const spy = { mode: () => "block", decide: async (info) => { seen.push(info.method); return { respond: null, tasks: [], rule: null }; }, drain: async () => {} };
+    const a = await start({ proxy, guard: spy, allowHeaders: "X-HTTP-Method-Override, x-original-host" });
+    const s = shape(proxy, { method: "POST", uri: "/api/items/1", ip: "203.0.113.55", headers: { "x-http-method-override": "patch", "x-original-host": "app.example:8443" } });
+    assert.equal((await a.ask(s.headers, s)).status, 200);
+    assert.equal(seen.at(-1), "PATCH");
+    // two allow-listed overrides that disagree, or an allow-listed host that is not a host: denied
+    const a2 = await start({ proxy, guard: spy, allowHeaders: "x-http-method-override,x-method-override,x-host" });
+    const s2 = shape(proxy, { method: "POST", uri: "/", ip: "203.0.113.56", headers: { "x-http-method-override": "PATCH", "x-method-override": "DELETE" } });
+    assert.equal((await a2.ask(s2.headers, s2)).status, 403);
+    const s3 = shape(proxy, { method: "GET", uri: "/", ip: "203.0.113.56", headers: { "x-host": "evil.example/admin" } });
+    assert.equal((await a2.ask(s3.headers, s3)).status, 403);
   });
 
   test(`${proxy}: a dot segment in the original target is denied in block mode`, async () => {
@@ -173,6 +234,12 @@ test("trusted proxies: parsing, IPv4-mapped peers, and refusal to start without 
   assert.throws(() => createAuth({ proxy: "haproxy", trustedProxies: "loopback" }), /XDEFEND_AUTH_PROXY/);
   assert.throws(() => createAuth({ proxy: "nginx" }), /XDEFEND_TRUSTED_PROXIES/);
   assert.throws(() => createAuth({ proxy: "envoy", trustedProxies: "loopback", envoyPrefix: "/__xdefend" }), /XDEFEND_HEALTH_PATH/);
+  // the allow-list names only the headers it may; a typo or a routing header never widens it
+  assert.throws(() => parseAllowHeaders("x-original-url"), /XDEFEND_AUTH_ALLOW_HEADERS/);
+  assert.throws(() => parseAllowHeaders("x-rewrite-url"), /XDEFEND_AUTH_ALLOW_HEADERS/);
+  assert.throws(() => createAuth({ proxy: "nginx", trustedProxies: "loopback", allowHeaders: "x-http-method-overide" }), /XDEFEND_AUTH_ALLOW_HEADERS/);
+  assert.deepEqual([...parseAllowHeaders(" X-Host , x-http-method ")], ["x-host", "x-http-method"]);
+  assert.equal(parseAllowHeaders(undefined).size, 0);
   const t = parseTrusted("loopback, 172.18.0.0/16, 2001:db8::/32, 192.0.2.7");
   assert.equal(t("::ffff:127.0.0.1"), true);
   assert.equal(t("::ffff:172.18.4.4"), true);

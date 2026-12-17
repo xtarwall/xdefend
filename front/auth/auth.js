@@ -17,13 +17,20 @@
 //     to another path than the one checked (the reverse proxy answers the same requests 400);
 //   - the client IP is the right-most address in [X-Forwarded-For..., peer] that is not one of your trusted proxies
 //     (nginx: the X-Real-IP your config sets, when it is not itself a trusted proxy);
+//   - routing-override headers (a client's: none of the four proxies sets them, and some apps route by them, so the app
+//     could serve a path that was never checked): X-Original-URL / X-Rewrite-URL are denied in block mode; an
+//     X-Forwarded-Prefix (Traefik's stripPrefix sets one) must be a single clean path that no path rule matches;
+//     X-Original-Host / X-Host are denied unless you allow-list them (XDEFEND_AUTH_ALLOW_HEADERS). Observe logs them;
+//   - a method-override header (X-HTTP-Method-Override, X-HTTP-Method, X-Method-Override) that names another method is
+//     denied in block mode unless you allow-list it; allow-listed, the overridden method is the one the rules see;
 //   - observe mode (default): matches are logged and every check is answered 200; block mode: a match is answered with
 //     the guard's status (403, 404 decoy, 429 rate limit), except behind nginx, which accepts only 2xx/401/403 from
 //     auth_request: there every deny is 403;
-//   - an internal error answers 200 (fail open) and goes to onError.
+//   - an internal error inside this server answers 200 (fail open) and goes to onError. When this server is DOWN or
+//     slow, your proxy decides, and every example fails closed (front/README.md, "When XDefend is down or slow").
 import http from "node:http";
 import net from "node:net";
-import { createLiveGuard } from "@xtarwall/xdefend";
+import { createLiveGuard, RULES, requestContext, matchRules } from "@xtarwall/xdefend";
 import { CLIENT_FORWARDING, HOP_BY_HOP, cleanIp, logDecision, jsonLog, safePath, MAX_BODY } from "../shared.js";
 
 export const PROXIES = ["nginx", "traefik", "caddy", "envoy"];
@@ -40,6 +47,26 @@ const SHAPES = {
 /** headers that describe the check, not the client's request: never handed to the rules */
 const META = new Set([...CLIENT_FORWARDING, "x-original-method", "x-original-uri", "content-length", "x-envoy-internal", "x-envoy-expected-rq-timeout-ms"]);
 const METHOD = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,32}$/;
+/** routing overrides no proxy here sets: always a client's. Never allow-listable. */
+const ROUTING_URL = ["x-original-url", "x-rewrite-url"];
+const ROUTING_HOST = ["x-original-host", "x-host"];
+const METHOD_OVERRIDE = ["x-http-method-override", "x-http-method", "x-method-override"];
+/** the only headers XDEFEND_AUTH_ALLOW_HEADERS may name (your app really uses them and you accept what they change) */
+export const ALLOWABLE_HEADERS = [...ROUTING_HOST, ...METHOD_OVERRIDE];
+const HOST = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.?|\[[0-9a-f:.]{2,45}\])(?::\d{1,5})?$/i;
+
+/** XDEFEND_AUTH_ALLOW_HEADERS: comma-separated names from ALLOWABLE_HEADERS; any other name throws (a typo never widens it) */
+export function parseAllowHeaders(v) {
+  const list = Array.isArray(v) ? v : String(v ?? "").split(",");
+  const out = new Set();
+  for (const raw of list) {
+    const s = String(raw).trim().toLowerCase();
+    if (!s) continue;
+    if (!ALLOWABLE_HEADERS.includes(s)) throw new Error(`xdefend: XDEFEND_AUTH_ALLOW_HEADERS: "${raw}" cannot be allowed (only ${ALLOWABLE_HEADERS.join(", ")})`);
+    out.add(s);
+  }
+  return out;
+}
 
 /** "::ffff:10.0.0.1" -> "10.0.0.1"; a zone id dropped; undefined when not an address */
 export function normIp(v) {
@@ -78,13 +105,18 @@ export function parseTrusted(v) {
   return (addr) => { const ip = normIp(addr); if (!ip) return false; try { return bl.check(ip, net.isIP(ip) === 6 ? "ipv6" : "ipv4"); } catch { return false; } };
 }
 
+/** every value a header was sent with, one entry per header line (never comma-joined) */
+function values(req, name) {
+  const raw = req.rawHeaders || [], out = [];
+  for (let i = 0; i + 1 < raw.length; i += 2) if (raw[i].toLowerCase() === name) out.push(String(raw[i + 1]));
+  if (!raw.length) { const v = req.headers?.[name]; if (typeof v === "string") out.push(v); else if (Array.isArray(v)) out.push(...v.map(String)); }
+  return out;
+}
+
 /** a header the proxy must send exactly once: its value, or null when missing or doubled */
 function single(req, name) {
-  let n = 0, val;
-  const raw = req.rawHeaders || [];
-  for (let i = 0; i + 1 < raw.length; i += 2) if (raw[i].toLowerCase() === name) { n++; val = raw[i + 1]; }
-  if (!raw.length) { const v = req.headers?.[name]; if (typeof v === "string") { n = 1; val = v; } }
-  return n === 1 ? String(val) : null;
+  const v = values(req, name);
+  return v.length === 1 ? v[0] : null;
 }
 
 /** the path part of a target (origin-form or absolute-form) for the dot-segment check */
@@ -97,7 +129,7 @@ function pathOf(uri) {
 
 /**
  * @param {{ proxy: "nginx"|"traefik"|"caddy"|"envoy", trustedProxies: string|string[], mode?: "observe"|"block", guard?: any,
- *   guardOptions?: object, envoyPrefix?: string, healthPath?: string, log?: false | ((rec: object) => void), onError?: (e: unknown) => void }} opts
+ *   guardOptions?: object, allowHeaders?: string|string[], envoyPrefix?: string, healthPath?: string, log?: false | ((rec: object) => void), onError?: (e: unknown) => void }} opts
  */
 export function createAuth(opts = {}) {
   const proxy = String(opts.proxy ?? "").trim().toLowerCase();
@@ -111,6 +143,9 @@ export function createAuth(opts = {}) {
   if (proxy === "envoy" && !prefix.startsWith("/")) throw new Error("xdefend: XDEFEND_AUTH_ENVOY_PREFIX must be a non-empty path such as /__xdefend/check (Envoy's path_prefix)");
   // a client path must never land on the health path (answered before any check): keep it outside Envoy's prefix
   if (proxy === "envoy" && (healthPath === prefix || healthPath.startsWith(prefix + "/") || healthPath.startsWith(prefix + "?"))) throw new Error("xdefend: XDEFEND_HEALTH_PATH must not be inside XDEFEND_AUTH_ENVOY_PREFIX (a client path would reach it)");
+  const allow = parseAllowHeaders(opts.allowHeaders);
+  const off = new Set(opts.guardOptions?.disable || []);
+  const pathRules = RULES.filter((r) => !off.has(r.id));
   const log = opts.log === false ? null : typeof opts.log === "function" ? opts.log : jsonLog;
   const blocking = () => { try { return guard.mode() === "block"; } catch { return false; } };
 
@@ -148,6 +183,38 @@ export function createAuth(opts = {}) {
     return h;
   }
 
+  /** routing-override and method-override headers: { rule } when the check must be denied, else { method } (the method
+   *  the rules see: the original one, or an allow-listed override) */
+  function overrides(req, o) {
+    const bad = (rule) => ({ rule });
+    for (const n of ROUTING_URL) if (values(req, n).length) return bad("front.auth-routing-override");
+    for (const n of ROUTING_HOST) {
+      const v = values(req, n);
+      if (v.length && (!allow.has(n) || v.length > 1 || !HOST.test(v[0].trim()))) return bad("front.auth-routing-override");
+    }
+    const pv = values(req, "x-forwarded-prefix");
+    if (pv.length > 1) return bad("front.auth-routing-override");
+    if (pv.length) {
+      const p = pv[0].trim();
+      // Traefik's stripPrefix sets it to the part it removed: a clean path. Anything else, or a path a rule matches, is
+      // a client's attempt to make the app build or route to a path that was never checked ("//host" = another site).
+      if (p && (!safePath(p) || /[?#\\\s]|\/\//.test(p) || matchRules(requestContext({ method: o.method, url: p, headers: {} }), pathRules))) return bad("front.auth-routing-override");
+    }
+    let method = o.method;
+    for (const n of METHOD_OVERRIDE) {
+      const v = values(req, n);
+      if (!v.length) continue;
+      const m = v.length === 1 ? v[0].trim().toUpperCase() : "";
+      if (!METHOD.test(m)) return bad("front.auth-method-override");
+      if (m === method.toUpperCase()) continue;
+      // differs: the app may run the overridden method while the rules saw the real one (proven-exploit slams are
+      // per method). Allow-listed: the rules see the overridden one; two that disagree are denied.
+      if (!allow.has(n) || method !== o.method) return bad("front.auth-method-override");
+      method = m;
+    }
+    return { method };
+  }
+
   /** a deny in the status this proxy passes on */
   const deny = (r) => (proxy === "nginx" ? { status: 403, text: "Forbidden", headers: r?.headers } : { status: r?.status || 403, text: r?.text || "Forbidden", headers: r?.headers });
 
@@ -166,6 +233,11 @@ export function createAuth(opts = {}) {
     }
     const ip = clientIp(req, peer);
     const info = { method: o.method, url: o.uri, headers: ruleHeaders(req), ip, body: undefined };
+    const ov = overrides(req, o);
+    if (ov.rule) {
+      logDecision(log, { rule: ov.rule, respond: block ? { status: 403 } : null }, info);
+      if (block) return deny({ status: 403 });   // observe: logged, and the rules still run on the original request
+    } else info.method = ov.method;
     if (!(o.uri.startsWith("/") || /^https?:\/\//i.test(o.uri)) || !safePath(pathOf(o.uri))) {
       logDecision(log, { rule: "front.auth-dot-segment", respond: block ? { status: 403 } : null }, info);
       return block ? deny({ status: 403 }) : { status: 200 };
@@ -181,7 +253,7 @@ export function createAuth(opts = {}) {
     try {
       if ((req.method === "GET" || req.method === "HEAD") && (req.url || "") === healthPath) {
         res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store", connection: hasBody(req) ? "close" : "keep-alive" });
-        res.end(req.method === "HEAD" ? undefined : JSON.stringify({ ok: true, mode: guard.mode(), front: "auth", proxy }));
+        res.end(req.method === "HEAD" ? undefined : JSON.stringify({ ok: true, front: "auth" }));
         return;
       }
       r = await check(req);
@@ -192,7 +264,8 @@ export function createAuth(opts = {}) {
     if (!res.headersSent) { res.writeHead(r.status, h); res.end(body); }
   }
 
-  const server = http.createServer(onRequest);
+  // a check never has a body worth waiting for: a peer that holds a socket open is cut off in seconds, not minutes
+  const server = http.createServer({ headersTimeout: 5_000, requestTimeout: 10_000 }, onRequest);
   server.on("clientError", (_e, socket) => { if (socket.writable) socket.end("HTTP/1.1 400 Bad Request\r\nconnection: close\r\ncontent-length: 0\r\n\r\n"); else socket.destroy(); });
 
   async function close(graceMs = 10_000) {

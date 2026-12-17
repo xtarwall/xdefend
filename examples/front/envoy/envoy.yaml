@@ -15,6 +15,9 @@ static_resources:
                   virtual_hosts:
                     - name: app
                       domains: ["*"]
+                      # routing-override headers never reach the app (some frameworks route by them, to a path nobody
+                      # checked). Removed by the router, AFTER ext_authz: XDefend still sees them and denies them.
+                      request_headers_to_remove: [x-original-url, x-rewrite-url, x-forwarded-prefix, x-original-host, x-host]
                       routes:
                         - match: { prefix: "/" }
                           route: { cluster: app }
@@ -23,6 +26,9 @@ static_resources:
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz
                       transport_api_version: V3
+                      # false = FAIL CLOSED: when XDefend is down or slower than the timeout below, Envoy answers 403.
+                      # true fails open (nothing is checked while XDefend is down): front/README.md, "When XDefend is
+                      # down or slow".
                       failure_mode_allow: false
                       # every request header goes to XDefend (by default only Host, Method, Path, Content-Length and
                       # Authorization do, and the User-Agent / API-key rules would see nothing)

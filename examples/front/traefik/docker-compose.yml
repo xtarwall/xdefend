@@ -23,7 +23,8 @@ services:
   app:
     # a stand-in for your app: any server in any language
     image: python:3.13-alpine@sha256:8451adc2cf05f2fb0c76ef80e3a9f9b6866b1d20137f6d39e9dc955c41cb7f56
-    command: ["python", "-m", "http.server", "8000"]
+    command: ["python", "/app/app.py"]
+    volumes: ["../app.py:/app/app.py:ro"]
     networks: { net: { ipv4_address: 10.89.2.30 } }
 networks:
   net:

@@ -22,14 +22,22 @@ services:
     networks: { net: { ipv4_address: 10.89.5.20 } }
   app:
     image: python:3.13-alpine@sha256:8451adc2cf05f2fb0c76ef80e3a9f9b6866b1d20137f6d39e9dc955c41cb7f56
-    command: ["python", "-m", "http.server", "8000"]
+    command: ["python", "/app/app.py"]
+    volumes: ["../app.py:/app/app.py:ro"]
     labels:
       - traefik.enable=true
       - traefik.http.routers.app.rule=PathPrefix(`/`)
       - traefik.http.routers.app.entrypoints=web
-      - traefik.http.routers.app.middlewares=xdefend
+      # xdefend first (it must see the routing-override headers to deny them), then the strip, before the app
+      - traefik.http.routers.app.middlewares=xdefend,strip-routing
       - traefik.http.middlewares.xdefend.forwardauth.address=http://xdefend:8080/__xdefend/check
       - traefik.http.middlewares.xdefend.forwardauth.trustForwardHeader=false
+      # an empty value removes the header: the app never sees a client's routing-override headers
+      - traefik.http.middlewares.strip-routing.headers.customrequestheaders.X-Original-URL=
+      - traefik.http.middlewares.strip-routing.headers.customrequestheaders.X-Rewrite-URL=
+      - traefik.http.middlewares.strip-routing.headers.customrequestheaders.X-Forwarded-Prefix=
+      - traefik.http.middlewares.strip-routing.headers.customrequestheaders.X-Original-Host=
+      - traefik.http.middlewares.strip-routing.headers.customrequestheaders.X-Host=
       - traefik.http.services.app.loadbalancer.server.port=8000
     networks: { net: { ipv4_address: 10.89.5.30 } }
 networks:

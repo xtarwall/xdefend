@@ -7,6 +7,8 @@
 //   XDEFEND_MODE                observe (default) | block
 //   PORT / XDEFEND_PORT         port to listen on (default 8080); XDEFEND_HOST (default 0.0.0.0)
 //   XDEFEND_AUTH_ENVOY_PREFIX   Envoy only: the http_service path_prefix (default /__xdefend/check)
+//   XDEFEND_AUTH_ALLOW_HEADERS  headers your app really uses, otherwise denied in block mode: any of x-original-host,
+//                               x-host, x-http-method-override, x-http-method, x-method-override (default: none)
 //   XDEFEND_DISABLE             rule ids to leave out, comma-separated
 //   XDEFEND_HEALTH_PATH         default /__xdefend/health
 //   XDEFEND_SHUTDOWN_SECONDS    grace for checks in flight on SIGTERM / SIGINT (default 10)
@@ -24,6 +26,7 @@ try {
     trustedProxies: env.XDEFEND_TRUSTED_PROXIES,
     mode: parseMode(env.XDEFEND_MODE, (m) => console.warn(m)),
     envoyPrefix: env.XDEFEND_AUTH_ENVOY_PREFIX || undefined,
+    allowHeaders: env.XDEFEND_AUTH_ALLOW_HEADERS || undefined,
     healthPath: env.XDEFEND_HEALTH_PATH || undefined,
     log: /^(?:off|0|false|no)$/i.test(env.XDEFEND_LOG || "") ? false : undefined,
     guardOptions: { disable: parseList(env.XDEFEND_DISABLE) },
