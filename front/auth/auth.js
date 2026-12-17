@@ -265,7 +265,7 @@ export function createAuth(opts = {}) {
   }
 
   // a check never has a body worth waiting for: a peer that holds a socket open is cut off in seconds, not minutes
-  const server = http.createServer({ headersTimeout: 5_000, requestTimeout: 10_000 }, onRequest);
+  const server = http.createServer({ headersTimeout: 5_000, requestTimeout: 10_000, connectionsCheckingInterval: 1_000 }, onRequest);
   server.on("clientError", (_e, socket) => { if (socket.writable) socket.end("HTTP/1.1 400 Bad Request\r\nconnection: close\r\ncontent-length: 0\r\n\r\n"); else socket.destroy(); });
 
   async function close(graceMs = 10_000) {

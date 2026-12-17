@@ -203,8 +203,8 @@ How it answers:
 ### When XDefend is down or slow
 
 **Every example fails closed:** while XDefend is down, unreachable or slower than the timeout, your site answers an
-error to every request, attacks and real visitors alike. These are each proxy's documented behaviour; CI does not
-stop XDefend to prove them.
+error to every request, attacks and real visitors alike. CI stops XDefend in each example and checks the status
+below through the real proxy. The slow case is the same answer once the timeout runs out (not run in CI).
 
 | Proxy | XDefend down or too slow | Timeout in the example | Fail open instead |
 |---|---|---|---|
@@ -350,7 +350,8 @@ CI also builds the image and checks it in block mode against a stand-in upstream
 `200` through the real proxy; a secret-file probe, SQL injection in the query, a probe sent with `POST`, a scanner
 `User-Agent`, an unsigned JWT, client-written URI headers, `X-Original-URL`, `X-Rewrite-URL` and a method override
 get `403`; an encoded dot segment, a double slash and a path parameter are denied; then, with XDefend in observe mode,
-the stand-in app (`examples/front/app.py`) reports that none of the routing-override headers reached it.
+the stand-in app (`examples/front/app.py`) reports that none of the routing-override headers reached it; last,
+with XDefend stopped, each proxy answers its fail-closed status (nginx and Traefik `500`, Caddy `502`, Envoy `403`).
 
 **Not tested by us against real cloud accounts:** the Lambda deployments, Lambda@Edge on a real distribution, Cloud
 Run, Container Apps, App Service, Azure Functions hosting and Cloudflare deployment. The deploy examples are starting

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Smoke test for one forward-auth example: starts it in block mode, checks the answers through the proxy, then
-# switches XDefend to observe mode and checks that the proxy itself keeps routing-override headers from the app.
+# switches XDefend to observe mode and checks that the proxy itself keeps routing-override headers from the app, and
+# last stops XDefend and checks that the proxy fails closed.
 # Usage (from the repository root):   bash examples/front/smoke.sh nginx|traefik|caddy|envoy
 set -euo pipefail
 p="${1:?proxy: nginx, traefik, caddy or envoy}"
@@ -47,5 +48,10 @@ for h in x-original-url x-rewrite-url x-forwarded-prefix x-original-host x-host;
   if printf '%s\n' "$SEEN" | grep -qx "$h"; then fail "observe mode: $h reached the app"; fi
 done
 echo "ok   $p  routing-override headers stripped before the app (observe mode)"
+
+# XDefend down: every example fails closed (front/README.md, "When XDefend is down or slow")
+dc stop xdefend
+case "$p" in nginx|traefik) w=500 ;; caddy) w=502 ;; envoy) w=403 ;; esac
+expect "$w" "XDefend down: fails closed" -m 15 "$U/"
 dc down -v
 echo "PASS $p"
