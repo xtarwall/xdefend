@@ -24,6 +24,7 @@ and decoys, in your own process or container, under your control. Run both.
 | Piece | Where | What it is |
 |---|---|---|
 | [`proxy/`](#reverse-proxy-any-host) | any host that runs a container or Node 20+ | reverse proxy + Dockerfile + compose example |
+| [`auth/`](#forward-auth-the-proxy-you-already-run-asks) | behind nginx, Traefik, Caddy, Envoy or any proxy with forward-auth | a check endpoint your proxy asks before it forwards (same image, `XDEFEND_FRONT_MODE=auth`) |
 | [`aws-lambda/`](#aws) | AWS Lambda, API Gateway, ALB, CloudFront | `withXDefend(handler)`, an origin forwarder, a Lambda@Edge handler |
 | [`gcp/`](#google-cloud) | Cloud Run, Cloud Functions, GKE | the proxy container as a sidecar; `withXDefend(fn)` for Node functions |
 | [`azure/`](#azure) | Container Apps, App Service, Azure Functions | the proxy container; `withXDefend(handler)` for Node functions (v3 and v4) |
@@ -134,6 +135,71 @@ Every adapter (proxy, Worker, Lambda, Lambda@Edge, Cloud Functions, Azure Functi
 The image: official Node 24 LTS Alpine, pinned by digest, runs as the `node` user, no `npm install` (no dependencies),
 a `HEALTHCHECK` on the health path.
 
+## Forward-auth: the proxy you already run asks
+
+If a proxy already sits in front of your app, it can ask XDefend about each request before it forwards it. XDefend
+answers `200` (let it through) or a deny, and never touches the traffic itself: it opens no connection and forwards
+nothing. The same image runs it:
+
+```sh
+docker run -e XDEFEND_FRONT_MODE=auth -e XDEFEND_AUTH_PROXY=nginx -e XDEFEND_TRUSTED_PROXIES=10.0.0.10 \
+  -e XDEFEND_MODE=observe xdefend-front
+```
+
+Or without Docker: `XDEFEND_AUTH_PROXY=caddy XDEFEND_TRUSTED_PROXIES=loopback node front/auth/server.js`.
+
+**What it checks: the path, the query, the headers and the decoys. Not the body.** Proxies do not send the request
+body to an auth endpoint, so body rules (SQL injection or SSRF in a JSON body, and so on) never run in this mode. For
+those, use the [reverse proxy](#reverse-proxy-any-host) or an in-app version.
+
+| Setting | Meaning |
+|---|---|
+| `XDEFEND_AUTH_PROXY` | required: `nginx`, `traefik`, `caddy` or `envoy`: which headers describe the original request. Only that proxy's headers are read, never "whichever is present" (a client could add another proxy's header). |
+| `XDEFEND_TRUSTED_PROXIES` | required: your proxy's addresses or CIDR ranges, comma-separated; the words `loopback` (127.0.0.0/8, ::1) and `private` (loopback, 10/8, 172.16/12, 192.168/16, fc00::/7) are shortcuts you must write yourself. There is no default: without it the server does not start. |
+| `XDEFEND_MODE` | `observe` (default): every check is answered `200` and matches are logged. `block`: a match is denied. |
+| `XDEFEND_AUTH_ENVOY_PREFIX` | Envoy only: the `path_prefix` of your `ext_authz` HTTP service (default `/__xdefend/check`). |
+| `PORT` / `XDEFEND_PORT`, `XDEFEND_HOST`, `XDEFEND_DISABLE`, `XDEFEND_HEALTH_PATH`, `XDEFEND_LOG`, `XDEFEND_SHUTDOWN_SECONDS` | as on the reverse proxy |
+
+Where each proxy puts the original request (tested shapes):
+
+| Proxy | Method | Path and query | Client IP |
+|---|---|---|---|
+| nginx `auth_request` | `X-Original-Method` | `X-Original-URI` | `X-Real-IP`, then `X-Forwarded-For` |
+| Traefik `forwardAuth` | `X-Forwarded-Method` | `X-Forwarded-Uri` | `X-Forwarded-For` |
+| Caddy `forward_auth` | `X-Forwarded-Method` | `X-Forwarded-Uri` | `X-Forwarded-For` |
+| Envoy `ext_authz` (HTTP service) | the check's own method | the check's path after `path_prefix` | `X-Forwarded-For` (`use_remote_address: true`) |
+
+How it answers:
+
+- A check from an address not in `XDEFEND_TRUSTED_PROXIES`: denied (`403`) in block mode, `200` and one log line
+  (`front.auth-untrusted-peer`) in observe mode. The headers that describe a request are believed only from your proxy.
+- A check without the proxy's headers, or with one of them twice: a misconfiguration. Denied in block mode, logged
+  (`front.auth-misconfigured`) in observe mode. Look for that line after you set it up.
+- A target with a `.` or `..` segment, however encoded: denied in block mode (`front.auth-dot-segment`), because the
+  proxy or the app may resolve it to another path than the one checked. The reverse proxy answers these `400`.
+- A rule match in block mode: Traefik, Caddy and Envoy get the guard's own status (`403`, `404` for a decoy route,
+  `429` with `Retry-After` for a source that keeps matching) and pass it to the client. **nginx accepts only 2xx, 401
+  and 403 from `auth_request`** (anything else becomes a 500), so behind nginx every deny is `403`.
+- An internal error answers `200` (fail open) and is written to stderr: the check never takes your site down.
+- The health path answers from any address.
+
+**Client IP:** the right-most address in `X-Forwarded-For` + the connecting address that is **not** one of your
+trusted proxies. Your own load balancer in front of the proxy is skipped when it is in the list. **Trust your
+proxy's exact address, not a whole range your clients share**: with `private` trusted and a client on `10.x`, that
+client is skipped like a proxy and the address it wrote itself is used. The examples give the proxy a fixed address
+and trust only that.
+
+**The proxy's config is part of the security.** nginx copies the client's headers into the check, so the four
+`proxy_set_header` lines in the example's auth location are load-bearing: without `X-Original-URI $request_uri` a
+client could send its own. Keep Traefik's `trustForwardHeader` false (its default). Envoy forwards only `Host`,
+`Method`, `Path`, `Content-Length` and `Authorization` to an auth service unless `allowed_headers` says more: the
+example allows all, or the `User-Agent` and API-key rules see nothing.
+
+Examples, each a `docker compose` with the proxy, XDefend and a stand-in app, in
+[`examples/front/`](../examples/front/): [nginx](../examples/front/nginx/), [Traefik](../examples/front/traefik/)
+(file provider; a Docker-labels variant too), [Caddy](../examples/front/caddy/), [Envoy](../examples/front/envoy/).
+`bash examples/front/smoke.sh nginx` starts one in block mode and checks the answers through the proxy.
+
 ## AWS
 
 **Node.js Lambda behind API Gateway (REST or HTTP API), a function URL, or an ALB:**
@@ -226,9 +292,16 @@ first 64 KB from a clone; `XDEFEND_INSPECT_BODY=0` turns it off; `XDEFEND_MAX_BO
 - the Lambda adapters on fixture events shaped after AWS's documented examples (REST, HTTP API, ALB single and
   multi-value, CloudFront viewer request) with a fake `fetch`;
 - the Cloud Functions and Azure Functions (v3, v4) wrappers on fake requests;
-- the Worker with a fake `fetch`.
+- the Worker with a fake `fetch`;
+- `front/test/auth.test.js`: forward-auth with each proxy's header shape (allow, block, observe), checks from an
+  untrusted address, another proxy's header a client added, missing or doubled headers, client IP, deny statuses,
+  fail open, and every request case in `conformance/cases.json` mapped to each proxy's headers with the same answer
+  as the in-app guard (stricter only on dot-segment targets; bodies dropped, as proxies send none).
 
-CI also builds the image and checks it in block mode against a stand-in upstream.
+CI also builds the image and checks it in block mode against a stand-in upstream, and runs each forward-auth example
+(nginx 1.29, Traefik 3.6, Caddy 2.11, Envoy 1.37, images pinned by digest) with `docker compose`: a normal path gets
+`200` through the real proxy; a secret-file probe, SQL injection in the query, a probe sent with `POST`, a scanner
+`User-Agent`, an unsigned JWT and client-written URI headers get `403`.
 
 **Not tested by us against real cloud accounts:** the Lambda deployments, Lambda@Edge on a real distribution, Cloud
 Run, Container Apps, App Service, Azure Functions hosting and Cloudflare deployment. The deploy examples are starting

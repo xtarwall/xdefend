@@ -16,14 +16,16 @@ expect 200 "normal path"                    "$U/"
 expect 200 "normal path with a query"       "$U/?q=hello+world"
 expect 403 "secret file probe"              "$U/.env"
 expect 403 "SQL injection in the query"     "$U/item?id=1+UNION+SELECT+null%2Cnull"
-expect 403 "probe with POST (method passed)" -X POST "$U/.git/config"
+expect 403 "probe sent with POST"           -X POST "$U/.git/config"
 expect 403 "scanner User-Agent (headers passed)" -A "sqlmap/1.8" "$U/"
 expect 403 "unsigned JWT (Authorization passed)" -H "Authorization: Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiIxIn0." "$U/"
 expect 403 "client-written URI headers ignored" -H "X-Original-URI: /" -H "X-Forwarded-Uri: /" -H "X-Original-Method: GET" -H "X-Forwarded-Method: GET" "$U/.env"
+expect 403 "spoofed client IP headers"     -H "X-Forwarded-For: 6.6.6.6" -H "X-Real-IP: 6.6.6.6" -H "Forwarded: for=6.6.6.6" "$U/.env?spoof=1"
 [ "$(docker inspect -f '{{.Config.User}}' "$(dc ps -q xdefend)")" = "node" ] || fail "xdefend does not run as node"
 LOGS="$(dc logs --no-color xdefend 2>&1)"
 case "$LOGS" in *'"front":"auth"'*) ;; *) fail "xdefend did not start in forward-auth mode" ;; esac
 case "$LOGS" in *'"xdefend":"blocked"'*) ;; *) fail "no match log line" ;; esac
+case "$LOGS" in *'"ip":"6.6.6.6"'*) fail "a client-written forwarding header chose the client IP" ;; esac
 case "$LOGS" in *'front.auth-untrusted-peer'*|*'front.auth-misconfigured'*) fail "the proxy's checks were refused (trusted proxies or headers)" ;; esac
 dc down -v
 echo "PASS $p"
