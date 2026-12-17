@@ -1,0 +1,56 @@
+# Front door (front/): the reverse proxy, the cloud adapters and the Worker, tested on Node 20, 22 and 24 with no
+# network beyond 127.0.0.1; then the proxy image is built and checked in block mode against a stand-in upstream.
+# pull_request only, never pull_request_target; the token is read-only; nothing is pushed or published.
+name: Front door
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: front-door-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["20", "22", "24"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm run test:front
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the proxy image
+        run: docker build -f front/proxy/Dockerfile -t xdefend-front:ci .
+      - name: Run it in block mode in front of a stand-in upstream and check the answers
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker network create xd
+          docker run -d --name app --network xd python:3.13-alpine python -m http.server 8000
+          docker run -d --name xdefend --network xd -p 8080:8080 -e XDEFEND_UPSTREAM=http://app:8000 -e XDEFEND_MODE=block xdefend-front:ci
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8080/__xdefend/health && break; sleep 1; done
+          [ "$(docker inspect -f '{{.Config.User}}' xdefend)" = "node" ] || { echo "::error::image does not run as node"; exit 1; }
+          code() { curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8080$1"; }
+          [ "$(code /)" = "200" ] || { echo "::error::/ should reach the app"; docker logs xdefend; exit 1; }
+          [ "$(code /.env)" = "403" ] || { echo "::error::/.env should be blocked"; docker logs xdefend; exit 1; }
+          [ "$(code '/item?id=1+UNION+SELECT+null%2Cnull')" = "403" ] || { echo "::error::SQL injection probe should be blocked"; exit 1; }
+          docker logs xdefend | grep -q '"xdefend":"blocked"' || { echo "::error::no match log line"; exit 1; }
+          docker stop -t 15 xdefend
+          [ "$(docker inspect -f '{{.State.ExitCode}}' xdefend)" = "0" ] || { echo "::error::no clean stop on SIGTERM"; exit 1; }
