@@ -14,7 +14,7 @@
 //   - observe mode (default): a match is logged (one JSON line) and the request goes through; block mode: a match is
 //     answered 403 here and never reaches your app; a source that keeps matching gets 429 (the guard's rate limit);
 //   - forwarded requests and responses stream both ways; hop-by-hop headers are dropped in both directions;
-//     WebSocket / Upgrade requests are guarded and then tunnelled;
+//     Upgrade requests (such as WebSocket) are checked, then tunnelled;
 //   - the client IP is the socket peer unless you set trustProxy; client-written X-Forwarded-* / Forwarded headers
 //     are then replaced, never passed on.
 import http from "node:http";

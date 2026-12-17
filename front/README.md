@@ -75,8 +75,8 @@ example puts it in front of a Python app: `docker compose -f front/proxy/docker-
 | `XDEFEND_LOG` | `matches` | `off` = no match lines |
 
 What it does: bodies stream both ways; hop-by-hop headers are dropped both ways; `X-Forwarded-For`, `-Host`, `-Proto`
-and `X-Real-IP` are rebuilt (a client's own copies are dropped unless you trust the proxy in front); WebSocket and other
-Upgrade requests are checked, then tunnelled; a request target that is not a path (`GET http://other/`, `CONNECT`) is
+and `X-Real-IP` are rebuilt (a client's own copies are dropped unless you trust the proxy in front); Upgrade requests
+(such as WebSocket) are checked, then tunnelled; a request target that is not a path (`GET http://other/`, `CONNECT`) is
 answered `400`, so no request can choose another upstream; the upstream down is `502`. Not read by the rules: multipart
 and compressed bodies (they stream through).
 
@@ -101,7 +101,8 @@ never runs. Async handlers only.
 `front/aws-lambda/forwarder.js` (handler `forwarder.handler`) behind API Gateway, an ALB or a function URL, with
 `XDEFEND_UPSTREAM=https://your-backend.example.com`. It guards, then forwards what passes to that origin and returns its
 answer (redirects passed back, binary bodies base64, cookies per event shape). Lambda's payload limits apply (6 MB),
-so for large uploads or streaming use the container in ECS / Fargate / App Runner instead.
+so for large uploads or streaming use the container in ECS / Fargate / App Runner instead. On an HTTP API stage other
+than `$default`, the path API Gateway hands over starts with the stage name, and the forwarder sends it on as it is.
 
 **CloudFront in front of any origin: Lambda@Edge (viewer request).** CloudFront sends the request on to your origin
 itself; the handler only returns the request or a `403`:
@@ -160,8 +161,8 @@ a text body from a clone. The first request's `env` configures the Worker for th
 
 - the proxy against an in-process upstream: observe and block, probes in the URL and in JSON bodies (with a length and
   chunked), 8 MB bodies streamed both ways byte for byte, header handling, client IP trust off by default and on when
-  told, absolute-form and `CONNECT` refused, health, `502` / `504`, WebSocket tunnelling, graceful close, `server.js`
-  from the environment;
+  told, absolute-form and `CONNECT` refused, health, `502` / `504`, an Upgrade handshake tunnelled (a generic one, not a
+  full WebSocket client), graceful close, `server.js` from the environment;
 - the Lambda adapters on fixture events shaped after AWS's documented examples (REST, HTTP API, ALB single and
   multi-value, CloudFront viewer request) with a fake `fetch`;
 - the Cloud Functions and Azure Functions (v3, v4) wrappers on fake requests;

@@ -219,7 +219,7 @@ test("health endpoint, upstream down (502), upstream too slow (504)", async () =
   assert.equal(r.text, "Bad Gateway");
 });
 
-test("WebSocket / Upgrade: guarded, then tunnelled; a probe is refused in block mode", async () => {
+test("Upgrade (generic handshake, as WebSocket uses): guarded, then tunnelled; a probe is refused in block mode", async () => {
   const u = await upstream();
   const { port } = await front({ upstream: u.url, mode: "block" });
   const upgrade = (path) => new Promise((resolve, reject) => {
