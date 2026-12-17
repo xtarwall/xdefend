@@ -172,6 +172,7 @@ test("trusted proxies: parsing, IPv4-mapped peers, and refusal to start without 
   assert.throws(() => parseTrusted("10.0.0.0/33"), /bad prefix/);
   assert.throws(() => createAuth({ proxy: "haproxy", trustedProxies: "loopback" }), /XDEFEND_AUTH_PROXY/);
   assert.throws(() => createAuth({ proxy: "nginx" }), /XDEFEND_TRUSTED_PROXIES/);
+  assert.throws(() => createAuth({ proxy: "envoy", trustedProxies: "loopback", envoyPrefix: "/__xdefend" }), /XDEFEND_HEALTH_PATH/);
   const t = parseTrusted("loopback, 172.18.0.0/16, 2001:db8::/32, 192.0.2.7");
   assert.equal(t("::ffff:127.0.0.1"), true);
   assert.equal(t("::ffff:172.18.4.4"), true);

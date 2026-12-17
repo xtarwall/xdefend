@@ -109,6 +109,8 @@ export function createAuth(opts = {}) {
   const healthPath = opts.healthPath || DEFAULT_HEALTH;
   const prefix = String(opts.envoyPrefix ?? DEFAULT_ENVOY_PREFIX).replace(/\/+$/, "");
   if (proxy === "envoy" && !prefix.startsWith("/")) throw new Error("xdefend: XDEFEND_AUTH_ENVOY_PREFIX must be a non-empty path such as /__xdefend/check (Envoy's path_prefix)");
+  // a client path must never land on the health path (answered before any check): keep it outside Envoy's prefix
+  if (proxy === "envoy" && (healthPath === prefix || healthPath.startsWith(prefix + "/") || healthPath.startsWith(prefix + "?"))) throw new Error("xdefend: XDEFEND_HEALTH_PATH must not be inside XDEFEND_AUTH_ENVOY_PREFIX (a client path would reach it)");
   const log = opts.log === false ? null : typeof opts.log === "function" ? opts.log : jsonLog;
   const blocking = () => { try { return guard.mode() === "block"; } catch { return false; } };
 
