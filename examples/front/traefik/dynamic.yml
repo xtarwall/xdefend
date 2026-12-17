@@ -1,0 +1,20 @@
+# Traefik dynamic configuration: every request on the router passes the xdefend forwardAuth middleware first.
+# forwardAuth sends X-Forwarded-Method / -Uri / -Host / -Proto / -For; keep trustForwardHeader false (the default) so a
+# client cannot write them.
+http:
+  routers:
+    app:
+      rule: "PathPrefix(`/`)"
+      entryPoints: [web]
+      middlewares: [xdefend]
+      service: app
+  middlewares:
+    xdefend:
+      forwardAuth:
+        address: "http://xdefend:8080/__xdefend/check"
+        trustForwardHeader: false
+  services:
+    app:
+      loadBalancer:
+        servers:
+          - url: "http://app:8000"

@@ -1,0 +1,11 @@
+# Caddy + XDefend forward-auth. forward_auth sends X-Forwarded-Method and X-Forwarded-Uri (set by Caddy, never the
+# client's) and X-Forwarded-For (Caddy ignores the client's unless you configure trusted_proxies).
+{
+  auto_https off
+}
+:80 {
+  forward_auth xdefend:8080 {
+    uri /__xdefend/check
+  }
+  reverse_proxy app:8000
+}
