@@ -23,7 +23,7 @@
 import http from "node:http";
 import https from "node:https";
 import { createLiveGuard } from "@xtarwall/xdefend";
-import { stripHopByHop, fromForwardedFor, cleanIp, CLIENT_FORWARDING, logDecision, jsonLog, bodyPolicy, bodyText, bodyGate, isBlocking, safePath, trustedChain, MAX_BODY } from "../shared.js";
+import { stripHopByHop, fromForwardedFor, cleanIp, CLIENT_FORWARDING, logDecision, jsonLog, bodyPolicy, bodyText, bodyGate, decideViews, isBlocking, safePath, trustedChain, MAX_BODY } from "../shared.js";
 
 const DEFAULT_HEALTH = "/__xdefend/health";
 
@@ -95,18 +95,18 @@ export function createProxy(opts = {}) {
       if (req.method === "CONNECT" || !target.startsWith("/") || !safePath(target)) { answer(res, { status: 400, text: "Bad Request" }, { connection: "close" }); return; }
       const ip = clientIp(req);
       const info = { method: req.method, url: target, headers: req.headers, ip, body: undefined };
-      let peek = null;
+      let peek = null, views;
       // every body is read (GET too, any Content-Type): the client never decides whether the rules see it
       if (policy.inspect && hasBody(req)) {
         peek = await peekBody(req, maxBody, bodyPeekMs);
         if (peek.error) { answer(res, peek.timeout ? { status: 408, text: "Request Timeout" } : { status: 400, text: "Bad Request" }, { connection: "close" }); return; }
         const bytes = Buffer.concat(peek.chunks);
         const r = bodyText({ contentType: req.headers["content-type"], contentEncoding: req.headers["content-encoding"], bytes, more: bytes.length > maxBody }, maxBody);
-        info.body = r.text;
+        info.body = r.text; views = r.views;
         const refused = bodyGate(r, policy, isBlocking(guard), log, info);
         if (refused) { answer(res, refused, { connection: "close" }); return; }
       }
-      const d = await guard.decide(info, { inspectBody: info.body !== undefined, maxBody: MAX_BODY });
+      const d = await decideViews(guard, info, views, { inspectBody: info.body !== undefined, maxBody: MAX_BODY });
       logDecision(log, d, info);
       // an unread body is never forwarded: close the connection after the answer rather than read it
       const bodyLeft = peek ? !peek.ended : Number(req.headers["content-length"] || 0) > 0 || !!req.headers["transfer-encoding"];

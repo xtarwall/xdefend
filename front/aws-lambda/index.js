@@ -11,7 +11,7 @@
 //
 // Blocks and rate-limit holds live in memory per Lambda execution environment (each warm instance has its own).
 import { createLiveGuard } from "@xtarwall/xdefend";
-import { fromForwardedFor, cleanIp, stripHopByHop, parseMode, parseList, logDecision, jsonLog, bodyPolicy, bodyText, bodyGate, isBlocking,
+import { fromForwardedFor, cleanIp, stripHopByHop, parseMode, parseList, logDecision, jsonLog, bodyPolicy, bodyText, bodyGate, decideViews, isBlocking,
   safePath, steeringValue, rewriteForwarding, CLIENT_FORWARDING, MAX_BODY, clampBody } from "../shared.js";
 
 const STATUS_TEXT = { 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 413: "Content Too Large", 415: "Unsupported Media Type", 429: "Too Many Requests", 502: "Bad Gateway", 504: "Gateway Timeout" };
@@ -119,7 +119,7 @@ async function check(guard, log, event, policy) {
   if (!e) return null;
   const refused = bodyGate(e.bodyCheck, policy, isBlocking(guard), log, e.info);
   if (refused) return { ...e, d: { respond: refused, tasks: [], rule: null } };
-  const d = await guard.decide(e.info, { inspectBody: e.info.body !== undefined, maxBody: MAX_BODY });
+  const d = await decideViews(guard, e.info, e.bodyCheck?.views, { inspectBody: e.info.body !== undefined, maxBody: MAX_BODY });
   logDecision(log, d, e.info);
   return { ...e, d };
 }
@@ -257,6 +257,7 @@ export function createEdgeHandler(opts = {}) {
         if (STEERING.includes(n)) { steer[n] = vals; headers[n] = steeringValue(vals, n === "content-type").value; } else headers[n] = vals.join(", ");
       }
       const info = { method: request.method, url: request.uri + (request.querystring ? `?${request.querystring}` : ""), headers, ip: cleanIp(request.clientIp), body: undefined };
+      let views;
       if (policy.inspect) {
         const b = request.body;
         const has = b && typeof b.data === "string" && b.data !== "";
@@ -265,11 +266,11 @@ export function createEdgeHandler(opts = {}) {
         const more = (has && (b.inputTruncated === true || bytes.length > policy.maxBody)) || (!has && declared);
         const r = bodyText({ contentType: steer["content-type"], contentEncoding: steer["content-encoding"], bytes, more }, policy.maxBody);
         if (!has && declared && !r.problem) r.problem = { status: 413, reason: "body-too-large" };
-        info.body = r.text;
+        info.body = r.text; views = r.views;
         const refused = bodyGate(r, policy, isBlocking(guard), log, info);
         if (refused) return edgeAnswer(refused);
       }
-      const d = await guard.decide(info, { inspectBody: info.body !== undefined, maxBody: MAX_BODY });
+      const d = await decideViews(guard, info, views, { inspectBody: info.body !== undefined, maxBody: MAX_BODY });
       logDecision(log, d, info);
       if (!d.respond) {
         for (const k of Object.keys(request.headers || {})) {

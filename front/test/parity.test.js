@@ -27,6 +27,8 @@ const ROWS = [
   { id: "probe in a multipart field", method: "POST", headers: { "content-type": "multipart/form-data; boundary=XX" }, body: MP, want: 403 },
   { id: "probe in a GET body", method: "GET", headers: JSONT, body: SSRF, want: 403,
     na: { worker: "a fetch Request cannot carry a GET body (the Worker never forwards one)", "azure-v4": "Azure Functions v4 requests are fetch Requests: no GET body" } },
+  { id: "UTF-8-only probe after 60 KB, windows-1252 declared", method: "POST", headers: { "content-type": "text/plain; charset=windows-1252" }, body: Buffer.concat([Buffer.alloc(60_000, 0x61), Buffer.from('{"u":"http://\uff11\uff16\uff19.\uff12\uff15\uff14.\uff11\uff16\uff19.\uff12\uff15\uff14/"}', "utf8")]), want: 403 },
+  { id: "windows-1252-only probe after 60 KB, windows-1252 declared", method: "POST", headers: { "content-type": "text/plain; charset=windows-1252" }, body: Buffer.concat([Buffer.alloc(60_000, 0x61), Buffer.from('{"u":"http://'), Buffer.from([0xb9]), Buffer.from('69.254.169.254/"}')]), want: 403 },
   { id: "70 KB body (past maxBody)", method: "POST", headers: JSONT, body: " ".repeat(70_000) + SSRF, want: 413 },
   { id: "unknown charset", method: "POST", headers: { "content-type": "application/json; charset=x-unknown" }, body: SSRF, want: 415, na: { gcp: "the functions framework decodes the charset (an unknown one is its own 415)" } },
   { id: "'..' segment in the path", method: "GET", path: "/x/..%2fadmin", headers: {}, want: 400, na: { "lambda-wrap": "withXDefend does not forward: your handler routes the path", gcp: "in-process wrapper: no forwarding", "azure-v4": "in-process wrapper: no forwarding", "azure-v3": "in-process wrapper: no forwarding", edge: "CloudFront forwards the path itself" } },

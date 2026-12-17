@@ -8,7 +8,7 @@
 // own zone, that goes to the zone's origin. The target is always XDEFEND_ORIGIN + the request's path and query, built
 // as a string: no request can pick another host.
 import { createLiveGuard } from "@xtarwall/xdefend";
-import { parseMode, parseList, stripHopByHop, logDecision, jsonLog, bodyPolicy, bodyText, bodyGate, readPrefix, isBlocking, safePath, cleanIp, CLIENT_FORWARDING, MAX_BODY } from "../shared.js";
+import { parseMode, parseList, stripHopByHop, logDecision, jsonLog, bodyPolicy, bodyText, bodyGate, decideViews, readPrefix, isBlocking, safePath, cleanIp, CLIENT_FORWARDING, MAX_BODY } from "../shared.js";
 
 const plainAnswer = (r) => new Response(r.text, { status: r.status, headers: { "content-type": "text/plain", ...(r.headers || {}) } });
 
@@ -62,8 +62,8 @@ export function createOriginWorker(opts = {}) {
       let d = null;
       try {
         const info = { method: request.method, url: request.url, headers: request.headers, ip: cleanIp(request.headers.get("cf-connecting-ip")), asn: request.cf?.asn, country: request.cf?.country };
+        let r = null;
         if (policy.inspect && request.body) {
-          let r = null;
           try {
             const { bytes, more } = await readPrefix(request.clone().body, policy.maxBody);
             r = bodyText({ contentType: request.headers.get("content-type"), contentEncoding: request.headers.get("content-encoding"), bytes, more }, policy.maxBody);
@@ -74,7 +74,7 @@ export function createOriginWorker(opts = {}) {
             if (refused) return plainAnswer(refused);
           }
         }
-        d = await guard.decide(info, { inspectBody: info.body !== undefined, maxBody: MAX_BODY });
+        d = await decideViews(guard, info, r?.views, { inspectBody: info.body !== undefined, maxBody: MAX_BODY });
         logDecision(log, d, info);
         if (d.tasks.length && ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(Promise.all(d.tasks));
       } catch { d = null; }

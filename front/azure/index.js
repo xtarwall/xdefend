@@ -12,7 +12,7 @@
 // same rules as every front-door adapter (front/README.md). Your handler gets the request with every client forwarding
 // header removed (Azure's X-Forwarded-Proto kept) and X-Forwarded-For / X-Real-IP set to the client IP computed here.
 import { createLiveGuard } from "@xtarwall/xdefend";
-import { parseMode, parseList, fromForwardedFor, logDecision, jsonLog, bodyPolicy, bodyText, bodyGate, isBlocking, readPrefix, rewriteForwarding, MAX_BODY } from "../shared.js";
+import { parseMode, parseList, fromForwardedFor, logDecision, jsonLog, bodyPolicy, bodyText, bodyGate, decideViews, isBlocking, readPrefix, rewriteForwarding, MAX_BODY } from "../shared.js";
 
 const headerOf = (headers, name) => (typeof headers?.get === "function" ? headers.get(name) : headers?.[name] ?? headers?.[name.toLowerCase()]) ?? undefined;
 
@@ -38,9 +38,9 @@ export function withXDefend(handler, opts = {}) {
     try {
       let ip; try { ip = ipOf(headers) || undefined; } catch { ip = undefined; }
       const info = { method, url, headers, ip, body: undefined };
+      let r = null;
       if (policy.inspect) {
         let b; try { b = await bodyFn(); } catch { b = undefined; }   // fail open: the body stream broke
-        let r = null;
         if (b?.bytes) {
           r = bodyText({ contentType: headerOf(headers, "content-type"), contentEncoding: headerOf(headers, "content-encoding"), bytes: b.bytes, more: b.more }, policy.maxBody);
           info.body = r.text;
@@ -48,7 +48,7 @@ export function withXDefend(handler, opts = {}) {
         const refused = bodyGate(r, policy, isBlocking(guard), log, info);
         if (refused) return { d: { respond: refused }, ip };
       }
-      const d = await guard.decide(info, { inspectBody: info.body !== undefined, maxBody: MAX_BODY });
+      const d = await decideViews(guard, info, r?.views, { inspectBody: info.body !== undefined, maxBody: MAX_BODY });
       logDecision(log, d, info);
       return { d, ip };
     } catch { return null; }

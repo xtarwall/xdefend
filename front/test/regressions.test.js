@@ -10,7 +10,8 @@ import { createOriginForwarder, withXDefend as lambdaWrap, createEdgeHandler } f
 import { createOriginWorker } from "../cloudflare/worker.js";
 import { withXDefend as gcp } from "../gcp/index.js";
 import { withXDefend as azure } from "../azure/index.js";
-import { safePath, bodyText, steeringValue } from "../shared.js";
+import { safePath, bodyText, steeringValue, decideViews, MAX_BODY } from "../shared.js";
+import { createLiveGuard } from "../../guard.js";
 import { httpV2, alb, cloudfront, restV1 } from "./fixtures/aws-events.js";
 
 const SSRF = JSON.stringify({ url: "http://169.254.169.254/latest/meta-data/" });
@@ -335,4 +336,52 @@ test("shared bodyText: problems are reported in a fixed order and observe still 
   assert.match(r.text, /169\.254/);
   assert.equal(bodyText({ contentType: "application/json", contentEncoding: "br", bytes: Buffer.from("x") }, 1000).problem.status, 415);
   assert.equal(bodyText({ contentType: "application/json", bytes: Buffer.from("{}") }, 1000).problem, null);
+});
+
+// Both readings of a declared non-UTF-8 body are checked WHOLE, each on its own (never joined and cut at MAX_BODY):
+// a long windows-1252 view (one character per byte) must not push the UTF-8 view out of what the rules read.
+const W1252 = "text/plain; charset=windows-1252";
+const UTF8_ONLY = Buffer.from('{"u":"http://\uff11\uff16\uff19.\uff12\uff15\uff14.\uff11\uff16\uff19.\uff12\uff15\uff14/latest"}', "utf8");   // fullwidth digits: a metadata host as UTF-8, junk as windows-1252
+const W1252_ONLY = Buffer.concat([Buffer.from('{"u":"http://'), Buffer.from([0xb9]), Buffer.from('69.254.169.254/latest"}')]);   // 0xb9 = superscript one in windows-1252, invalid alone in UTF-8
+const padTo = (atk, n) => Buffer.concat([Buffer.alloc(n - atk.length, 0x61), atk]);
+async function viewsDecide(mode, bytes) {
+  const g = createLiveGuard({ mode, hints: false });
+  const r = bodyText({ contentType: W1252, bytes, more: bytes.length > MAX_BODY }, MAX_BODY);
+  const info = { method: "POST", url: "/x", headers: {}, ip: "203.0.113.9", body: r.text };
+  return { r, d: await decideViews(g, info, r.views, { inspectBody: true, maxBody: MAX_BODY }) };
+}
+
+test("views: a UTF-8-only probe after 60 KB of windows-1252 padding is blocked (the UTF-8 view is read whole)", async () => {
+  const { r, d } = await viewsDecide("block", padTo(UTF8_ONLY, 60_000 + UTF8_ONLY.length));
+  assert.equal(r.views.length, 2);
+  assert.equal(r.problem, null);
+  assert.equal(d.rule, "ssrf.metadata-host");
+  assert.equal(d.respond?.status, 403);
+});
+
+test("views: the mirror, a windows-1252-only probe after 60 KB of padding, is blocked", async () => {
+  const { r, d } = await viewsDecide("block", padTo(W1252_ONLY, 60_000 + W1252_ONLY.length));
+  assert.equal(r.problem, null);
+  assert.equal(d.rule, "ssrf.metadata-host");
+  assert.equal(d.respond?.status, 403);
+});
+
+test("views: a body of exactly MAX_BODY bytes with the UTF-8 probe in its last bytes is blocked, not 413 (nothing cuts a view later)", async () => {
+  for (const atk of [UTF8_ONLY, W1252_ONLY]) {
+    const bytes = padTo(atk, MAX_BODY);
+    assert.equal(bytes.length, MAX_BODY);
+    const { r, d } = await viewsDecide("block", bytes);
+    assert.equal(r.problem, null);
+    for (const v of r.views) assert.ok(v.length <= MAX_BODY);
+    assert.equal(d.respond?.status, 403);
+  }
+});
+
+test("views: observe mode reports the match of the second view and lets the request on", async () => {
+  const { d } = await viewsDecide("observe", padTo(UTF8_ONLY, 60_000 + UTF8_ONLY.length));
+  assert.equal(d.rule, "ssrf.metadata-host");
+  assert.equal(d.respond, null);
+  const clean = await viewsDecide("block", padTo(Buffer.from("plain text \xe9", "latin1"), 60_000));
+  assert.equal(clean.d.respond, null);
+  assert.equal(clean.d.rule, null);
 });

@@ -15,7 +15,7 @@
 // Your function gets the request with every client forwarding header removed (Google's X-Forwarded-Proto kept) and
 // X-Forwarded-For / X-Real-IP set to the client IP computed here, so req.ip agrees with the guard.
 import { createLiveGuard } from "@xtarwall/xdefend";
-import { parseMode, parseList, fromForwardedFor, logDecision, jsonLog, bodyPolicy, bodyText, bodyGate, isBlocking, rewriteForwarding, MAX_BODY } from "../shared.js";
+import { parseMode, parseList, fromForwardedFor, logDecision, jsonLog, bodyPolicy, bodyText, bodyGate, decideViews, isBlocking, rewriteForwarding, MAX_BODY } from "../shared.js";
 
 /**
  * @param {(req: any, res: any) => any} fn  your HTTP function
@@ -39,14 +39,13 @@ export function withXDefend(fn, opts = {}) {
   const ipOf = typeof opts.ipOf === "function" ? opts.ipOf
     : (req) => (hops > 0 ? fromForwardedFor(req.headers?.["x-forwarded-for"], hops) : undefined) || req.socket?.remoteAddress;
   return async (req, res) => {
-    let d = null, ip;
+    let d = null, ip, r = null;
     try {
       try { ip = ipOf(req) || undefined; } catch { ip = undefined; }
       const info = { method: req.method, url: req.originalUrl || req.url, headers: req.headers || {}, ip, body: undefined };
       if (policy.inspect) {
         // the framework has read the whole body already: what the function sees is what the rules read
         const raw = Buffer.isBuffer(req.rawBody) ? req.rawBody : Buffer.isBuffer(req.body) ? req.body : typeof req.body === "string" ? Buffer.from(req.body, "utf8") : null;
-        let r = null;
         if (req.body && typeof req.body === "object" && !Buffer.isBuffer(req.body)) {
           info.body = req.body;   // parsed JSON / form: decoded by the framework
           let size = raw ? raw.length : 0;
@@ -59,7 +58,7 @@ export function withXDefend(fn, opts = {}) {
         const refused = bodyGate(r, policy, isBlocking(guard), log, info);
         if (refused) d = { respond: refused };
       }
-      if (!d) { d = await guard.decide(info, { inspectBody: info.body !== undefined, maxBody: MAX_BODY }); logDecision(log, d, info); }
+      if (!d) { d = await decideViews(guard, info, r?.views, { inspectBody: info.body !== undefined, maxBody: MAX_BODY }); logDecision(log, d, info); }
     } catch { d = null; }   // fail open
     if (!d || !d.respond) {
       try { rewriteForwarding(req.headers, ip, ["x-forwarded-proto"]); } catch { /* fail open */ }

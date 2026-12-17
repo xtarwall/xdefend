@@ -89,7 +89,8 @@ function charsetOf(ct) {
  *  @param {{ contentType?: string|string[], contentEncoding?: string|string[], bytes?: Uint8Array, more?: boolean, decoded?: boolean }} b
  *    bytes = the first bytes read (at least maxBody + 1 when there are that many); more = there were more than maxBody;
  *    decoded = the platform already undid Content-Encoding (Express body parsers)
- *  @returns {{ text?: string, problem: null | { status: number, reason: string }, binary: boolean, contentType: string }} */
+ *  @returns {{ text?: string, views?: string[], problem: null | { status: number, reason: string }, binary: boolean, contentType: string }}
+ *    views = every reading of the body the rules must see, each run on its own (decideViews); text = views[0] */
 export function bodyText(b, maxBody) {
   const max = clampBody(maxBody);
   const t = steeringValue(b.contentType, true), e = steeringValue(b.contentEncoding, false);
@@ -105,18 +106,37 @@ export function bodyText(b, maxBody) {
   // the UTF-8 view, NULs removed: what an app that ignores the charset reads, and (NULs gone) the ASCII inside a
   // UTF-16 / UTF-32 body that a parser sniffing the BOM would read
   const utf8 = new TextDecoder().decode(head).replace(/\0/g, "");
-  let text = utf8;
+  const views = [utf8];
   const cs = charsetOf(t.value);
   if (cs === null) p(415, "charset");
   else if (!UTF8.has(cs)) {
     let other;
     try { other = new TextDecoder(cs).decode(head); } catch { p(415, "charset"); }
-    if (other !== undefined && other !== utf8) text = `${other}\n${utf8}`;   // both views: the declared one and UTF-8
+    if (other !== undefined && other !== utf8) views.unshift(other);   // both views: the declared one, then UTF-8
   }
-  // the bound is in BYTES: the second view of a non-UTF-8 body may be cut at MAX_BODY characters, and loses nothing
-  // (an ASCII-compatible charset's own view holds every ASCII payload; a UTF-16/32 view is at most half the bound)
+  // The views are kept apart and each is checked whole (decideViews), never joined and cut: a long declared view
+  // (windows-1252 is one character per byte) would push the UTF-8 view past any cut. Nothing cuts a view later:
+  // the bound is in BYTES (head <= max <= MAX_BODY), every decoder gives at most one UTF-16 code unit per byte
+  // (single-byte charsets 1:1, UTF-8 at most 2 units per 4 bytes, UTF-16/32 fewer, one U+FFFD per bad byte), and
+  // the adapters hand the guard maxBody MAX_BODY, so requestContext's own cut never bites.
   if (b.more || bytes.length > max) p(413, "body-too-large");
-  return { text: text.slice(0, MAX_BODY), problem, binary, contentType: t.value };
+  return { text: views[0], views, problem, binary, contentType: t.value };
+}
+
+/** guard.decide once per body view (bodyText's `views`), the declared-charset view first: a request is answered as
+ *  soon as one view matches (blocked in block mode, the match reported in observe mode), so a block never counts
+ *  twice. One view or none (a parsed body, no body) is a single plain guard.decide. */
+export async function decideViews(guard, info, views, bodyOpt) {
+  if (!Array.isArray(views) || views.length < 2) return guard.decide(info, bodyOpt);
+  const tasks = [];
+  let d = null;
+  for (const v of views) {
+    info.body = v;
+    d = await guard.decide(info, bodyOpt);
+    if (d?.tasks?.length) tasks.push(...d.tasks);
+    if (d?.respond || d?.rule) break;
+  }
+  return { ...d, tasks };
 }
 
 /** apply the body policy to bodyText's result: the answer to send (block mode, fail closed) or null. A problem is
