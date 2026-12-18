@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+- **Response tripwire (opt-in, default off): refuse an outgoing response that carries a planted honey-marker.** A new
+  `createLiveGuard` option `responseTripwire: { markers, maxScan? }` inspects the OUTGOING response for operator-planted
+  markers — a canary API key, a secret-file sentinel — and, in **block** mode, refuses the response in flight (`403
+  Forbidden`, the original body discarded) so a data dump carrying a marker never leaves the app; in **observe** mode the
+  body is sent unchanged and a new `response_tripwire` event is recorded. The feature is **off** unless `markers` yields
+  at least one usable marker; `markers` is a snapshot iterable of opaque strings (**not** a bare string), each **8-512
+  chars** (a short marker is a footgun — in block mode a 1-char marker would 403 almost every response, so a non-empty
+  list with no usable marker **throws** at create time). The scan is **bounded** by `maxScan` bytes (default 65536,
+  clamped `[256, 262144]`); the response is **never buffered past `maxScan`**, so a long or streaming response is scanned
+  only up to that many bytes — a marker beyond it, in a response header, or in a JSON-escaped body is not seen. In
+  **Express / Connect / node:http** (`express()`) block mode buffers the body up to `maxScan` behind the original
+  `writeHead` / `write` / `end` (replayed verbatim on a miss, so content-length framing is preserved) and switches to a
+  live pass-through once `maxScan` is reached or on `flushHeaders()` / a `text/event-stream` body (so SSE never stalls);
+  observe mode never buffers and adds no latency. In a **Cloudflare Worker** (`worker()`) the handler's `Response` is
+  scanned through a **clone** (the original is never read, so fail-open returns it intact), block-mode hit cancels the
+  body and answers 403, observe mode returns the response at once and scans in `waitUntil`. **Fail-OPEN everywhere:** any
+  wrapper / scan error delivers the original response untouched (onError told), a response whose headers were already
+  flushed is delivered, and the tripwire never drops or corrupts a legitimate response, never buffers unbounded, and adds
+  nothing when off. The event (`response_tripwire`, action observed/blocked) carries only the minimal PII-light fields —
+  method, path (no query), IP / ASN / country, user agent, a timestamp, and the **count** of distinct markers found as
+  `ref` — never the response body and never a marker value, and goes to both the local `onEvent` sink and the console
+  `reporter` (the pure `feeds.js` formatters recognise it). **No new dependency and no network code:** the whole feature
+  lives in `guard.js`, which still imports only `rules.js`; the package stays zero-dependency and zero-network. Default
+  off, so an app that sets nothing sees no change. Note: markers derived from `client.js` canaries are not auto-included —
+  `client.js` holds only the sha256 hashes, never the raw canary values a response body would contain, so operator-
+  supplied markers are the core. Block-mode hardening of the new wrapper: a refused (403) response now swallows any later
+  `write()` / `end()` the handler makes (no write-after-end crash, their callbacks still fire); a raw-node SSE stream
+  declared only through `writeHead(200, { "Content-Type": "text/event-stream" })` is recognised and streamed live (no
+  stall); a **content-encoded** body (`gzip` / `br` / `deflate`, detected from the live or deferred headers in Node, from
+  the gzip magic bytes in a Worker) is passed through **unscanned** with a one-time `not_scannable` warning (on `onError`
+  and the local `onEvent` sink, never the console reporter) instead of being scanned as ciphertext — mount the guard after
+  your compression middleware; and the Worker block-mode scan is **time-bounded** so a stream that never closes (a
+  long-poll / endless NDJSON) is delivered unscanned rather than hanging the response.
 - **Identity deny-list (opt-in, default off): block an inbound request by identity token, in-process.** Two new
   `createLiveGuard` options block a request from a known-bad identity — a leaked session, a banned user id, a revoked
   API key — before your handler runs: `identityOf(info)` returns the request's opaque identity token(s), and `denyList`
