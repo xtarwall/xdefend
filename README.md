@@ -959,7 +959,7 @@ const guard = createLiveGuard({
     maxScan: 64 * 1024,                                                  // how far into the body to look (default 64 KB)
   },
 });
-app.use(guard.express());   // Node: mount AFTER any compression() so the tripwire scans plaintext, not gzip
+app.use(guard.express());   // Node: mount AFTER any compression() so the tripwire scans plaintext, not gzip (a compressed body is otherwise passed through unscanned with a warning)
 ```
 
 - **Off by default.** Absent `responseTripwire`, `false`, or no usable marker = the response path is **not wrapped** and
@@ -970,13 +970,29 @@ app.use(guard.express());   // Node: mount AFTER any compression() so the tripwi
   header stripped). **Observe mode** sends the body unchanged and only records a `response_tripwire` event.
 - **Bounded, never buffered unbounded.** Only the first `maxScan` bytes (default 65536, clamped `[256, 262144]`) are
   scanned; a long or streaming response is never held past `maxScan`. A marker **beyond** `maxScan`, in a response
-  **header**, or inside a **JSON-escaped** body is **not** seen.
+  **header**, or inside a **JSON-escaped** body is **not** seen. On a Worker the scan is additionally bounded in **time**
+  (1 s): any response that has not produced its first `maxScan` bytes within that window is delivered unscanned.
 - **Fail-open everywhere.** Any error in the wrapper delivers the original response untouched (`onError` told); a response
   whose headers were already flushed cannot be blocked and is delivered; Server-Sent Events (`text/event-stream`) and a
-  `flushHeaders()` response switch to a live pass-through so streaming never stalls.
+  `flushHeaders()` response switch to a live pass-through so streaming never stalls. A refused (403) response also swallows
+  any further `write()` / `end()` your handler makes, so a handler that keeps writing after the block never crashes the
+  process with a write-after-end.
+- **Compressed responses are passed through unscanned, with a warning.** The tripwire scans plaintext, so a
+  **content-encoded** body (`gzip` / `br` / `deflate`) would hide a marker in its compressed bytes. Rather than block every
+  compressed response (which would break normal apps), such a body is **delivered unchanged** and a one-time warning is
+  raised — on `onError`, and as a `response_tripwire` event with action `not_scannable` on your local `onEvent` sink (never
+  to the console reporter). **Mount the guard _after_ your `compression()` middleware** (as above) so it sees the plaintext
+  body; if it sees a `Content-Encoding` header it emits this warning so you can fix the order.
 - **Cloudflare Worker:** `worker()` scans the handler's `Response` through a **clone** (the original is never read, so
   fail-open returns it intact); a block-mode hit cancels the body and answers 403, observe mode returns the response at
-  once and scans in `waitUntil`.
+  once and scans in `waitUntil`. The block-mode scan is **time-bounded** (a short internal timer, **1 s**): a Worker
+  response that does not produce its first `maxScan` bytes within that window — a long-poll or endless NDJSON stream — is
+  delivered unscanned rather than held, with a `not_scannable` warning. Compression is decided from the **body bytes**, not
+  the `Content-Encoding` header: a body that actually begins with the gzip magic bytes is passed through unscanned with the
+  same warning; everything else is scanned as read (on the runtime, reading a response body is expected to decode it, so an
+  ordinary content-encoded upstream response reads as plaintext and is still scanned — the header alone is not used to skip).
+  A pre-compressed brotli / raw-deflate body has no reliable magic signature, so it is not detected (it simply fails to
+  match — fail-open, no warning).
 - **The event** (`response_tripwire`, action `observed` / `blocked`) carries only the minimal PII-light fields — method,
   path (no query), IP / ASN / country, user agent, a timestamp, and the **count** of distinct markers found as `ref` —
   **never the response body and never a marker value** — and goes to both the local `onEvent` sink and the console

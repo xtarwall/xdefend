@@ -207,15 +207,26 @@ const IDENTITY_TIMEOUT = Symbol("identity-timeout");
 const TRIP_MAXSCAN = Object.freeze({ default: 65_536, min: 256, max: 262_144 });
 const TRIP_MARKER = Object.freeze({ minLen: 8, maxLen: 512, maxCount: 256 });
 const TRIP_TEXT_ENC = new TextEncoder();
+// a Worker block-mode scan holds the response until maxScan bytes OR the stream ends; this bounds that wait so a
+// never-closing non-SSE stream (a long-poll / infinite NDJSON) cannot hang the response. On timeout the scan gives up
+// and the original response is delivered unscanned (fail-OPEN). A healthy response delivers maxScan bytes in well under
+// this; it is a liveness bound, not a per-request budget. (Node's own block-mode buffering is synchronous and never waits.)
+const TRIP_SCAN_TIMEOUT_MS = 1000;
 /** one write / response chunk as bytes for the tripwire scan: a Uint8Array (Buffer included) as-is, another typed-array
- *  view or ArrayBuffer over its bytes, a string encoded UTF-8; anything else, or empty, is skipped. Never throws. The
- *  chunk encoding (`enc`) is not honoured for non-UTF-8 string writes — markers are text, so a latin1 / base64 / hex
- *  write may be decoded differently; this is a documented limit, not a correctness bug (fail open: at worst not seen). */
-function tripBytes(chunk) {
+ *  view or ArrayBuffer over its bytes, a string encoded by `enc` (UTF-8 by default; a non-UTF-8 node:http string write —
+ *  "latin1" / "base64" / "hex" — is decoded with Buffer when it is available, else UTF-8); anything else, or empty, is
+ *  skipped. Never throws. `enc` is ignored unless it is a string (it may arrive as the write callback). */
+function tripBytes(chunk, enc) {
   try {
     if (chunk == null) return null;
     if (chunk instanceof Uint8Array) return chunk.length ? chunk : null;
-    if (typeof chunk === "string") return chunk.length ? TRIP_TEXT_ENC.encode(chunk) : null;
+    if (typeof chunk === "string") {
+      if (!chunk.length) return null;
+      if (typeof enc === "string" && enc && !/^utf-?8$/i.test(enc) && typeof globalThis.Buffer !== "undefined") {
+        try { const b = globalThis.Buffer.from(chunk, enc); if (b && b.length) return new Uint8Array(b.buffer, b.byteOffset, b.byteLength); } catch { /* fall back to UTF-8 */ }
+      }
+      return TRIP_TEXT_ENC.encode(chunk);
+    }
     if (ArrayBuffer.isView(chunk)) return chunk.byteLength ? new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength) : null;
     if (chunk instanceof ArrayBuffer) return chunk.byteLength ? new Uint8Array(chunk) : null;
     return null;
@@ -919,18 +930,62 @@ export function createLiveGuard(opts = {}) {
     if (reporter) { const q = fire(() => reporter.event("response.tripwire", action, { ip: info.ip, asn: info.asn, country: info.country, userAgent: f.userAgent, method: f.method, path: f.path })); if (q) out.push(q); }
     return out;
   }
+  /** a response the tripwire could NOT scan (a compressed / content-encoded body, or a scan that timed out): the body is
+   *  passed through UNCHANGED (fail-OPEN — blocking every compressed response would break normal apps), and the operator is
+   *  warned so they fix the mounting. Warned once per guard per reason (compressed bodies are a config mistake, not a
+   *  per-request event — one warning, not a flood). It goes to onError (the warning channel) and, as a DISTINCT
+   *  `not_scannable` event, to the local `onEvent` sink ONLY — never to the console reporter, whose feed would otherwise
+   *  render it as a false "recorded an outgoing marker" leak. `ref` is null (no marker count: nothing was scanned).
+   *  Returns the queued onEvent promise(s) so a Worker can waitUntil them. */
+  const tripWarned = new Set();
+  function warnNotScannable(info, reason, message) {
+    const out = [];
+    if (tripWarned.has(reason)) return out;
+    tripWarned.add(reason);
+    onError(new Error(message));
+    if (onEvent) { const f = tripFields(info); const q = fire(() => onEvent(Object.freeze({ type: "response_tripwire", action: "not_scannable", ruleId: null, ref: null, method: f.method, path: f.path, ip: info.ip, asn: info.asn, country: info.country, userAgent: f.userAgent, timestamp: now() }))); if (q) out.push(q); }
+    return out;
+  }
+  /** a header value (case-insensitive) from a writeHead(status[, statusMessage][, headers]) argument list — headers as an
+   *  object or a flat [k, v, k, v] array; "" if absent. node:http does NOT reflect writeHead(...) headers back through
+   *  getHeader(), so a content-type / content-encoding declared only via writeHead is read here. */
+  const writeHeadHeader = (args, name) => {
+    try {
+      if (!args) return "";
+      const want = name.toLowerCase();
+      for (let i = 1; i < args.length; i++) {
+        const h = args[i];
+        if (!h || typeof h !== "object") continue;
+        if (Array.isArray(h)) { for (let j = 0; j + 1 < h.length; j += 2) if (String(h[j]).toLowerCase() === want) return String(h[j + 1] ?? ""); }
+        else { for (const k in h) if (k.toLowerCase() === want) return String(h[k] ?? ""); }
+      }
+      return "";
+    } catch { return ""; }
+  };
   /** OBSERVE mode wrapping (node:http res): never changes the body and never adds latency — the original write / end run
    *  immediately; a side copy of the first maxScan bytes is scanned at end and, on a marker hit, recorded (observed). */
   function wrapResponseObserve(res, info) {
     const origWrite = res.write, origEnd = res.end;
     const pieces = []; let plen = 0, done = false;
-    const collect = (chunk) => { if (plen >= tripMaxScan) return; const b = tripBytes(chunk); if (!b) return; const take = plen + b.length <= tripMaxScan ? b : b.subarray(0, tripMaxScan - plen); pieces.push(take); plen += take.length; };
+    const collect = (chunk, enc) => { if (plen >= tripMaxScan) return; const b = tripBytes(chunk, typeof enc === "string" ? enc : undefined); if (!b) return; const take = plen + b.length <= tripMaxScan ? b : b.subarray(0, tripMaxScan - plen); pieces.push(take); plen += take.length; };
+    // observe never defers headers (no latency); it only RECORDS writeHead(...) args so a content-encoding declared solely
+    // through writeHead (which getHeader does not reflect) is still seen before the scan.
+    let headArgs = null;
+    if (typeof res.writeHead === "function") { const origWriteHead = res.writeHead; res.writeHead = function (...args) { headArgs = args; return origWriteHead.apply(res, args); }; }
+    const encOf = () => { let v = ""; try { v = String(res.getHeader?.("content-encoding") || ""); } catch { v = ""; } return (v || writeHeadHeader(headArgs, "content-encoding")).trim().toLowerCase(); };
     res.write = function (chunk, enc, cb) {
-      try { collect(chunk); } catch (e) { onError(e); }
+      try { collect(chunk, enc); } catch (e) { onError(e); }
       return origWrite.call(res, chunk, enc, cb);
     };
     res.end = function (chunk, enc, cb) {
-      try { if (!done) { done = true; if (chunk != null && typeof chunk !== "function") collect(chunk); const { hit, count } = tripScan(pieces, tripMaxScan, tripMarkers); if (hit) emitTripTasks(info, "observed", count); } } catch (e) { onError(e); }
+      try {
+        if (!done) {
+          done = true;
+          const ce = encOf();   // a content-encoded body hides markers in compressed bytes: do not scan, warn the operator
+          if (ce && ce !== "identity") warnNotScannable(info, "encoding", `response tripwire: response is ${ce}-encoded and was not scanned; mount the guard AFTER your compression middleware so it scans the plaintext body`);
+          else { if (chunk != null && typeof chunk !== "function") collect(chunk, enc); const { hit, count } = tripScan(pieces, tripMaxScan, tripMarkers); if (hit) emitTripTasks(info, "observed", count); }
+        }
+      } catch (e) { onError(e); }
       return origEnd.call(res, chunk, enc, cb);
     };
   }
@@ -945,12 +1000,20 @@ export function createLiveGuard(opts = {}) {
     const origWriteHead = typeof res.writeHead === "function" ? res.writeHead : null;
     const origWrite = res.write, origEnd = res.end;
     const origFlush = typeof res.flushHeaders === "function" ? res.flushHeaders : null;
-    let state = "buffering";              // "buffering" | "passthrough" | "done"
+    let state = "buffering";              // "buffering" | "passthrough" | "done" | "blocked" (refused: swallow further write/end)
     let headArgs = null;                   // deferred writeHead(...) arguments, replayed verbatim
     const calls = [];                      // deferred [chunk, enc] writes, replayed in order
     const pieces = []; let plen = 0;       // the first maxScan body bytes, for the scan
-    const collect = (chunk) => { if (plen >= tripMaxScan) return; const b = tripBytes(chunk); if (!b) return; const take = plen + b.length <= tripMaxScan ? b : b.subarray(0, tripMaxScan - plen); pieces.push(take); plen += take.length; };
-    const isSSE = () => { try { return /^text\/event-stream\b/i.test(String(res.getHeader?.("content-type") || "")); } catch { return false; } };
+    const collect = (chunk, enc) => { if (plen >= tripMaxScan) return; const b = tripBytes(chunk, typeof enc === "string" ? enc : undefined); if (!b) return; const take = plen + b.length <= tripMaxScan ? b : b.subarray(0, tripMaxScan - plen); pieces.push(take); plen += take.length; };
+    const SSE_RE = /^text\/event-stream\b/i;
+    // a content-type / content-encoding declared ONLY via a STASHED writeHead(...) is seen here while block mode is still
+    // deferring that writeHead (otherwise getHeader() alone misses it and the body is wrongly buffered / scanned).
+    const headArgHeader = (name) => writeHeadHeader(headArgs, name);
+    const headerNow = (name) => { let v = ""; try { v = String(res.getHeader?.(name) || ""); } catch { v = ""; } return v || headArgHeader(name); };
+    // SSE either way (an applied content-type OR one still only in the deferred writeHead): a false positive just streams
+    // live, which is always safe; a miss would stall the stream.
+    const isSSE = () => { try { return SSE_RE.test(headerNow("content-type")) || SSE_RE.test(headArgHeader("content-type")); } catch { return false; } };
+    const encOf = () => headerNow("content-encoding").trim().toLowerCase();
     const replayHead = () => { if (headArgs && origWriteHead) { try { origWriteHead.apply(res, headArgs); } catch (e) { onError(e); } } headArgs = null; };
     const replayWrites = () => { for (const [c, e] of calls) { try { origWrite.call(res, c, e); } catch (err) { onError(err); } } calls.length = 0; };
     const toPassthrough = () => { if (state !== "buffering") return; state = "passthrough"; replayHead(); replayWrites(); };
@@ -963,10 +1026,15 @@ export function createLiveGuard(opts = {}) {
 
     res.write = function (chunk, enc, cb) {
       if (typeof enc === "function") { cb = enc; enc = undefined; }
+      if (state === "blocked") { if (cb) queueMicrotask(() => cb()); return true; }   // FIX 1: no write-after-end on a refused response
       try {
         if (state !== "buffering") return origWrite.call(res, chunk, enc, cb);
         if (isSSE()) { toPassthrough(); return origWrite.call(res, chunk, enc, cb); }
-        collect(chunk);
+        const ce = encOf();   // a content-encoded body hides markers in compressed bytes: do not buffer/scan, pass through + warn
+        if (ce && ce !== "identity") { warnNotScannable(info, "encoding", `response tripwire: response is ${ce}-encoded and was not scanned; mount the guard AFTER your compression middleware so it scans the plaintext body`); toPassthrough(); return origWrite.call(res, chunk, enc, cb); }
+        const isEmpty = chunk == null || chunk === "" || (ArrayBuffer.isView(chunk) && chunk.byteLength === 0);
+        if (isEmpty) { if (cb) queueMicrotask(cb); return true; }   // an empty flush write: ack it, do not stage (would grow `calls`)
+        collect(chunk, enc);
         calls.push([chunk, enc]);
         if (plen >= tripMaxScan) {
           const { hit, count } = tripScan(pieces, tripMaxScan, tripMarkers);
@@ -984,10 +1052,13 @@ export function createLiveGuard(opts = {}) {
     res.end = function (chunk, enc, cb) {
       if (typeof chunk === "function") { cb = chunk; chunk = enc = undefined; }
       else if (typeof enc === "function") { cb = enc; enc = undefined; }
+      if (state === "blocked") { if (cb) queueMicrotask(() => cb()); return res; }   // FIX 1: a no-op end after a refused response, cb still fired
       try {
         if (state === "done") return res;
         if (state === "passthrough") { state = "done"; return origEnd.call(res, chunk, enc, cb); }
-        if (chunk != null) collect(chunk);
+        const ce = encOf();   // a content-encoded body hides markers in compressed bytes: do not scan, deliver + warn (fail-open)
+        if (ce && ce !== "identity") { warnNotScannable(info, "encoding", `response tripwire: response is ${ce}-encoded and was not scanned; mount the guard AFTER your compression middleware so it scans the plaintext body`); state = "done"; replayHead(); replayWrites(); return origEnd.call(res, chunk, enc, cb); }
+        if (chunk != null) collect(chunk, enc);
         const { hit, count } = tripScan(pieces, tripMaxScan, tripMarkers);
         if (hit) { blockNow(count, chunk, enc, cb, true); return res; }
         state = "done"; replayHead(); replayWrites();
@@ -999,20 +1070,36 @@ export function createLiveGuard(opts = {}) {
       }
     };
     /** refuse the leak: discard the buffered body and send 403. If the headers were already flushed (nothing we can do),
-     *  or anything throws, fail OPEN and deliver the original. */
+     *  or anything throws, fail OPEN and deliver the original — ending the stream when this came from end(), else replaying
+     *  and going live so the app's remaining write()s stream through (never ending a stream the app is still writing). */
     function blockNow(count, chunk, enc, cb, isEnd) {
       try {
-        if (res.headersSent) { state = "done"; replayHead(); replayWrites(); return origEnd.call(res, isEnd ? chunk : undefined, enc, isEnd ? cb : undefined); }
-        state = "done"; calls.length = 0; headArgs = null;
-        try { for (const n of res.getHeaderNames()) res.removeHeader(n); } catch (err) { onError(err); }
+        if (res.headersSent) {
+          // the chunk that tripped the block is already staged in `calls` (replayed here); from write() just go live and ack
+          // its cb — never origWrite(undefined), which Node rejects. From end() finish with the end chunk.
+          replayHead(); replayWrites();
+          if (isEnd) { state = "done"; return origEnd.call(res, chunk, enc, cb); }
+          state = "passthrough"; if (cb) queueMicrotask(() => cb()); return true;
+        }
+        // set the status FIRST (the op that can throw on a hostile res) and keep the buffer until committed, so the catch
+        // below can still replay it and fail OPEN.
         res.statusCode = R.blocked.status;
+        try { for (const n of res.getHeaderNames()) res.removeHeader(n); } catch (err) { onError(err); }
         try { res.setHeader("content-type", R.contentType); } catch (err) { onError(err); }
+        calls.length = 0; headArgs = null;
         emitTripTasks(info, "blocked", count);
+        state = "blocked";                               // FIX 1: further write()/end() become no-ops (no write-after-end crash)
+        if (!isEnd && cb) queueMicrotask(() => cb());    // the write() that tripped the block carried a cb (origEnd takes only the end cb)
         return origEnd.call(res, R.blocked.text, undefined, isEnd ? cb : undefined);
       } catch (e) {
         onError(e);
-        try { state = "done"; replayHead(); replayWrites(); return origEnd.call(res, isEnd ? chunk : undefined); }
-        catch (e3) { onError(e3); return res; }
+        // fail OPEN: deliver the original. From end() finish the stream; from write() replay the staged buffer, go live and
+        // ack the cb (the tripping chunk is in `calls`, so never origWrite(undefined)).
+        try {
+          replayHead(); replayWrites();
+          if (isEnd) { state = "done"; return origEnd.call(res, chunk, enc, cb); }
+          state = "passthrough"; if (cb) queueMicrotask(() => cb()); return true;
+        } catch (e3) { onError(e3); try { if (isEnd) return origEnd.call(res, chunk, enc, cb); state = "passthrough"; if (cb) queueMicrotask(() => cb()); return true; } catch { return res; } }
       }
     }
   }
@@ -1026,36 +1113,64 @@ export function createLiveGuard(opts = {}) {
   /** scan a Worker handler's Response for a marker up to maxScan bytes, via a CLONE (the original is never read, so
    *  fail-open always returns it intact). Block-mode hit: cancel the body, 403. Observe-mode hit: original returned at
    *  once, the scan runs in waitUntil. Skips bodies the scan cannot apply to (none, websocket, 101/204/205/304, SSE).
-   *  Only scanned up to maxScan bytes — a marker in a very large / streaming response beyond it is not seen. Fail-OPEN. */
+   *  Only scanned up to maxScan bytes — a marker in a very large / streaming response beyond it is not seen. The scan is
+   *  TIME-BOUNDED (a never-closing non-SSE stream — a long-poll / endless NDJSON — cannot hang the response: on timeout the
+   *  original is delivered unscanned, fail-open). Compression is decided from the BODY BYTES, not the content-encoding
+   *  header: a body that actually begins with the gzip magic (0x1f 0x8b) is passed through unscanned with a warning,
+   *  everything else is scanned as read. (A pre-compressed brotli / raw-deflate body has no reliable magic, so it is not
+   *  detected — it simply fails to match, fail-open, no warning.) The header is deliberately NOT used to skip: on the
+   *  runtime, reading a response body is expected to decode it, so an ordinary content-encoded upstream response reads as
+   *  plaintext and must still be scanned — skipping on the header would silently disable the tripwire for it. Fail-OPEN
+   *  throughout. */
   async function scanWorkerResponse(resp, info, ctx) {
     try {
       if (!resp || !resp.body || resp.webSocket || resp.status === 101 || resp.status === 204 || resp.status === 205 || resp.status === 304) return resp;
       if (/^text\/event-stream\b/i.test(resp.headers.get("content-type") || "")) return resp;
-      const scan = async () => {
-        const reader = resp.clone().body.getReader();
-        const pieces = []; let plen = 0;
+      // read up to maxScan bytes from the clone's reader, bounded by a timer so a stream that never closes cannot hang.
+      // Always releases the reader fire-and-forget (awaiting a tee'd branch's cancel() can itself hang). Returns one of
+      // { hit, count } | { compressed: true } | { timedOut: true }.
+      const scanBounded = async (reader) => {
+        const pieces = []; let plen = 0, compressed = false, timedOut = false, first = true, timer = null;
+        const deadline = new Promise((res) => { timer = setTimeout(() => { timedOut = true; res(null); }, TRIP_SCAN_TIMEOUT_MS); });
         try {
-          while (plen < tripMaxScan) {
-            const { done, value } = await reader.read();
+          while (plen < tripMaxScan && !timedOut) {
+            const r = await Promise.race([reader.read(), deadline]);
+            if (timedOut || !r) break;
+            const { done, value } = r;
             if (done) break;
-            if (value && value.byteLength) { pieces.push(value); plen += value.byteLength; }
+            if (value && value.byteLength) {
+              if (first) { first = false; if (value.byteLength >= 2 && value[0] === 0x1f && value[1] === 0x8b) { compressed = true; break; } }
+              pieces.push(value); plen += value.byteLength;
+            }
           }
         } catch (e) { onError(e); }
-        // release the clone's reader WITHOUT awaiting: cancel() on a tee'd (cloned) body branch can return a promise that
-        // never settles, which would stall the response; fire-and-forget frees the lock and lets the buffer be collected.
-        try { reader.cancel(); } catch { /* ignore */ }
+        if (timer) clearTimeout(timer);
+        try { reader.cancel(); } catch { /* ignore: fire-and-forget, never awaited (a tee'd branch's cancel can hang) */ }
+        if (timedOut) return { timedOut: true };
+        if (compressed) return { compressed: true };
         return tripScan(pieces, tripMaxScan, tripMarkers);
       };
       if (mode() === "block") {
-        const { hit, count } = await scan();
-        if (!hit) return resp;
+        const result = await scanBounded(resp.clone().body.getReader());
+        if (result.timedOut || result.compressed) {
+          const tasks = result.timedOut
+            ? warnNotScannable(info, "scan_timeout", "response tripwire: the response stream did not close within the scan window and was delivered unscanned (a long-poll or endless stream)")
+            : warnNotScannable(info, "encoding", "response tripwire: response body is compressed and was delivered unscanned; a marker in a compressed body is not seen");
+          if (tasks.length && ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(Promise.all(tasks));
+          return resp;   // fail-open: the client still gets the original response unchanged
+        }
+        if (!result.hit) return resp;
         try { if (resp.body && !resp.bodyUsed) await resp.body.cancel(); } catch { /* ignore */ }
-        const tasks = emitTripTasks(info, "blocked", count);
+        const tasks = emitTripTasks(info, "blocked", result.count);
         if (tasks.length && ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(Promise.all(tasks));
         return new Response(R.blocked.text, { status: R.blocked.status, headers: { "content-type": R.contentType } });
       }
       // observe: never block, never delay — return the original, scan the clone in the background
-      const task = scan().then(({ hit, count }) => { if (hit) { const t = emitTripTasks(info, "observed", count); return t.length ? Promise.all(t) : undefined; } }).catch(onError);
+      const task = scanBounded(resp.clone().body.getReader()).then((result) => {
+        if (result.timedOut) return undefined;
+        if (result.compressed) { const t = warnNotScannable(info, "encoding", "response tripwire: response body is compressed and was not scanned; a marker in a compressed body is not seen"); return t.length ? Promise.all(t) : undefined; }
+        if (result.hit) { const t = emitTripTasks(info, "observed", result.count); return t.length ? Promise.all(t) : undefined; }
+      }).catch(onError);
       if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(task);
       return resp;
     } catch (e) { onError(e); return resp; }

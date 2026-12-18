@@ -27,7 +27,14 @@
   lives in `guard.js`, which still imports only `rules.js`; the package stays zero-dependency and zero-network. Default
   off, so an app that sets nothing sees no change. Note: markers derived from `client.js` canaries are not auto-included —
   `client.js` holds only the sha256 hashes, never the raw canary values a response body would contain, so operator-
-  supplied markers are the core.
+  supplied markers are the core. Block-mode hardening of the new wrapper: a refused (403) response now swallows any later
+  `write()` / `end()` the handler makes (no write-after-end crash, their callbacks still fire); a raw-node SSE stream
+  declared only through `writeHead(200, { "Content-Type": "text/event-stream" })` is recognised and streamed live (no
+  stall); a **content-encoded** body (`gzip` / `br` / `deflate`, detected from the live or deferred headers in Node, from
+  the gzip magic bytes in a Worker) is passed through **unscanned** with a one-time `not_scannable` warning (on `onError`
+  and the local `onEvent` sink, never the console reporter) instead of being scanned as ciphertext — mount the guard after
+  your compression middleware; and the Worker block-mode scan is **time-bounded** so a stream that never closes (a
+  long-poll / endless NDJSON) is delivered unscanned rather than hanging the response.
 - **Feeds golden: explicit `""` ref / ip and asn 0 are pinned; Go, JVM and .NET keep asn 0 like JS.** Three new cases (`empty-ref`, `empty-ip`, `asn-zero`) in the shared feeds golden, now WRITTEN by `scripts/gen-feeds-golden.mjs` from feeds.js / identity.js (`--check` exits 1 on drift; test/defend-feeds.test.js fails when the Python master or the PHP / Ruby copy drifts; the PHP copy, which had lagged, now carries every case). feeds.js reads `Number.isFinite(asn)`, so an explicit 0 now reaches `autonomous_system` / `source.as` / `Asn` in Go (new `Event.HasASN`, `json:",omitempty"`, zero value unchanged), the JVM (package-private `Event.of` takes an `Integer` asn) and .NET (internal `int?` constructor); a guard-built event still reads 0 as absent, so no decision or live event changes. Python, PHP, Ruby and Rust already matched.
 
 ## 0.1.5 — 2026-12-19
