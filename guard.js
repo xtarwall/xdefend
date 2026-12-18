@@ -199,6 +199,47 @@ const IDENTITY_TIMEOUT_MS = Object.freeze({ default: 50, min: 1, max: 5000 });  
 // per guard via the identityTimeoutMs option (clamped to [min,max]); deliberately NOT a GUARD key, so rules.json never
 // changes and no port dir is touched.
 const IDENTITY_TIMEOUT = Symbol("identity-timeout");
+// RESPONSE TRIPWIRE (opt-in, default OFF): how far an outgoing response is scanned for an operator-planted marker, and
+// the marker-list bounds. Deliberately NOT a GUARD key (like IDENTITY_TIMEOUT_MS): rules.json never changes and no port
+// dir is touched. A minimum marker length guards against a self-inflicted outage — a 1-character marker would match
+// (and, in block mode, 403) almost every response; the count/length caps keep the per-response scan cost bounded
+// (markers x maxScan String.includes calls).
+const TRIP_MAXSCAN = Object.freeze({ default: 65_536, min: 256, max: 262_144 });
+const TRIP_MARKER = Object.freeze({ minLen: 8, maxLen: 512, maxCount: 256 });
+const TRIP_TEXT_ENC = new TextEncoder();
+/** one write / response chunk as bytes for the tripwire scan: a Uint8Array (Buffer included) as-is, another typed-array
+ *  view or ArrayBuffer over its bytes, a string encoded UTF-8; anything else, or empty, is skipped. Never throws. The
+ *  chunk encoding (`enc`) is not honoured for non-UTF-8 string writes — markers are text, so a latin1 / base64 / hex
+ *  write may be decoded differently; this is a documented limit, not a correctness bug (fail open: at worst not seen). */
+function tripBytes(chunk) {
+  try {
+    if (chunk == null) return null;
+    if (chunk instanceof Uint8Array) return chunk.length ? chunk : null;
+    if (typeof chunk === "string") return chunk.length ? TRIP_TEXT_ENC.encode(chunk) : null;
+    if (ArrayBuffer.isView(chunk)) return chunk.byteLength ? new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength) : null;
+    if (chunk instanceof ArrayBuffer) return chunk.byteLength ? new Uint8Array(chunk) : null;
+    return null;
+  } catch { return null; }
+}
+/** decode the first `cap` bytes across the collected pieces (UTF-8, non-fatal) and count how many of `markers` appear.
+ *  A marker lying entirely beyond `cap` bytes is NOT seen — the documented maxScan bound; the body is never buffered
+ *  past `cap` for the scan. Never throws (a decode / includes failure fails open to no hit). */
+function tripScan(pieces, cap, markers) {
+  try {
+    const dec = new TextDecoder("utf-8", { fatal: false });
+    let total = 0, text = "";
+    for (const p of pieces) {
+      if (total >= cap) break;
+      const b = total + p.length <= cap ? p : p.subarray(0, cap - total);
+      text += dec.decode(b, { stream: true });
+      total += b.length;
+    }
+    text += dec.decode();
+    let count = 0;
+    for (const m of markers) if (text.includes(m)) count++;
+    return { hit: count > 0, count };
+  } catch { return { hit: false, count: 0 }; }
+}
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** true when any opaque token in what identityOf returned (a string, an array of strings, or an object's string values
  *  { session, user, key, ... }) is on the deny-set. Membership is tested DURING iteration and short-circuits on the
@@ -398,7 +439,9 @@ function makeContain(c, onError, now) {
  *   inspectBody?: boolean, ipOf?: (req: any) => string | undefined, workerInspectBody?: boolean, maxBody?: number,
  *   strictUploads?: boolean, trap?: { slam?: boolean, caseSensitivePaths?: boolean }, hints?: boolean,
  *   identityOf?: (info: any) => (string | string[] | object | null | Promise<string | string[] | object | null>),
- *   denyList?: Iterable<string>, identityTimeoutMs?: number, now?: () => number, onError?: (e: unknown) => void }} opts
+ *   denyList?: Iterable<string>, identityTimeoutMs?: number,
+ *   responseTripwire?: { markers: Iterable<string>, maxScan?: number } | false,
+ *   now?: () => number, onError?: (e: unknown) => void }} opts
  */
 export function createLiveGuard(opts = {}) {
   if (!opts || typeof opts !== "object") throw new Error("live guard: options must be an object");
@@ -464,6 +507,33 @@ export function createLiveGuard(opts = {}) {
   const identityDeny = !!(identityOf && denySet && denySet.size);
   // identityOf is awaited in the request path; a thenable it returns is bounded by this many ms (fail open on timeout).
   const identityTimeoutMs = clamp(o.identityTimeoutMs, IDENTITY_TIMEOUT_MS.default, IDENTITY_TIMEOUT_MS.min, IDENTITY_TIMEOUT_MS.max);
+  // RESPONSE TRIPWIRE (opt-in, default OFF): inspect the OUTGOING response for operator-planted honey-markers (a canary
+  // API key, a secret-file sentinel) and, in block mode, refuse the response in flight (403) so a data dump carrying a
+  // marker never leaves the app; observe mode records it and sends the body unchanged. Absent / false, or no usable
+  // marker, = OFF (zero change to the response path, no wrapping). Markers are a SNAPSHOT (an iterable of opaque strings,
+  // never a bare string — a string iterates per character), each minLen..maxLen chars (short markers are a footgun); the
+  // scan is bounded by maxScan bytes. Updating the markers means building a new guard.
+  let tripMarkers = null, tripMaxScan = 0;
+  {
+    const rt = o.responseTripwire;
+    if (rt !== undefined && rt !== null && rt !== false) {
+      if (typeof rt !== "object") throw new Error("live guard: responseTripwire must be { markers, maxScan? } or false");
+      const mk = rt.markers;
+      if (mk !== undefined && mk !== null) {
+        if (typeof mk === "string" || typeof mk[Symbol.iterator] !== "function") throw new Error("live guard: responseTripwire.markers must be an iterable of opaque string markers (not a string)");
+        const set = new Set();
+        let seen = 0;
+        for (const x of mk) { seen++; if (set.size >= TRIP_MARKER.maxCount) break; if (typeof x === "string" && x.length >= TRIP_MARKER.minLen && x.length <= TRIP_MARKER.maxLen) set.add(x); }
+        // fail LOUD on a misconfigured list: a non-empty markers that yields no usable marker (all too short / non-strings)
+        // would silently leave the tripwire OFF. A legitimately absent or empty markers does NOT throw (the default-OFF
+        // state). A too-short marker is rejected rather than silently kept, so a 1-character marker can never 403 every
+        // response.
+        if (seen > 0 && set.size === 0) throw new Error(`live guard: responseTripwire.markers had no usable marker (each must be a string of ${TRIP_MARKER.minLen}-${TRIP_MARKER.maxLen} characters)`);
+        if (set.size) { tripMarkers = [...set]; tripMaxScan = clamp(rt.maxScan, TRIP_MAXSCAN.default, TRIP_MAXSCAN.min, TRIP_MAXSCAN.max); }
+      }
+    }
+  }
+  const responseTripwireOn = !!(tripMarkers && tripMarkers.length);
   // SLAM: absent `trap` or trap.slam !== true = no slam ever applies
   const tp = o.trap && typeof o.trap === "object" ? Object.assign(Object.create(null), o.trap) : null;
   const slamOn = !!(tp && tp.slam === true);
@@ -827,12 +897,181 @@ export function createLiveGuard(opts = {}) {
     } catch (e) { onError(e); return { respond: null, tasks, rule: null }; }
   }
 
+  // ---- RESPONSE TRIPWIRE: emit + response wrapping (only when responseTripwireOn) --------------------------------------
+  /** the PII-light fields a tripwire event carries (method / path without query / user agent); parsed at most once, with
+   *  a safe fallback, so a hostile request can never throw it open. */
+  const tripFields = (info) => {
+    let c = null; try { c = requestContext(info, { inspectBody: false }); } catch { c = null; }
+    const path = c ? ((c.path.startsWith("/") ? c.path : "/").replace(/[^!-~]/g, "").slice(0, 512) || "/") : "/";
+    const method = c ? c.method : String(info.method || "").toUpperCase();
+    const userAgent = c ? c.header("user-agent").slice(0, 512) : uaOf(info.headers);
+    return { method, path, userAgent };
+  };
+  /** emit one response_tripwire event to the local onEvent sink AND — unlike an identity deny — the console reporter,
+   *  with the same minimal fields a rule match gets (never the response body, never a marker value; `ref` is the COUNT of
+   *  distinct markers found, as a string). Fire-and-forget; a throw / rejection never reaches the response path (onError
+   *  told). Returns the queued promises so a Worker can waitUntil them. */
+  function emitTripTasks(info, action, count) {
+    const out = [];
+    if (!onEvent && !reporter) return out;
+    const f = tripFields(info);
+    if (onEvent) { const q = fire(() => onEvent(Object.freeze({ type: "response_tripwire", action, ruleId: null, ref: String(count), method: f.method, path: f.path, ip: info.ip, asn: info.asn, country: info.country, userAgent: f.userAgent, timestamp: now() }))); if (q) out.push(q); }
+    if (reporter) { const q = fire(() => reporter.event("response.tripwire", action, { ip: info.ip, asn: info.asn, country: info.country, userAgent: f.userAgent, method: f.method, path: f.path })); if (q) out.push(q); }
+    return out;
+  }
+  /** OBSERVE mode wrapping (node:http res): never changes the body and never adds latency — the original write / end run
+   *  immediately; a side copy of the first maxScan bytes is scanned at end and, on a marker hit, recorded (observed). */
+  function wrapResponseObserve(res, info) {
+    const origWrite = res.write, origEnd = res.end;
+    const pieces = []; let plen = 0, done = false;
+    const collect = (chunk) => { if (plen >= tripMaxScan) return; const b = tripBytes(chunk); if (!b) return; const take = plen + b.length <= tripMaxScan ? b : b.subarray(0, tripMaxScan - plen); pieces.push(take); plen += take.length; };
+    res.write = function (chunk, enc, cb) {
+      try { collect(chunk); } catch (e) { onError(e); }
+      return origWrite.call(res, chunk, enc, cb);
+    };
+    res.end = function (chunk, enc, cb) {
+      try { if (!done) { done = true; if (chunk != null && typeof chunk !== "function") collect(chunk); const { hit, count } = tripScan(pieces, tripMaxScan, tripMarkers); if (hit) emitTripTasks(info, "observed", count); } } catch (e) { onError(e); }
+      return origEnd.call(res, chunk, enc, cb);
+    };
+  }
+  /** BLOCK mode wrapping (node:http res): buffer the outgoing body — deferring the original writeHead / write / end — up
+   *  to maxScan bytes, scan it, and on a marker hit REFUSE the response (discard the buffered body, strip every staged
+   *  header, send 403 text/plain). No marker in the first maxScan bytes, or an SSE / flushed response, switches to a live
+   *  pass-through so the rest streams un-buffered (never buffers past maxScan, so a long or streaming response is only
+   *  scanned up to maxScan — a marker beyond it is not seen). Fail-OPEN throughout: any error replays the buffered
+   *  original calls and delivers the response untouched (onError told); a response whose headers were already flushed
+   *  cannot be blocked and is delivered. */
+  function wrapResponseBlock(res, info) {
+    const origWriteHead = typeof res.writeHead === "function" ? res.writeHead : null;
+    const origWrite = res.write, origEnd = res.end;
+    const origFlush = typeof res.flushHeaders === "function" ? res.flushHeaders : null;
+    let state = "buffering";              // "buffering" | "passthrough" | "done"
+    let headArgs = null;                   // deferred writeHead(...) arguments, replayed verbatim
+    const calls = [];                      // deferred [chunk, enc] writes, replayed in order
+    const pieces = []; let plen = 0;       // the first maxScan body bytes, for the scan
+    const collect = (chunk) => { if (plen >= tripMaxScan) return; const b = tripBytes(chunk); if (!b) return; const take = plen + b.length <= tripMaxScan ? b : b.subarray(0, tripMaxScan - plen); pieces.push(take); plen += take.length; };
+    const isSSE = () => { try { return /^text\/event-stream\b/i.test(String(res.getHeader?.("content-type") || "")); } catch { return false; } };
+    const replayHead = () => { if (headArgs && origWriteHead) { try { origWriteHead.apply(res, headArgs); } catch (e) { onError(e); } } headArgs = null; };
+    const replayWrites = () => { for (const [c, e] of calls) { try { origWrite.call(res, c, e); } catch (err) { onError(err); } } calls.length = 0; };
+    const toPassthrough = () => { if (state !== "buffering") return; state = "passthrough"; replayHead(); replayWrites(); };
+
+    if (origWriteHead) res.writeHead = function (...args) {
+      try { if (state === "buffering") { headArgs = args; if (typeof args[0] === "number") res.statusCode = args[0]; return res; } } catch (e) { onError(e); }
+      return origWriteHead.apply(res, args);
+    };
+    if (origFlush) res.flushHeaders = function (...a) { try { if (state === "buffering") toPassthrough(); } catch (e) { onError(e); } return origFlush.apply(res, a); };
+
+    res.write = function (chunk, enc, cb) {
+      if (typeof enc === "function") { cb = enc; enc = undefined; }
+      try {
+        if (state !== "buffering") return origWrite.call(res, chunk, enc, cb);
+        if (isSSE()) { toPassthrough(); return origWrite.call(res, chunk, enc, cb); }
+        collect(chunk);
+        calls.push([chunk, enc]);
+        if (plen >= tripMaxScan) {
+          const { hit, count } = tripScan(pieces, tripMaxScan, tripMarkers);
+          if (hit) { blockNow(count, undefined, undefined, cb, false); return true; }
+          toPassthrough();
+        }
+        if (cb) queueMicrotask(cb);
+        return true;
+      } catch (e) {
+        onError(e);
+        try { toPassthrough(); } catch (e2) { onError(e2); }
+        try { return origWrite.call(res, chunk, enc, cb); } catch { return true; }
+      }
+    };
+    res.end = function (chunk, enc, cb) {
+      if (typeof chunk === "function") { cb = chunk; chunk = enc = undefined; }
+      else if (typeof enc === "function") { cb = enc; enc = undefined; }
+      try {
+        if (state === "done") return res;
+        if (state === "passthrough") { state = "done"; return origEnd.call(res, chunk, enc, cb); }
+        if (chunk != null) collect(chunk);
+        const { hit, count } = tripScan(pieces, tripMaxScan, tripMarkers);
+        if (hit) { blockNow(count, chunk, enc, cb, true); return res; }
+        state = "done"; replayHead(); replayWrites();
+        return origEnd.call(res, chunk, enc, cb);
+      } catch (e) {
+        onError(e);
+        try { state = "done"; replayHead(); replayWrites(); return origEnd.call(res, chunk, enc, cb); }
+        catch (e3) { onError(e3); try { return origEnd.call(res, chunk, enc, cb); } catch { return res; } }
+      }
+    };
+    /** refuse the leak: discard the buffered body and send 403. If the headers were already flushed (nothing we can do),
+     *  or anything throws, fail OPEN and deliver the original. */
+    function blockNow(count, chunk, enc, cb, isEnd) {
+      try {
+        if (res.headersSent) { state = "done"; replayHead(); replayWrites(); return origEnd.call(res, isEnd ? chunk : undefined, enc, isEnd ? cb : undefined); }
+        state = "done"; calls.length = 0; headArgs = null;
+        try { for (const n of res.getHeaderNames()) res.removeHeader(n); } catch (err) { onError(err); }
+        res.statusCode = R.blocked.status;
+        try { res.setHeader("content-type", R.contentType); } catch (err) { onError(err); }
+        emitTripTasks(info, "blocked", count);
+        return origEnd.call(res, R.blocked.text, undefined, isEnd ? cb : undefined);
+      } catch (e) {
+        onError(e);
+        try { state = "done"; replayHead(); replayWrites(); return origEnd.call(res, isEnd ? chunk : undefined); }
+        catch (e3) { onError(e3); return res; }
+      }
+    }
+  }
+  /** wrap the outgoing node:http response for the tripwire (block mode buffers and may refuse; observe mode records
+   *  only). Decides the mode once, when it wraps. Guarded by the caller; any throw leaves the response untouched. */
+  function wrapResponse(res, info) {
+    if (!res || typeof res.write !== "function" || typeof res.end !== "function") return;
+    if (mode() === "block") wrapResponseBlock(res, info);
+    else wrapResponseObserve(res, info);
+  }
+  /** scan a Worker handler's Response for a marker up to maxScan bytes, via a CLONE (the original is never read, so
+   *  fail-open always returns it intact). Block-mode hit: cancel the body, 403. Observe-mode hit: original returned at
+   *  once, the scan runs in waitUntil. Skips bodies the scan cannot apply to (none, websocket, 101/204/205/304, SSE).
+   *  Only scanned up to maxScan bytes — a marker in a very large / streaming response beyond it is not seen. Fail-OPEN. */
+  async function scanWorkerResponse(resp, info, ctx) {
+    try {
+      if (!resp || !resp.body || resp.webSocket || resp.status === 101 || resp.status === 204 || resp.status === 205 || resp.status === 304) return resp;
+      if (/^text\/event-stream\b/i.test(resp.headers.get("content-type") || "")) return resp;
+      const scan = async () => {
+        const reader = resp.clone().body.getReader();
+        const pieces = []; let plen = 0;
+        try {
+          while (plen < tripMaxScan) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value && value.byteLength) { pieces.push(value); plen += value.byteLength; }
+          }
+        } catch (e) { onError(e); }
+        // release the clone's reader WITHOUT awaiting: cancel() on a tee'd (cloned) body branch can return a promise that
+        // never settles, which would stall the response; fire-and-forget frees the lock and lets the buffer be collected.
+        try { reader.cancel(); } catch { /* ignore */ }
+        return tripScan(pieces, tripMaxScan, tripMarkers);
+      };
+      if (mode() === "block") {
+        const { hit, count } = await scan();
+        if (!hit) return resp;
+        try { if (resp.body && !resp.bodyUsed) await resp.body.cancel(); } catch { /* ignore */ }
+        const tasks = emitTripTasks(info, "blocked", count);
+        if (tasks.length && ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(Promise.all(tasks));
+        return new Response(R.blocked.text, { status: R.blocked.status, headers: { "content-type": R.contentType } });
+      }
+      // observe: never block, never delay — return the original, scan the clone in the background
+      const task = scan().then(({ hit, count }) => { if (hit) { const t = emitTripTasks(info, "observed", count); return t.length ? Promise.all(t) : undefined; } }).catch(onError);
+      if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(task);
+      return resp;
+    } catch (e) { onError(e); return resp; }
+  }
+
   /** Express / Connect / node:http middleware: (req, res, next). Mount it after your body parser to inspect parsed bodies. */
   function express() {
     return (req, res, next) => {
       const info = { method: req.method, url: req.originalUrl || req.url, headers: req.headers, ip: ipOf(req), body: req.body };
       decideRaw(info, bodyOpts, req).then(async (d) => {
-        if (!d.respond) { next(); return; }
+        if (!d.respond) {
+          // the guard's own 403 / 429 below skip the wrapper; only a let-through response is scanned, and only when the
+          // tripwire is on — with it off, this is exactly today's path (next() with no wrapping, no added work).
+          if (responseTripwireOn) { try { wrapResponse(res, info); } catch (e) { onError(e); } }
+          next(); return;
+        }
         try {
           if (d.tarpit) {  // TARPIT: one bounded delay; a client that hangs up frees its slot at once
             const ac = typeof AbortController === "function" ? new AbortController() : null;
@@ -853,9 +1092,9 @@ export function createLiveGuard(opts = {}) {
   function worker(handler) {
     onWorker = true;  // this guard runs on Cloudflare: cf-connecting-ip is Cloudflare's own (honeyRead may read it)
     return async (request, env, ctx) => {
-      let d;
+      let d = null, info = null;
       try {
-        const info = { method: request.method, url: request.url, headers: request.headers, ip: request.headers.get("cf-connecting-ip") || undefined, asn: request.cf?.asn, country: request.cf?.country };
+        info = { method: request.method, url: request.url, headers: request.headers, ip: request.headers.get("cf-connecting-ip") || undefined, asn: request.cf?.asn, country: request.cf?.country };
         if (workerBodyOpts.inspectBody && /^application\/json\b/i.test(request.headers.get("content-type") || "") && Number(request.headers.get("content-length") || "0") <= (workerBodyOpts.maxBody || CONSTANTS.maxBodyDefault)) {
           try { info.body = (await request.clone().text()).slice(0, workerBodyOpts.maxBody || CONSTANTS.maxBodyDefault); } catch (e) { onError(e); }
         }
@@ -865,8 +1104,11 @@ export function createLiveGuard(opts = {}) {
         if (d.tasks.length && ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(Promise.all(d.tasks));
         if (d.tarpit) await pause(request.signal);  // TARPIT: one bounded delay; a client that hangs up frees its slot
       } catch (e) { onError(e); d = null; }
-      if (!d || !d.respond) return handler(request, env, ctx);
-      return new Response(d.respond.text, { status: d.respond.status, headers: { "content-type": R.contentType, ...(d.respond.headers || {}) } });
+      if (d && d.respond) return new Response(d.respond.text, { status: d.respond.status, headers: { "content-type": R.contentType, ...(d.respond.headers || {}) } });
+      // the handler runs OUTSIDE the tripwire try/catch: an app exception propagates exactly as it does today.
+      const resp = await handler(request, env, ctx);
+      if (!responseTripwireOn || !info) return resp;
+      return scanWorkerResponse(resp, info, ctx);
     };
   }
   /** wait for every report the reporter still has queued or in flight (tests; a graceful shutdown). */
