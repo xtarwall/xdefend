@@ -201,13 +201,16 @@ export interface GuardEvent {
    *  deny-list hit, or a response tripwire (a planted marker in an outgoing response) */
   type: "rule_match" | "decoy_hit" | "slam_blocked" | "identity_denied" | "response_tripwire";
   /** "observed" = recorded, the request / response went through; "blocked" = answered 403 (a decoy and a slam are always
-   *  blocked; an identity hit and a response tripwire are blocked in block mode, observed in observe mode) */
-  action: "observed" | "blocked";
+   *  blocked; an identity hit and a response tripwire are blocked in block mode, observed in observe mode). "not_scannable"
+   *  occurs ONLY for a response tripwire: the outgoing body could not be scanned (it was content-encoded / compressed, or a
+   *  Worker stream did not close within the scan window), so it was delivered unchanged (fail-open) and the operator warned
+   *  (also via onError). It is sent to the local onEvent sink only, never to the console reporter. */
+  action: "observed" | "blocked" | "not_scannable";
   /** the matched rule id (rule_match, or a slammed rule); null for a decoy hit, a path-only slam, an identity hit or a
    *  response tripwire */
   ruleId: string | null;
   /** the decoy id (decoy_hit), the slam id (slam_blocked), or the count of distinct markers found (response_tripwire, as
-   *  a string); null for a rule match or an identity hit (never the raw identity token or a marker value) */
+   *  a string); null for a rule match, an identity hit, or a not_scannable tripwire (nothing was scanned) */
   ref: string | null;
   method: string;
   /** the path, without its query string */

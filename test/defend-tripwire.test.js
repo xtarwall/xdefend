@@ -10,6 +10,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import zlib from "node:zlib";
 import { createLiveGuard } from "../index.js";
 
 const MARK = "CANARY_7f3a9b2c4d";   // >= 8 chars
@@ -201,4 +202,159 @@ test("worker block: a marker past maxScan is not scanned (bounded)", async () =>
   const res = await fetchFn(wreq(), {}, { waitUntil: () => {} });
   assert.equal(res.status, 200, "a marker beyond maxScan is not seen");
   assert.match(await res.text(), /CANARY/, "and the original response is delivered intact");
+});
+
+// ---- FIX 1: post-block write-after-end (no crash, callbacks fire) ------------------------------------------------
+test("express block: res.write()/res.end() after a block do NOT crash and their callbacks all fire", { timeout: 10000 }, async () => {
+  const g = createLiveGuard({ mode: "block", responseTripwire: { markers: [MARK], maxScan: 256 } });
+  const cbs = []; const errs = [];
+  const big = MARK + "y".repeat(300);   // >= 256 bytes and carries the marker, so the block fires from write()
+  const server = serve(g, (req, res) => {
+    res.on("error", (e) => errs.push(e));           // without this listener the write-after-end would crash the process
+    res.write(big, () => cbs.push("w1"));           // trips the block
+    res.write("after-block", () => cbs.push("w2")); // these would hit an already-ended stream on the buggy code
+    res.end("tail", () => cbs.push("w3"));
+  });
+  const r = await hit(server);
+  await new Promise((done) => setImmediate(done));
+  assert.equal(r.status, 403, "the leaking response is refused");
+  assert.doesNotMatch(r.text, /CANARY/, "the leaking body never leaves the app");
+  assert.equal(errs.length, 0, "no write-after-end error on the response (no process crash)");
+  assert.deepEqual(cbs.sort(), ["w1", "w2", "w3"], "every write/end callback fired, including the one that tripped the block");
+});
+
+test("express block: a wrapper error on the WRITE path fails open (replays the buffered write, cbs fire, onError told)", async () => {
+  const errs = [];
+  const g = createLiveGuard({ mode: "block", onError: (e) => errs.push(e), responseTripwire: { markers: [MARK], maxScan: 256 } });
+  const mw = g.express();
+  let _status = 200, ended = null; const headers = new Map(); const written = []; const cbs = [];
+  const res = {
+    headersSent: false,
+    get statusCode() { return _status; },
+    set statusCode(v) { throw new Error("status setter boom"); },   // throws inside the block path, reached from write()
+    setHeader(k, v) { headers.set(k.toLowerCase(), v); },
+    getHeader(k) { return headers.get(k.toLowerCase()); },
+    getHeaderNames() { return [...headers.keys()]; },
+    removeHeader(k) { headers.delete(k.toLowerCase()); },
+    writeHead() { return res; },
+    write(c, e, cb) { if (typeof e === "function") cb = e; written.push(c); if (cb) cb(); return true; },   // throws on a non-string/Buffer chunk via end()'s toString
+    end(c, e, cb) { if (typeof c === "function") { cb = c; c = undefined; } else if (typeof e === "function") cb = e; if (c != null) written.push(c); ended = written.map((x) => x.toString()).join(""); if (cb) cb(); return res; },
+  };
+  const req = { method: "GET", url: "/", headers: {}, socket: { remoteAddress: "203.0.113.1" } };
+  const big = MARK + "y".repeat(300);   // >= 256 bytes -> the block is reached from write()
+  await new Promise((resolve) => { mw(req, res, () => { res.write(big, () => cbs.push("w1")); res.end("tail", () => cbs.push("w2")); resolve(); }); });
+  await new Promise((r) => setImmediate(r));
+  assert.match(ended ?? "", /CANARY/, "the original body is delivered when the block path throws on write (fail-open, no origWrite(undefined))");
+  assert.ok(errs.length >= 1, "the error reached onError");
+  assert.deepEqual(cbs.sort(), ["w1", "w2"], "both callbacks fired");
+});
+
+// ---- FIX 2: raw-node SSE declared via writeHead must stream live (not buffer/stall) ------------------------------
+test("express block: raw-node SSE via writeHead(200,{'content-type':'text/event-stream'}) streams live, not stalled", { timeout: 10000 }, async () => {
+  const g = createLiveGuard({ mode: "block", responseTripwire: { markers: [MARK] } });
+  const server = serve(g, (req, res) => {
+    res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+    res.write("data: first\n\n");   // never end: a true live stream
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const port = server.address().port;
+  const ac = new AbortController();
+  try {
+    // fetch() itself does not resolve until the headers flush; if the body is buffered, writeHead is deferred and this stalls
+    const got = await Promise.race([
+      (async () => {
+        const res = await fetch(`http://127.0.0.1:${port}/sse`, { signal: ac.signal, headers: { connection: "close" } });
+        const { value } = await res.body.getReader().read();
+        return { status: res.status, first: Buffer.from(value).toString() };
+      })(),
+      new Promise((r) => setTimeout(() => r({ timedOut: true }), 1500)),
+    ]);
+    assert.ok(!got.timedOut, "the SSE first chunk must arrive live (the response must not be buffered/stalled)");
+    assert.equal(got.status, 200);
+    assert.match(got.first, /data: first/);
+  } finally { ac.abort(); server.closeAllConnections?.(); await new Promise((r) => server.close(r)); }
+});
+
+// ---- FIX 3: a content-encoding'd response is passed through UNSCANNED with a warning (not acted on) --------------
+test("express block: a content-encoding:gzip response is passed through unscanned, warns (not_scannable + onError)", async () => {
+  const events = []; const errs = [];
+  const g = createLiveGuard({ mode: "block", onEvent: (e) => events.push(e), onError: (e) => errs.push(e), responseTripwire: { markers: [MARK] } });
+  const gz = zlib.gzipSync(JSON.stringify({ apiKey: MARK, rows: 9999 }), { level: 0 });   // level 0 = stored: MARK is raw in the bytes
+  const server = serve(g, (req, res) => { res.setHeader("content-type", "application/json"); res.setHeader("content-encoding", "gzip"); res.end(gz); });
+  const r = await hit(server);
+  assert.equal(r.status, 200, "a compressed body is NOT scanned/blocked (fail-open), even though the raw marker sits in its bytes");
+  assert.match(r.text, /CANARY/, "the original (decoded) body is delivered");
+  assert.ok(events.some((e) => e.action === "not_scannable"), "a not_scannable event is recorded");
+  assert.ok(!events.some((e) => e.action === "blocked"), "and nothing is blocked");
+  assert.ok(errs.some((e) => /not scanned|compress/i.test(String(e && e.message))), "onError warns the operator about the mounting");
+});
+
+test("express observe: a content-encoding:gzip response is passed through and warned (not_scannable), not recorded as observed", async () => {
+  const events = []; const errs = [];
+  const g = createLiveGuard({ mode: "observe", onEvent: (e) => events.push(e), onError: (e) => errs.push(e), responseTripwire: { markers: [MARK] } });
+  const gz = zlib.gzipSync(JSON.stringify({ apiKey: MARK }), { level: 0 });
+  const server = serve(g, (req, res) => { res.setHeader("content-type", "application/json"); res.setHeader("content-encoding", "gzip"); res.end(gz); });
+  const r = await hit(server);
+  assert.equal(r.status, 200);
+  assert.ok(events.some((e) => e.action === "not_scannable"), "a not_scannable event is recorded");
+  assert.ok(!events.some((e) => e.action === "observed"), "the compressed body is not falsely recorded as an observed marker");
+  assert.ok(errs.length >= 1, "onError warned");
+});
+
+test("express block: a content-encoding declared via writeHead (not setHeader) is detected -> passed through unscanned", async () => {
+  const events = []; const errs = [];
+  const g = createLiveGuard({ mode: "block", onEvent: (e) => events.push(e), onError: (e) => errs.push(e), responseTripwire: { markers: [MARK] } });
+  const gz = zlib.gzipSync(JSON.stringify({ apiKey: MARK }), { level: 0 });
+  const server = serve(g, (req, res) => { res.writeHead(200, { "Content-Type": "application/json", "Content-Encoding": "gzip" }); res.end(gz); });
+  const r = await hit(server);
+  assert.equal(r.status, 200, "the writeHead-declared encoding is seen (getHeader would miss it), so the body is not scanned");
+  assert.match(r.text, /CANARY/);
+  assert.ok(events.some((e) => e.action === "not_scannable"));
+  assert.ok(!events.some((e) => e.action === "blocked"));
+  assert.ok(errs.length >= 1);
+});
+
+test("express observe: a content-encoding declared via writeHead is detected -> warned, not recorded as observed", async () => {
+  const events = []; const errs = [];
+  const g = createLiveGuard({ mode: "observe", onEvent: (e) => events.push(e), onError: (e) => errs.push(e), responseTripwire: { markers: [MARK] } });
+  const gz = zlib.gzipSync(JSON.stringify({ apiKey: MARK }), { level: 0 });
+  const server = serve(g, (req, res) => { res.writeHead(200, { "Content-Type": "application/json", "Content-Encoding": "gzip" }); res.end(gz); });
+  const r = await hit(server);
+  assert.equal(r.status, 200);
+  assert.ok(events.some((e) => e.action === "not_scannable"));
+  assert.ok(!events.some((e) => e.action === "observed"));
+  assert.ok(errs.length >= 1);
+});
+
+test("worker block: a genuinely gzip-compressed Response body is passed through unscanned, warns", async () => {
+  const events = []; const errs = [];
+  const g = createLiveGuard({ mode: "block", onEvent: (e) => events.push(e), onError: (e) => errs.push(e), responseTripwire: { markers: [MARK] } });
+  const gz = zlib.gzipSync(JSON.stringify({ apiKey: MARK }), { level: 0 });   // real gzip bytes (magic 1f 8b), MARK raw inside
+  const fetchFn = g.worker(async () => new Response(gz, { status: 200, headers: { "content-encoding": "gzip" } }));
+  const tasks = [];
+  const res = await fetchFn(wreq(), {}, { waitUntil: (p) => tasks.push(p) });
+  assert.equal(res.status, 200, "a compressed body is not acted on (fail-open)");
+  const out = new Uint8Array(await res.arrayBuffer());
+  assert.equal(out[0], 0x1f); assert.equal(out[1], 0x8b, "the original gzip bytes are delivered intact");
+  await Promise.allSettled(tasks);
+  assert.ok(events.some((e) => e.action === "not_scannable"), "a not_scannable event is recorded");
+  assert.ok(errs.length >= 1, "onError warned");
+});
+
+// ---- FIX 4: a never-closing non-SSE stream must not hang the Worker (time-bounded scan, fail-open) ---------------
+test("worker block: a slow/never-ending non-SSE stream still returns promptly (does not hang)", { timeout: 15000 }, async () => {
+  const g = createLiveGuard({ mode: "block", responseTripwire: { markers: [MARK] } });   // default maxScan 64KB
+  const enc = new TextEncoder();
+  const fetchFn = g.worker(async () => new Response(new ReadableStream({
+    start(c) { c.enqueue(enc.encode("data chunk (small, stream never closes) ")); },   // one small chunk, then open forever
+  }), { status: 200, headers: { "content-type": "application/json" } }));
+  const t0 = Date.now();
+  const res = await fetchFn(wreq(), {}, { waitUntil: () => {} });
+  const dt = Date.now() - t0;
+  assert.equal(res.status, 200, "fail-open: a stream that never closes is delivered, not held");
+  assert.ok(dt < 6000, `the response returns promptly on a hung stream (took ${dt}ms, must be well under the 15s test timeout)`);
+  const reader = res.body.getReader();
+  const { value } = await reader.read();
+  assert.ok(value && value.byteLength > 0, "the original stream is still readable after the scan gives up");
+  await reader.cancel();
 });

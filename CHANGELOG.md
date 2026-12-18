@@ -27,7 +27,14 @@
   lives in `guard.js`, which still imports only `rules.js`; the package stays zero-dependency and zero-network. Default
   off, so an app that sets nothing sees no change. Note: markers derived from `client.js` canaries are not auto-included —
   `client.js` holds only the sha256 hashes, never the raw canary values a response body would contain, so operator-
-  supplied markers are the core.
+  supplied markers are the core. Block-mode hardening of the new wrapper: a refused (403) response now swallows any later
+  `write()` / `end()` the handler makes (no write-after-end crash, their callbacks still fire); a raw-node SSE stream
+  declared only through `writeHead(200, { "Content-Type": "text/event-stream" })` is recognised and streamed live (no
+  stall); a **content-encoded** body (`gzip` / `br` / `deflate`, detected from the live or deferred headers in Node, from
+  the gzip magic bytes in a Worker) is passed through **unscanned** with a one-time `not_scannable` warning (on `onError`
+  and the local `onEvent` sink, never the console reporter) instead of being scanned as ciphertext — mount the guard after
+  your compression middleware; and the Worker block-mode scan is **time-bounded** so a stream that never closes (a
+  long-poll / endless NDJSON) is delivered unscanned rather than hanging the response.
 - **Identity deny-list (opt-in, default off): block an inbound request by identity token, in-process.** Two new
   `createLiveGuard` options block a request from a known-bad identity — a leaked session, a banned user id, a revoked
   API key — before your handler runs: `identityOf(info)` returns the request's opaque identity token(s), and `denyList`
