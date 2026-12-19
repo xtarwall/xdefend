@@ -326,19 +326,32 @@ test("express observe: a content-encoding declared via writeHead is detected -> 
   assert.ok(errs.length >= 1);
 });
 
-test("worker block: a genuinely gzip-compressed Response body is passed through unscanned, warns", async () => {
-  const events = []; const errs = [];
-  const g = createLiveGuard({ mode: "block", onEvent: (e) => events.push(e), onError: (e) => errs.push(e), responseTripwire: { markers: [MARK] } });
-  const gz = zlib.gzipSync(JSON.stringify({ apiKey: MARK }), { level: 0 });   // real gzip bytes (magic 1f 8b), MARK raw inside
+test("worker block: a body that merely starts with the gzip magic cannot switch the scan off (always scanned as read)", async () => {
+  const events = [];
+  const g = createLiveGuard({ mode: "block", onEvent: (e) => events.push(e), responseTripwire: { markers: [MARK] } });
+  const gz = zlib.gzipSync(JSON.stringify({ apiKey: MARK }), { level: 0 });   // gzip magic 1f 8b first, MARK raw inside
   const fetchFn = g.worker(async () => new Response(gz, { status: 200, headers: { "content-encoding": "gzip" } }));
   const tasks = [];
   const res = await fetchFn(wreq(), {}, { waitUntil: (p) => tasks.push(p) });
-  assert.equal(res.status, 200, "a compressed body is not acted on (fail-open)");
+  assert.equal(res.status, 403, "a gzip-magic prefix is not a skip: the raw marker in the bytes is seen and refused");
+  await Promise.allSettled(tasks);
+  assert.ok(events.some((e) => e.action === "blocked"));
+  assert.ok(!events.some((e) => e.action === "not_scannable"), "no encoding skip exists in the Worker path");
+});
+
+test("worker block: a genuinely compressed body (no plaintext marker) is delivered intact (fail-open, inherent limit)", async () => {
+  const events = [];
+  const g = createLiveGuard({ mode: "block", onEvent: (e) => events.push(e), responseTripwire: { markers: [MARK] } });
+  const gz = zlib.gzipSync(JSON.stringify({ apiKey: MARK, pad: "x".repeat(200) }), { level: 9 });
+  assert.ok(!Buffer.from(gz).includes(MARK), "precondition: the marker is not visible in the compressed bytes");
+  const fetchFn = g.worker(async () => new Response(gz, { status: 200, headers: { "content-encoding": "gzip" } }));
+  const tasks = [];
+  const res = await fetchFn(wreq(), {}, { waitUntil: (p) => tasks.push(p) });
+  assert.equal(res.status, 200);
   const out = new Uint8Array(await res.arrayBuffer());
   assert.equal(out[0], 0x1f); assert.equal(out[1], 0x8b, "the original gzip bytes are delivered intact");
   await Promise.allSettled(tasks);
-  assert.ok(events.some((e) => e.action === "not_scannable"), "a not_scannable event is recorded");
-  assert.ok(errs.length >= 1, "onError warned");
+  assert.ok(!events.some((e) => e.action === "blocked" || e.action === "not_scannable"));
 });
 
 // ---- FIX 4: a never-closing non-SSE stream must not hang the Worker (time-bounded scan, fail-open) ---------------

@@ -1115,22 +1115,20 @@ export function createLiveGuard(opts = {}) {
    *  once, the scan runs in waitUntil. Skips bodies the scan cannot apply to (none, websocket, 101/204/205/304, SSE).
    *  Only scanned up to maxScan bytes — a marker in a very large / streaming response beyond it is not seen. The scan is
    *  TIME-BOUNDED (a never-closing non-SSE stream — a long-poll / endless NDJSON — cannot hang the response: on timeout the
-   *  original is delivered unscanned, fail-open). Compression is decided from the BODY BYTES, not the content-encoding
-   *  header: a body that actually begins with the gzip magic (0x1f 0x8b) is passed through unscanned with a warning,
-   *  everything else is scanned as read. (A pre-compressed brotli / raw-deflate body has no reliable magic, so it is not
-   *  detected — it simply fails to match, fail-open, no warning.) The header is deliberately NOT used to skip: on the
-   *  runtime, reading a response body is expected to decode it, so an ordinary content-encoded upstream response reads as
-   *  plaintext and must still be scanned — skipping on the header would silently disable the tripwire for it. Fail-OPEN
-   *  throughout. */
+   *  original is delivered unscanned, fail-open). The body is ALWAYS scanned as read, whatever its first bytes or its
+   *  content-encoding header: nothing in the body can switch the scan off (a body-magic sniff would let whoever controls
+   *  the body's first bytes force a skip), and on the runtime reading a response body is expected to decode it, so an
+   *  ordinary content-encoded upstream response reads as plaintext and is scanned. A body that is still compressed when
+   *  read simply does not match (fail-open, an inherent limit). Fail-OPEN throughout. */
   async function scanWorkerResponse(resp, info, ctx) {
     try {
       if (!resp || !resp.body || resp.webSocket || resp.status === 101 || resp.status === 204 || resp.status === 205 || resp.status === 304) return resp;
       if (/^text\/event-stream\b/i.test(resp.headers.get("content-type") || "")) return resp;
       // read up to maxScan bytes from the clone's reader, bounded by a timer so a stream that never closes cannot hang.
       // Always releases the reader fire-and-forget (awaiting a tee'd branch's cancel() can itself hang). Returns one of
-      // { hit, count } | { compressed: true } | { timedOut: true }.
+      // { hit, count } | { timedOut: true }.
       const scanBounded = async (reader) => {
-        const pieces = []; let plen = 0, compressed = false, timedOut = false, first = true, timer = null;
+        const pieces = []; let plen = 0, timedOut = false, timer = null;
         const deadline = new Promise((res) => { timer = setTimeout(() => { timedOut = true; res(null); }, TRIP_SCAN_TIMEOUT_MS); });
         try {
           while (plen < tripMaxScan && !timedOut) {
@@ -1138,24 +1136,18 @@ export function createLiveGuard(opts = {}) {
             if (timedOut || !r) break;
             const { done, value } = r;
             if (done) break;
-            if (value && value.byteLength) {
-              if (first) { first = false; if (value.byteLength >= 2 && value[0] === 0x1f && value[1] === 0x8b) { compressed = true; break; } }
-              pieces.push(value); plen += value.byteLength;
-            }
+            if (value && value.byteLength) { pieces.push(value); plen += value.byteLength; }
           }
         } catch (e) { onError(e); }
         if (timer) clearTimeout(timer);
         try { reader.cancel(); } catch { /* ignore: fire-and-forget, never awaited (a tee'd branch's cancel can hang) */ }
         if (timedOut) return { timedOut: true };
-        if (compressed) return { compressed: true };
         return tripScan(pieces, tripMaxScan, tripMarkers);
       };
       if (mode() === "block") {
         const result = await scanBounded(resp.clone().body.getReader());
-        if (result.timedOut || result.compressed) {
-          const tasks = result.timedOut
-            ? warnNotScannable(info, "scan_timeout", "response tripwire: the response stream did not close within the scan window and was delivered unscanned (a long-poll or endless stream)")
-            : warnNotScannable(info, "encoding", "response tripwire: response body is compressed and was delivered unscanned; a marker in a compressed body is not seen");
+        if (result.timedOut) {
+          const tasks = warnNotScannable(info, "scan_timeout", "response tripwire: the response stream did not close within the scan window and was delivered unscanned (a long-poll or endless stream)");
           if (tasks.length && ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(Promise.all(tasks));
           return resp;   // fail-open: the client still gets the original response unchanged
         }
@@ -1168,7 +1160,6 @@ export function createLiveGuard(opts = {}) {
       // observe: never block, never delay — return the original, scan the clone in the background
       const task = scanBounded(resp.clone().body.getReader()).then((result) => {
         if (result.timedOut) return undefined;
-        if (result.compressed) { const t = warnNotScannable(info, "encoding", "response tripwire: response body is compressed and was not scanned; a marker in a compressed body is not seen"); return t.length ? Promise.all(t) : undefined; }
         if (result.hit) { const t = emitTripTasks(info, "observed", result.count); return t.length ? Promise.all(t) : undefined; }
       }).catch(onError);
       if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(task);

@@ -987,12 +987,10 @@ app.use(guard.express());   // Node: mount AFTER any compression() so the tripwi
   fail-open returns it intact); a block-mode hit cancels the body and answers 403, observe mode returns the response at
   once and scans in `waitUntil`. The block-mode scan is **time-bounded** (a short internal timer, **1 s**): a Worker
   response that does not produce its first `maxScan` bytes within that window — a long-poll or endless NDJSON stream — is
-  delivered unscanned rather than held, with a `not_scannable` warning. Compression is decided from the **body bytes**, not
-  the `Content-Encoding` header: a body that actually begins with the gzip magic bytes is passed through unscanned with the
-  same warning; everything else is scanned as read (on the runtime, reading a response body is expected to decode it, so an
-  ordinary content-encoded upstream response reads as plaintext and is still scanned — the header alone is not used to skip).
-  A pre-compressed brotli / raw-deflate body has no reliable magic signature, so it is not detected (it simply fails to
-  match — fail-open, no warning).
+  delivered unscanned rather than held, with a `not_scannable` warning. The body is **always scanned as read**, whatever
+  its first bytes or its `Content-Encoding` header: nothing in the body can switch the scan off (on the runtime, reading a
+  response body is expected to decode it, so an ordinary content-encoded upstream response reads as plaintext and is
+  scanned). A body that is still compressed when read simply does not match — fail-open, an inherent limit.
 - **The event** (`response_tripwire`, action `observed` / `blocked`) carries only the minimal PII-light fields — method,
   path (no query), IP / ASN / country, user agent, a timestamp, and the **count** of distinct markers found as `ref` —
   **never the response body and never a marker value** — and goes to both the local `onEvent` sink and the console
