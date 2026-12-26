@@ -72,7 +72,10 @@ pub fn canary_sha256(value: &str) -> String {
 }
 
 fn wall_ms() -> f64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64() * 1000.0).unwrap_or(0.0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64() * 1000.0)
+        .unwrap_or(0.0)
 }
 
 struct CredRes {
@@ -116,12 +119,26 @@ fn credential(v: &str) -> Vec<String> {
 
 impl DecoyGuard {
     pub fn new(o: DecoyOptions) -> DecoyGuard {
-        let bs = if o.block_seconds.is_nan() { 0.0 } else { o.block_seconds };
+        let bs = if o.block_seconds.is_nan() {
+            0.0
+        } else {
+            o.block_seconds
+        };
         DecoyGuard {
             routes: o.routes.into_iter().map(|r| (r.path, r.decoy_id)).collect(),
-            canaries: o.canaries.into_iter().map(|c| (c.sha256.to_lowercase(), c.decoy_id)).collect(),
-            records: o.records.into_iter().map(|r| (r.reference, r.decoy_id)).collect(),
-            cred: o.credential_headers.unwrap_or_else(|| spec().credential_headers.clone()),
+            canaries: o
+                .canaries
+                .into_iter()
+                .map(|c| (c.sha256.to_lowercase(), c.decoy_id))
+                .collect(),
+            records: o
+                .records
+                .into_iter()
+                .map(|r| (r.reference, r.decoy_id))
+                .collect(),
+            cred: o
+                .credential_headers
+                .unwrap_or_else(|| spec().credential_headers.clone()),
             block_ms: bs.min(spec().decoy_block_seconds_max).max(0.0) * 1000.0,
             now: o.now,
             blocked: Mutex::new(HashMap::new()),
@@ -137,7 +154,10 @@ impl DecoyGuard {
 
     /// The decoy id of a honey record reference, or None.
     pub(crate) fn record_of(&self, reference: &str) -> Option<String> {
-        self.records.get(reference).filter(|id| !id.is_empty()).cloned()
+        self.records
+            .get(reference)
+            .filter(|id| !id.is_empty())
+            .cloned()
     }
 
     /// A decoy touch in one request (a decoy route, or a canary key in a credential header), or None.
@@ -148,22 +168,38 @@ impl DecoyGuard {
             r = self.routes.get(&p[..p.len() - 1]);
         }
         if let Some(id) = r {
-            return Some(DecoyHit { decoy_id: id.clone(), kind: "route", basic: false });
+            return Some(DecoyHit {
+                decoy_id: id.clone(),
+                kind: "route",
+                basic: false,
+            });
         }
         if !self.canaries.is_empty() {
             let r = cred_res();
             for n in &self.cred {
                 let n = n.to_lowercase();
                 let mut vals: Vec<&str> = vec![header_of(&info.headers, &n)];
-                vals.extend(info.raw_headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case(&n)).map(|(_, v)| v.as_str()));
+                vals.extend(
+                    info.raw_headers
+                        .iter()
+                        .filter(|(k, _)| k.eq_ignore_ascii_case(&n))
+                        .map(|(_, v)| v.as_str()),
+                );
                 for v in vals {
-                    let basic = !v.is_empty() && js_len(v) <= 4096 && !r.bearer.is_match(v) && r.basic.is_match(v);
+                    let basic = !v.is_empty()
+                        && js_len(v) <= 4096
+                        && !r.bearer.is_match(v)
+                        && r.basic.is_match(v);
                     for c in credential(v) {
                         if c.is_empty() {
                             continue;
                         }
                         if let Some(id) = self.canaries.get(&canary_sha256(&c)) {
-                            return Some(DecoyHit { decoy_id: id.clone(), kind: "canary", basic });
+                            return Some(DecoyHit {
+                                decoy_id: id.clone(),
+                                kind: "canary",
+                                basic,
+                            });
                         }
                     }
                 }
@@ -200,7 +236,11 @@ impl DecoyGuard {
             if !b.contains_key(&k) && b.len() >= spec().block_table_max {
                 b.retain(|_, u| *u > now);
                 if b.len() >= spec().block_table_max {
-                    if let Some(soonest) = b.iter().min_by(|x, y| x.1.total_cmp(y.1)).map(|(k, _)| k.clone()) {
+                    if let Some(soonest) = b
+                        .iter()
+                        .min_by(|x, y| x.1.total_cmp(y.1))
+                        .map(|(k, _)| k.clone())
+                    {
                         b.remove(&soonest);
                     }
                 }

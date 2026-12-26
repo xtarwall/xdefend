@@ -29,11 +29,21 @@ pub fn parse_v4(s: &str) -> i64 {
     let mut n: Vec<i64> = Vec::with_capacity(4);
     for p in &parts {
         let b = p.as_bytes();
-        if b.len() >= 2 && b.len() <= 10 && (b[..2] == *b"0x" || b[..2] == *b"0X") && all_in(&p[2..], HEX_ALL) {
-            n.push(if p.len() > 2 { i64::from_str_radix(&p[2..], 16).unwrap_or(0) } else { 0 });
+        if b.len() >= 2
+            && b.len() <= 10
+            && (b[..2] == *b"0x" || b[..2] == *b"0X")
+            && all_in(&p[2..], HEX_ALL)
+        {
+            n.push(if p.len() > 2 {
+                i64::from_str_radix(&p[2..], 16).unwrap_or(0)
+            } else {
+                0
+            });
         } else if b.len() >= 2 && b.len() <= 12 && b[0] == b'0' && all_in(&p[1..], "01234567") {
             n.push(i64::from_str_radix(p, 8).unwrap_or(0));
-        } else if *p == "0" || (!b.is_empty() && b.len() <= 10 && (b'1'..=b'9').contains(&b[0]) && all_in(p, DEC)) {
+        } else if *p == "0"
+            || (!b.is_empty() && b.len() <= 10 && (b'1'..=b'9').contains(&b[0]) && all_in(p, DEC))
+        {
             n.push(p.parse::<i64>().unwrap_or(0));
         } else {
             return -1;
@@ -89,7 +99,12 @@ pub fn parse_v6(s: &str) -> Option<[i64; 8]> {
                 return None;
             }
         }
-        s = format!("{}{:x}:{:x}", &s[..m0.start() + 1], v[0] << 8 | v[1], v[2] << 8 | v[3]);
+        s = format!(
+            "{}{:x}:{:x}",
+            &s[..m0.start() + 1],
+            v[0] << 8 | v[1],
+            v[2] << 8 | v[3]
+        );
     }
     let halves: Vec<&str> = s.split("::").collect();
     if halves.len() > 2 {
@@ -135,9 +150,15 @@ fn hosts() -> &'static Hosts {
     static H: OnceLock<Hosts> = OnceLock::new();
     H.get_or_init(|| {
         let c = spec();
-        let (ab0, ab1) = c.link_local_v4.split_once('/').expect("xdefend: linkLocalV4");
+        let (ab0, ab1) = c
+            .link_local_v4
+            .split_once('/')
+            .expect("xdefend: linkLocalV4");
         let bits: u32 = ab1.parse().expect("xdefend: linkLocalV4 bits");
-        let (nb0, nb1) = c.metadata_v6_net.split_once('/').expect("xdefend: metadataV6Net");
+        let (nb0, nb1) = c
+            .metadata_v6_net
+            .split_once('/')
+            .expect("xdefend: metadataV6Net");
         Hosts {
             metadata_names: c.metadata_names.clone(),
             metadata_v4: c.metadata_v4.iter().map(|a| parse_v4(a)).collect(),
@@ -162,7 +183,11 @@ fn v4_hit(v: i64) -> bool {
 fn embedded_v4(g: &[i64; 8]) -> i64 {
     let zero = |a: usize, b: usize| g[a..b].iter().all(|&x| x == 0);
     let v4 = g[6] * 65536 + g[7];
-    if (zero(0, 5) && g[5] == 0xFFFF) || (zero(0, 4) && g[4] == 0xFFFF && g[5] == 0) || zero(0, 6) || (g[0] == 0x64 && g[1] == 0xFF9B && zero(2, 6)) {
+    if (zero(0, 5) && g[5] == 0xFFFF)
+        || (zero(0, 4) && g[4] == 0xFFFF && g[5] == 0)
+        || zero(0, 6)
+        || (g[0] == 0x64 && g[1] == 0xFF9B && zero(2, 6))
+    {
         return v4;
     }
     -1
@@ -197,7 +222,11 @@ pub(crate) fn host_hit(h: &str) -> bool {
 }
 
 fn is_dec_octet(s: &str) -> bool {
-    s == "0" || (!s.is_empty() && s.len() <= 3 && (b'1'..=b'9').contains(&s.as_bytes()[0]) && all_in(s, DEC))
+    s == "0"
+        || (!s.is_empty()
+            && s.len() <= 3
+            && (b'1'..=b'9').contains(&s.as_bytes()[0])
+            && all_in(s, DEC))
 }
 
 /// s split at every byte in seps (as JS split(/[.-]/)).
@@ -219,7 +248,8 @@ pub(crate) fn embedded_hit(h: &str) -> bool {
         }
         if run >= 4 {
             let n = |s: &str| s.parse::<i64>().unwrap_or(0);
-            let v = ((n(labels[i - 3]) * 256 + n(labels[i - 2])) * 256 + n(labels[i - 1])) * 256 + n(lab);
+            let v = ((n(labels[i - 3]) * 256 + n(labels[i - 2])) * 256 + n(labels[i - 1])) * 256
+                + n(lab);
             if v4_hit(v) {
                 return true;
             }
@@ -275,7 +305,9 @@ pub(crate) fn bare_hit(u: &str) -> bool {
         if let Some(m) = p.port_end.find(t) {
             t = &t[..m.start()];
         }
-        if t.contains(':') || (!t.contains('.') && !(t.len() >= 2 && t[..2].eq_ignore_ascii_case("0x"))) {
+        if t.contains(':')
+            || (!t.contains('.') && !(t.len() >= 2 && t[..2].eq_ignore_ascii_case("0x")))
+        {
             continue;
         }
         let v4 = parse_v4(t);
@@ -300,7 +332,10 @@ pub(crate) fn strip_host_ignored(s: &str) -> String {
 }
 
 fn idna_map(c: char) -> Option<&'static str> {
-    IDNA_MAP.binary_search_by_key(&(c as u32), |&(k, _)| k).ok().map(|i| IDNA_MAP[i].1)
+    IDNA_MAP
+        .binary_search_by_key(&(c as u32), |&(k, _)| k)
+        .ok()
+        .map(|i| IDNA_MAP[i].1)
 }
 
 /// The UTS 46 mapping as the Go port applies it: hostIgnored dropped, NFKC + lower case per code point, the
@@ -322,7 +357,11 @@ fn map_host(s: &str) -> String {
             None => c.encode_utf8(&mut one),
         };
         for x in m.chars() {
-            b.push(if matches!(x, '\u{3002}' | '\u{FF0E}' | '\u{FF61}') { '.' } else { x });
+            b.push(if matches!(x, '\u{3002}' | '\u{FF0E}' | '\u{FF61}') {
+                '.'
+            } else {
+                x
+            });
         }
     }
     b
@@ -337,7 +376,10 @@ fn domain_to_ascii(domain: &str) -> Option<String> {
             continue;
         }
         let rs: Vec<char> = label.chars().collect();
-        if rs.iter().any(|&r| (r as u32) > 0x7F && in_ranges(IDNA_BAD, r as u32)) {
+        if rs
+            .iter()
+            .any(|&r| (r as u32) > 0x7F && in_ranges(IDNA_BAD, r as u32))
+        {
             return None;
         }
         if in_ranges(IDNA_MARKS, *rs.first()? as u32) {
@@ -355,7 +397,11 @@ fn punycode_encode(input: &[char]) -> Option<String> {
     const TMAX: i64 = 26;
     const SKEW: i64 = 38;
     const DAMP: i64 = 700;
-    let mut out: Vec<u8> = input.iter().filter(|c| c.is_ascii()).map(|&c| c as u8).collect();
+    let mut out: Vec<u8> = input
+        .iter()
+        .filter(|c| c.is_ascii())
+        .map(|&c| c as u8)
+        .collect();
     let b = out.len() as i64;
     let mut h = b;
     if b > 0 {
@@ -658,12 +704,21 @@ fn whatwg_host(host: &str) -> Option<String> {
     if ascii.is_empty() {
         return None;
     }
-    if ascii.bytes().any(|c| c < 0x20 || FORBIDDEN_DOMAIN.contains(&c)) {
+    if ascii
+        .bytes()
+        .any(|c| c < 0x20 || FORBIDDEN_DOMAIN.contains(&c))
+    {
         return None;
     }
     if ends_in_number(&ascii) {
         let v = whatwg_v4(&ascii)?;
-        return Some(format!("{}.{}.{}.{}", v >> 24 & 255, v >> 16 & 255, v >> 8 & 255, v & 255));
+        return Some(format!(
+            "{}.{}.{}.{}",
+            v >> 24 & 255,
+            v >> 16 & 255,
+            v >> 8 & 255,
+            v & 255
+        ));
     }
     Some(ascii)
 }
@@ -694,7 +749,11 @@ pub fn whatwg_authority_host(authority: &str) -> Option<String> {
         }
     }
     let host = &rest[..cut];
-    let port = if cut < rest.len() { &rest[cut + 1..] } else { "" };
+    let port = if cut < rest.len() {
+        &rest[cut + 1..]
+    } else {
+        ""
+    };
     if host.is_empty() {
         return None;
     }
@@ -738,7 +797,11 @@ pub(crate) fn has_prefix_fold(s: &str, p: &str) -> bool {
 
 /// pathname + search of an http(s) URL; None where new URL(raw) throws.
 pub(crate) fn whatwg_path_search(raw: &str) -> Option<String> {
-    let s: String = raw.trim_matches(|c: char| (c as u32) <= 0x20).chars().filter(|&c| !matches!(c, '\t' | '\n' | '\r')).collect();
+    let s: String = raw
+        .trim_matches(|c: char| (c as u32) <= 0x20)
+        .chars()
+        .filter(|&c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect();
     let s = if has_prefix_fold(&s, "http:") {
         &s[5..]
     } else if has_prefix_fold(&s, "https:") {
@@ -780,6 +843,10 @@ pub(crate) fn whatwg_path_search(raw: &str) -> Option<String> {
             _ => path.push(pct_encode(piece, PATH_ENCODE)),
         }
     }
-    let search = if has_query && !query.is_empty() { format!("?{}", pct_encode(query, QUERY_ENCODE)) } else { String::new() };
+    let search = if has_query && !query.is_empty() {
+        format!("?{}", pct_encode(query, QUERY_ENCODE))
+    } else {
+        String::new()
+    };
     Some(format!("/{}{}", path.join("/"), search))
 }

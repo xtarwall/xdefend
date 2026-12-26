@@ -13,20 +13,28 @@
 //! Ready-made adapters: `tower::XDefendLayer` (feature `tower`: axum, hyper and anything on tower / http 1.x) and
 //! `actix::XDefend` middleware (feature `actix`).
 #![forbid(unsafe_code)]
-#![allow(clippy::needless_range_loop, clippy::too_many_arguments, clippy::type_complexity, clippy::manual_range_contains, clippy::collapsible_else_if, clippy::comparison_chain)]
+#![allow(
+    clippy::needless_range_loop,
+    clippy::too_many_arguments,
+    clippy::type_complexity,
+    clippy::manual_range_contains,
+    clippy::collapsible_else_if,
+    clippy::comparison_chain
+)]
 
 mod body;
 mod contain;
 mod decoys;
 mod feeds;
 mod host;
-mod idna_table;
 mod identity;
+mod idna_table;
 mod inflate;
 mod inspect;
 mod json;
 mod jsutil;
 mod multipart;
+mod reporter;
 mod rules;
 mod sha256;
 mod spec;
@@ -37,14 +45,25 @@ pub mod actix;
 #[cfg(feature = "tower")]
 pub mod tower;
 
-pub use decoys::{canary_sha256, Canary, DecoyGuard, DecoyHit, DecoyOptions, DecoyRoute, HoneyRecord};
-pub use inspect::{Inspection, Replay, Report, RequestHead};
-pub use multipart::PartReader;
-pub use json::JsValue;
-pub use feeds::{describe_feed_event, feed_severity, to_ecs, to_ocsf, to_siem_event, Event, FeedOptions, Product, SIEM_COLUMNS};
+pub use contain::{
+    identity_key, ContainContext, ContainStats, HookResult, HookStats, Identity, Tarpit,
+    TarpitPermit, TarpitStats, Trap, IDENTITY_MAX_BYTES,
+};
+pub use decoys::{
+    canary_sha256, Canary, DecoyGuard, DecoyHit, DecoyOptions, DecoyRoute, HoneyRecord,
+};
+pub use feeds::{
+    describe_feed_event, feed_severity, to_ecs, to_ocsf, to_siem_event, Event, FeedOptions,
+    Product, SIEM_COLUMNS,
+};
 pub use identity::{hash_identity, IdentityError, IdentityKey, IDENTITY_SCAN_CAP};
+pub use inspect::{Inspection, Replay, Report, RequestHead};
+pub use json::JsValue;
+pub use multipart::PartReader;
+pub use reporter::{
+    canon_path, slam_path, ReportInfo, Reporter, Sink, SlamEntry, SlamState, TrapInfo,
+};
 pub use tripwire::ResponseTripwire;
-pub use contain::{identity_key, ContainContext, ContainStats, HookResult, HookStats, Identity, Tarpit, TarpitPermit, TarpitStats, Trap, IDENTITY_MAX_BYTES};
 
 use rules::{match_rules, new_ctx, set_view, Rule};
 use spec::{pat, spec, Clamp};
@@ -92,6 +111,10 @@ pub enum Body {
 pub struct BodyViews {
     pub(crate) views: Vec<View>,
     pub(crate) uninspectable: bool,
+    /// the body was not read whole (past max_read, a content encoding, an opaque or failed part, a read error, a body
+    /// shorter than its Content-Length) and an operator toggle dropped that answer, or it was never scanned: a slammed
+    /// body-reading rule still refuses it (in observe mode too)
+    pub(crate) unread: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -130,8 +153,16 @@ impl Info {
     /// are unchanged), else `headers`. For `identity_of`: a duplicated X-Api-Key or Cookie line cannot hide a value.
     pub fn header_values(&self, name: &str) -> Vec<&str> {
         let n = name.to_ascii_lowercase();
-        let src = if self.raw_headers.is_empty() { &self.headers } else { &self.raw_headers };
-        src.iter().filter(|(k, _)| k.eq_ignore_ascii_case(&n)).map(|(_, v)| v.as_str()).take(HEADER_VALUES_CAP).collect()
+        let src = if self.raw_headers.is_empty() {
+            &self.headers
+        } else {
+            &self.raw_headers
+        };
+        src.iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case(&n))
+            .map(|(_, v)| v.as_str())
+            .take(HEADER_VALUES_CAP)
+            .collect()
     }
 }
 
@@ -159,12 +190,20 @@ pub struct Decision {
 #[derive(Clone, Debug)]
 pub enum RateLimit {
     Off,
-    On { matches: Option<f64>, per_seconds: Option<f64>, hold_seconds: Option<f64> },
+    On {
+        matches: Option<f64>,
+        per_seconds: Option<f64>,
+        hold_seconds: Option<f64>,
+    },
 }
 
 impl Default for RateLimit {
     fn default() -> Self {
-        RateLimit::On { matches: None, per_seconds: None, hold_seconds: None }
+        RateLimit::On {
+            matches: None,
+            per_seconds: None,
+            hold_seconds: None,
+        }
     }
 }
 
@@ -235,6 +274,12 @@ pub struct Options {
     /// At `XDefend::new`, when `on_timeout` is not None / "open" / "closed", or `markers` is non-empty but holds no
     /// usable marker (each 8-512 characters).
     pub response_tripwire: Option<ResponseTripwire>,
+    /// opt-in, default None (local-only): the console plug-in (`xdefend_console::Console` from the separate crate
+    /// `xdefend-console`, the only XDefend code for Rust that talks to the network). The guard hands it each rule match
+    /// and applies only the answers it verified (mode, the console toggles, blocks and, with `Trap::slam`, the slam
+    /// list). Its calls never wait on the network in the request path. One reporter per guard (`XDefend::new` panics
+    /// when `attach` refuses).
+    pub reporter: Option<Arc<dyn Reporter>>,
     #[doc(hidden)]
     pub fault_injection: bool,
 }
@@ -264,6 +309,7 @@ impl Default for Options {
             identity_of: None,
             deny_list: Vec::new(),
             response_tripwire: None,
+            reporter: None,
             fault_injection: false,
         }
     }
@@ -282,7 +328,11 @@ fn v4_keys(s: &str) -> Option<Vec<String>> {
     if o.len() != 4 {
         return None;
     }
-    Some(vec![s.to_string(), format!("{}.{}.{}.0/24", o[0], o[1], o[2]), format!("{}.{}.0.0/16", o[0], o[1])])
+    Some(vec![
+        s.to_string(),
+        format!("{}.{}.{}.0/24", o[0], o[1], o[2]),
+        format!("{}.{}.0.0/16", o[0], o[1]),
+    ])
 }
 
 /// The source key of an IP and its two networks: IPv4 /32, /24, /16; IPv6 /64, /48, /32 (IPv4-mapped IPv6 as
@@ -294,7 +344,11 @@ pub fn source_keys(ip: &str) -> Option<Vec<String>> {
     }
     let s = ip.to_lowercase();
     if !s.contains(':') {
-        return if p.v4_re.is_match(&s) { v4_keys(&s) } else { None };
+        return if p.v4_re.is_match(&s) {
+            v4_keys(&s)
+        } else {
+            None
+        };
     }
     if let Some(m) = p.mapped_re.captures(&s) {
         return v4_keys(m.get(1)?.as_str());
@@ -302,11 +356,20 @@ pub fn source_keys(ip: &str) -> Option<Vec<String>> {
     let mut v = s.clone();
     if let Some(c) = p.v4_tail.captures(&s) {
         let (m0, g1) = (c.get(0)?, c.get(1)?);
-        let o: Vec<i64> = g1.as_str().split('.').map(|x| x.parse::<i64>().unwrap_or(0)).collect();
+        let o: Vec<i64> = g1
+            .as_str()
+            .split('.')
+            .map(|x| x.parse::<i64>().unwrap_or(0))
+            .collect();
         if o.len() != 4 {
             return None;
         }
-        v = format!("{}{:x}:{:x}", &s[..m0.start() + 1], o[0] << 8 | o[1], o[2] << 8 | o[3]);
+        v = format!(
+            "{}{:x}:{:x}",
+            &s[..m0.start() + 1],
+            o[0] << 8 | o[1],
+            o[2] << 8 | o[3]
+        );
     }
     let halves: Vec<&str> = v.split("::").collect();
     if halves.len() > 2 {
@@ -326,7 +389,10 @@ pub fn source_keys(ip: &str) -> Option<Vec<String>> {
     if groups.len() != 8 {
         return None;
     }
-    if groups.iter().any(|g| g.is_empty() || g.len() > 4 || !host::all_in(g, "0123456789abcdef")) {
+    if groups
+        .iter()
+        .any(|g| g.is_empty() || g.len() > 4 || !host::all_in(g, "0123456789abcdef"))
+    {
         return None;
     }
     let num = |g: &str| i64::from_str_radix(g, 16).unwrap_or(0);
@@ -336,7 +402,11 @@ pub fn source_keys(ip: &str) -> Option<Vec<String>> {
         return v4_keys(&format!("{}.{}.{}.{}", a >> 8, a & 255, b >> 8, b & 255));
     }
     let g: Vec<String> = groups.iter().map(|x| format!("{:x}", num(x))).collect();
-    Some(vec![format!("{}::/64", g[..4].join(":")), format!("{}::/48", g[..3].join(":")), format!("{}::/32", g[..2].join(":"))])
+    Some(vec![
+        format!("{}::/64", g[..4].join(":")),
+        format!("{}::/48", g[..3].join(":")),
+        format!("{}::/32", g[..2].join(":")),
+    ])
 }
 
 pub(crate) fn source_key(ip: &str) -> String {
@@ -369,8 +439,16 @@ fn hint_once(rule_id: &str, blocked: bool) {
     let s = spec();
     let mut id = pat().rule_id_clean.replace_all(rule_id, "").into_owned();
     id.truncate(64);
-    let what = if blocked { &s.hint_blocked } else { &s.hint_observed }.replace("{id}", &id);
-    let line = s.hint_line.replace("{what}", &what).replace("{off}", "Options { hints: false, .. }");
+    let what = if blocked {
+        &s.hint_blocked
+    } else {
+        &s.hint_observed
+    }
+    .replace("{id}", &id);
+    let line = s
+        .hint_line
+        .replace("{what}", &what)
+        .replace("{off}", "Options { hints: false, .. }");
     use std::io::Write;
     let _ = writeln!(std::io::stderr(), "{}", line);
 }
@@ -386,7 +464,11 @@ struct OMap<V> {
 
 impl<V> OMap<V> {
     fn new() -> Self {
-        OMap { seq: 0, map: HashMap::new(), order: BTreeMap::new() }
+        OMap {
+            seq: 0,
+            map: HashMap::new(),
+            order: BTreeMap::new(),
+        }
     }
     fn get(&self, k: &str) -> Option<&V> {
         self.map.get(k).map(|e| &e.1)
@@ -498,7 +580,8 @@ pub struct XDefend {
     identity_of: Option<Arc<dyn Fn(&Info) -> Result<Vec<String>, String> + Send + Sync>>,
     deny: HashSet<String>,
     pub(crate) fault: bool,
-    state: Mutex<State>,
+    state: Arc<Mutex<State>>,
+    console: Arc<reporter::ConsoleShared>,
     no_ip_told: AtomicBool,
     placement_told: AtomicBool,
     pub(crate) trip: Option<tripwire::TripConfig>,
@@ -506,8 +589,81 @@ pub struct XDefend {
     pub(crate) trip_warned: Mutex<std::collections::HashSet<&'static str>>,
 }
 
+/// The guard's clock (milliseconds), kept monotonic over a clock that returns a non-finite value.
+pub(crate) fn now_with(clock: &reporter::Clock, st: &mut State) -> f64 {
+    let v = match clock {
+        Some(f) => f(),
+        None => wall_ms(),
+    };
+    if v.is_finite() {
+        st.last_now = v;
+    }
+    st.last_now
+}
+
+fn block_room_with(
+    clock: &reporter::Clock,
+    max_sources: f64,
+    st: &mut State,
+    k: &str,
+    until: f64,
+) -> bool {
+    if st.blocked.contains_key(k) || (st.blocked.len() as f64) < max_sources {
+        return true;
+    }
+    let t = now_with(clock, st);
+    while let Some(Reverse(top)) = st.bheap.peek() {
+        let (tu, tk) = (top.0, top.1.clone());
+        if st.blocked.get(&tk) != Some(&tu) {
+            st.bheap.pop();
+            continue;
+        }
+        if tu <= t || tu < until {
+            st.bheap.pop();
+            st.blocked.remove(&tk);
+            return true;
+        }
+        return false;
+    }
+    false
+}
+
+/// Blocks ip's source for ms; false only when the table is full of longer blocks (not added).
+pub(crate) fn block_ip_with(
+    clock: &reporter::Clock,
+    max_sources: f64,
+    st: &mut State,
+    ip: &str,
+    ms: f64,
+) -> bool {
+    let k = source_key(ip);
+    if k.is_empty() || ms.is_nan() || ms <= 0.0 {
+        return true;
+    }
+    let until = now_with(clock, st) + ms;
+    if st.blocked.get(&k).is_some_and(|&u| u >= until) {
+        return true;
+    }
+    if !block_room_with(clock, max_sources, st, &k, until) {
+        return false;
+    }
+    st.blocked.insert(k.clone(), until);
+    st.bheap.push(Reverse(HeapItem(until, k)));
+    if st.bheap.len() > 4 * st.blocked.len() + 1024 {
+        st.bheap = st
+            .blocked
+            .iter()
+            .map(|(k, &u)| Reverse(HeapItem(u, k.clone())))
+            .collect();
+    }
+    true
+}
+
 pub(crate) fn wall_ms() -> f64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64() * 1000.0).unwrap_or(0.0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64() * 1000.0)
+        .unwrap_or(0.0)
 }
 
 impl XDefend {
@@ -523,11 +679,23 @@ impl XDefend {
         let off = |id: &str| o.disable.iter().any(|x| x == id);
         let (rl_on, rl_matches, rl_per_ms, rl_hold_ms) = match &o.rate_limit {
             RateLimit::Off => (false, 0.0, 1.0, 0.0),
-            RateLimit::On { matches, per_seconds, hold_seconds } => {
-                (true, clamp_opt(*matches, g.rl_matches), clamp_opt(*per_seconds, g.rl_per_seconds) * 1000.0, clamp_opt(*hold_seconds, g.rl_hold_seconds) * 1000.0)
-            }
+            RateLimit::On {
+                matches,
+                per_seconds,
+                hold_seconds,
+            } => (
+                true,
+                clamp_opt(*matches, g.rl_matches),
+                clamp_opt(*per_seconds, g.rl_per_seconds) * 1000.0,
+                clamp_opt(*hold_seconds, g.rl_hold_seconds) * 1000.0,
+            ),
         };
-        let deny: HashSet<String> = o.deny_list.iter().filter(|t| !t.is_empty()).cloned().collect();
+        let deny: HashSet<String> = o
+            .deny_list
+            .iter()
+            .filter(|t| !t.is_empty())
+            .cloned()
+            .collect();
         if !o.deny_list.is_empty() && deny.is_empty() {
             panic!("live guard: deny_list must hold non-empty strings (received a non-empty list with no valid token)");
         }
@@ -545,14 +713,53 @@ impl XDefend {
                     report("live guard: contain hooks / tarpit are configured but off (they need contain: true, Mode::Block and allow_block not false); nothing will be called");
                     (None, None)
                 } else if on {
-                    (Some(contain::Hooks::new(t, &report)), t.tarpit.as_ref().map(contain::TarpitGate::new))
+                    (
+                        Some(contain::Hooks::new(t, &report)),
+                        t.tarpit.as_ref().map(contain::TarpitGate::new),
+                    )
                 } else {
                     (None, None)
                 }
             }
             None => (None, None),
         };
-        let max_read = if o.max_read == 0 { g.body_read_cap } else { o.max_read }.min(64 << 20);
+        let max_read = if o.max_read == 0 {
+            g.body_read_cap
+        } else {
+            o.max_read
+        }
+        .min(64 << 20);
+        let tables = Arc::new(Mutex::new(State {
+            last_now: 0.0,
+            blocked: HashMap::new(),
+            bheap: BinaryHeap::new(),
+            holds: OMap::new(),
+            counts: OMap::new(),
+            nets: HashMap::new(),
+            bucket_t: 0.0,
+            bucket_at: 0.0,
+        }));
+        let max_sources = clamp_int(o.max_sources, g.max_sources);
+        let (slam_on, slam_case) = o
+            .trap
+            .as_ref()
+            .map_or((false, false), |t| (t.slam, t.case_sensitive_paths));
+        let console = Arc::new(reporter::ConsoleShared::new(
+            tables.clone(),
+            o.now.clone(),
+            max_sources,
+            o.on_error.clone(),
+            o.allow_block,
+            slam_on,
+            slam_case,
+            o.reporter.clone(),
+        ));
+        if let Some(rep) = &o.reporter {
+            // the reporter gets the only way to apply an answer, once, here; it is never exposed on the guard
+            if let Err(e) = rep.attach(console.sink()) {
+                panic!("live guard: {}", e);
+            }
+        }
         XDefend {
             local_mode: o.mode,
             allow_block: o.allow_block,
@@ -569,30 +776,30 @@ impl XDefend {
             inspect_body: o.inspect_body,
             max_body: o.max_body,
             max_read,
-            max_upload: if o.max_upload == 0 { DEFAULT_MAX_UPLOAD } else { o.max_upload },
+            max_upload: if o.max_upload == 0 {
+                DEFAULT_MAX_UPLOAD
+            } else {
+                o.max_upload
+            },
             too_large_on: !off(TOO_LARGE_ID),
             encoding_on: !off(ENCODING_ID),
             uninspect_on: !off(UNINSPECTABLE_ID),
             unscanned_on: !off(UNSCANNED_ID),
             strict_uploads: o.strict_uploads,
             proxy_hops: clamp_int(o.proxy_hops, g.proxy_hops) as usize,
-            max_sources: clamp_int(o.max_sources, g.max_sources),
+            max_sources,
             clock: o.now.clone(),
             on_err: o.on_error.clone(),
             on_event: o.on_event.clone(),
-            identity_of: if deny.is_empty() { None } else { o.identity_of.clone() },
+            identity_of: if deny.is_empty() {
+                None
+            } else {
+                o.identity_of.clone()
+            },
             deny,
             fault: o.fault_injection,
-            state: Mutex::new(State {
-                last_now: 0.0,
-                blocked: HashMap::new(),
-                bheap: BinaryHeap::new(),
-                holds: OMap::new(),
-                counts: OMap::new(),
-                nets: HashMap::new(),
-                bucket_t: 0.0,
-                bucket_at: 0.0,
-            }),
+            state: tables,
+            console,
             no_ip_told: AtomicBool::new(false),
             placement_told: AtomicBool::new(false),
             trip,
@@ -625,13 +832,13 @@ impl XDefend {
         self.tell_once(&self.placement_told, "xdefend: the layer runs inside an axum Router (Router::layer, route_layer or nest): wrap the WHOLE app instead (XDefendLayer::new(..).layer(app)); inside it, unmatched paths and decoys may never reach the guard (route_layer) and nested paths are read from OriginalUri");
     }
 
-    /// The mode in force: observe when allow_block is false, else the mode option.
+    /// The mode in force: observe when allow_block is false, else the mode of the last verified console answer (with
+    /// a reporter), else the mode option.
     pub fn mode(&self) -> Mode {
-        if self.allow_block {
-            self.local_mode
-        } else {
-            Mode::Observe
+        if !self.allow_block {
+            return Mode::Observe;
         }
+        self.console.snapshot().mode.unwrap_or(self.local_mode)
     }
 
     /// The ids of the rules in force, in match order.
@@ -661,11 +868,31 @@ impl XDefend {
 
     /// The one builder of every event: the request is read once (no body) for the method, the path (no query,
     /// printable ASCII, 512) and the user-agent (512 UTF-16 units, cut at a character), as guard.js does.
-    pub(crate) fn build_event(&self, kind: &str, action: &str, rule_id: Option<&str>, ref_id: Option<&str>, info: &Info) -> Event {
-        let head = Info { method: String::new(), url: info.url.clone(), headers: info.headers.clone(), ..Default::default() };
+    pub(crate) fn build_event(
+        &self,
+        kind: &str,
+        action: &str,
+        rule_id: Option<&str>,
+        ref_id: Option<&str>,
+        info: &Info,
+    ) -> Event {
+        let head = Info {
+            method: String::new(),
+            url: info.url.clone(),
+            headers: info.headers.clone(),
+            ..Default::default()
+        };
         let c = new_ctx(&head, false, self.max_body);
-        let p = if c.path.starts_with('/') { c.path.as_str() } else { "/" };
-        let path: String = p.chars().filter(|ch| ('!'..='~').contains(ch)).take(512).collect();
+        let p = if c.path.starts_with('/') {
+            c.path.as_str()
+        } else {
+            "/"
+        };
+        let path: String = p
+            .chars()
+            .filter(|ch| ('!'..='~').contains(ch))
+            .take(512)
+            .collect();
         let method = info.method.to_uppercase();
         let ts = {
             let mut st = self.lock();
@@ -676,9 +903,17 @@ impl XDefend {
             action: action.into(),
             rule_id: rule_id.map(String::from),
             ref_id: ref_id.map(String::from),
-            method: if method.is_empty() { "GET".into() } else { method },
+            method: if method.is_empty() {
+                "GET".into()
+            } else {
+                method
+            },
             path: if path.is_empty() { "/".into() } else { path },
-            ip: if info.ip.is_empty() { None } else { Some(info.ip.clone()) },
+            ip: if info.ip.is_empty() {
+                None
+            } else {
+                Some(info.ip.clone())
+            },
             asn: info.asn,
             country: info.country.clone(),
             user_agent: Some(jsutil::js_slice(c.header("user-agent"), 512)),
@@ -701,7 +936,9 @@ impl XDefend {
                 false
             }
             Err(_) => {
-                self.on_error("xdefend: identity_of panicked; the request goes on to the ordinary checks");
+                self.on_error(
+                    "xdefend: identity_of panicked; the request goes on to the ordinary checks",
+                );
                 false
             }
         }
@@ -712,54 +949,12 @@ impl XDefend {
     }
 
     fn now(&self, st: &mut State) -> f64 {
-        let v = match &self.clock {
-            Some(f) => f(),
-            None => wall_ms(),
-        };
-        if v.is_finite() {
-            st.last_now = v;
-        }
-        st.last_now
-    }
-
-    fn block_room(&self, st: &mut State, k: &str, until: f64) -> bool {
-        if st.blocked.contains_key(k) || (st.blocked.len() as f64) < self.max_sources {
-            return true;
-        }
-        let t = self.now(st);
-        while let Some(Reverse(top)) = st.bheap.peek() {
-            let (tu, tk) = (top.0, top.1.clone());
-            if st.blocked.get(&tk) != Some(&tu) {
-                st.bheap.pop();
-                continue;
-            }
-            if tu <= t || tu < until {
-                st.bheap.pop();
-                st.blocked.remove(&tk);
-                return true;
-            }
-            return false;
-        }
-        false
+        now_with(&self.clock, st)
     }
 
     fn block_ip(&self, st: &mut State, ip: &str, ms: f64) {
-        let k = source_key(ip);
-        if k.is_empty() || ms <= 0.0 {
-            return;
-        }
-        let until = self.now(st) + ms;
-        if st.blocked.get(&k).is_some_and(|&u| u >= until) {
-            return;
-        }
-        if !self.block_room(st, &k, until) {
+        if !block_ip_with(&self.clock, self.max_sources, st, ip, ms) {
             self.on_error("live guard: block table full of longer blocks; block not added");
-            return;
-        }
-        st.blocked.insert(k.clone(), until);
-        st.bheap.push(Reverse(HeapItem(until, k)));
-        if st.bheap.len() > 4 * st.blocked.len() + 1024 {
-            st.bheap = st.blocked.iter().map(|(k, &u)| Reverse(HeapItem(u, k.clone()))).collect();
         }
     }
 
@@ -827,7 +1022,9 @@ impl XDefend {
             st.bucket_at = t;
         }
         if t > st.bucket_at {
-            st.bucket_t = self.rl_matches.min(st.bucket_t + ((t - st.bucket_at) * self.rl_matches) / self.rl_per_ms);
+            st.bucket_t = self
+                .rl_matches
+                .min(st.bucket_t + ((t - st.bucket_at) * self.rl_matches) / self.rl_per_ms);
             st.bucket_at = t;
         }
         st.bucket_t
@@ -859,7 +1056,11 @@ impl XDefend {
             let sp = spec();
             for i in 1..=2 {
                 let cap_n = if i == 2 { sp.wide_cap } else { sp.net_cap };
-                let old = st.nets.get(&keys[i]).filter(|s| s.len() >= cap_n).and_then(|s| s.first_key());
+                let old = st
+                    .nets
+                    .get(&keys[i])
+                    .filter(|s| s.len() >= cap_n)
+                    .and_then(|s| s.first_key());
                 if let Some(o) = old {
                     Self::uncount(st, &o);
                 }
@@ -874,9 +1075,20 @@ impl XDefend {
                     Self::uncount(st, &o);
                 }
             }
-            st.counts.set(k, Window { ws: t, prev: 0.0, cur: 0.0, nets: [keys[1].clone(), keys[2].clone()] });
+            st.counts.set(
+                k,
+                Window {
+                    ws: t,
+                    prev: 0.0,
+                    cur: 0.0,
+                    nets: [keys[1].clone(), keys[2].clone()],
+                },
+            );
             for p in [&keys[1], &keys[2]] {
-                st.nets.entry(p.clone()).or_insert_with(OMap::new).set(k, ());
+                st.nets
+                    .entry(p.clone())
+                    .or_insert_with(OMap::new)
+                    .set(k, ());
             }
         }
         let (per, matches) = (self.rl_per_ms, self.rl_matches);
@@ -950,19 +1162,19 @@ impl XDefend {
     /// Decides one request. It never panics: any error inside the guard lets the request through (`on_error` is
     /// told).
     pub fn decide(&self, info: &Info) -> Decision {
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.decide_inner(info))) {
-            Ok(d) => d,
-            Err(e) => {
-                let msg = e.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| e.downcast_ref::<String>().cloned()).unwrap_or_else(|| "panic".into());
-                self.on_error(&format!("xdefend: {}", msg));
-                Decision::default()
-            }
-        }
+        self.decide_full(info).0
     }
 
     /// CONTAIN for one high-confidence signal (block mode, contain on): rotate (a mapped canary), isolate (a mapped
     /// decoy), evict (a verified identity); each on its own thread. Never panics, never changes the answer.
-    fn contain_for(&self, reason: &'static str, info: &Info, decoy_id: &str, kind: &str, basic: bool) {
+    fn contain_for(
+        &self,
+        reason: &'static str,
+        info: &Info,
+        decoy_id: &str,
+        kind: &str,
+        basic: bool,
+    ) {
         let c = match &self.contain {
             Some(c) if self.mode() == Mode::Block && !decoy_id.is_empty() => c,
             _ => return,
@@ -974,34 +1186,71 @@ impl XDefend {
         let err = |e: &str| self.on_error(e);
         let mut calls: Vec<contain::Call> = Vec::new();
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let ctx = ContainContext { reason, decoy_id: contain::cap(decoy_id, 256), source: contain::cap(&info.ip, 64), method: contain::cap(&info.method, 16), path: contain::path_of(&info.url), at: now() };
+            let ctx = ContainContext {
+                reason,
+                decoy_id: contain::cap(decoy_id, 256),
+                source: contain::cap(&info.ip, 64),
+                method: contain::cap(&info.method, 16),
+                path: contain::path_of(&info.url),
+                at: now(),
+            };
             let canary = kind == "canary";
             if canary {
                 if let Some(r) = c.keys.get(decoy_id) {
                     // the rotate is marked in flight HERE, before identify runs app code; run() below always starts it
                     if c.take("rotate", r, now(), &err) {
-                        let (f, r2, cx) = (c.trap.on_rotate.clone().expect("rotate"), r.clone(), ctx.clone());
-                        calls.push(contain::Call { kind: "rotate", key: r.clone(), run: Box::new(move || f(&r2, &cx)) });
+                        let (f, r2, cx) = (
+                            c.trap.on_rotate.clone().expect("rotate"),
+                            r.clone(),
+                            ctx.clone(),
+                        );
+                        calls.push(contain::Call {
+                            kind: "rotate",
+                            key: r.clone(),
+                            run: Box::new(move || f(&r2, &cx)),
+                        });
                     }
                 }
             }
-            if contain::same_origin_script(info) || (canary && !basic && !contain::has_cookie(info) && !contain::browser_marked(info)) {
+            if contain::same_origin_script(info)
+                || (canary
+                    && !basic
+                    && !contain::has_cookie(info)
+                    && !contain::browser_marked(info))
+            {
                 let comp = c.comps.get(decoy_id).cloned();
-                let want_isolate = comp.is_some() && (kind != "route" || c.route_isolate.contains(decoy_id));
+                let want_isolate =
+                    comp.is_some() && (kind != "route" || c.route_isolate.contains(decoy_id));
                 if want_isolate || c.has("evict") {
-                    let id = if c.trap.identify.is_some() { c.identity(info, &err) } else { None };
+                    let id = if c.trap.identify.is_some() {
+                        c.identity(info, &err)
+                    } else {
+                        None
+                    };
                     let known = id.is_some();
                     if let Some(comp) = comp.filter(|_| want_isolate && (canary || known)) {
                         if c.take("isolate", &comp, now(), &err) {
-                            let (f, cx, k) = (c.trap.on_isolate.clone().expect("isolate"), ctx.clone(), comp.clone());
-                            calls.push(contain::Call { kind: "isolate", key: comp, run: Box::new(move || f(&k, &cx)) });
+                            let (f, cx, k) = (
+                                c.trap.on_isolate.clone().expect("isolate"),
+                                ctx.clone(),
+                                comp.clone(),
+                            );
+                            calls.push(contain::Call {
+                                kind: "isolate",
+                                key: comp,
+                                run: Box::new(move || f(&k, &cx)),
+                            });
                         }
                     }
                     if let Some(id) = id {
                         let k = contain::identity_key(&id);
                         if c.take("evict", &k, now(), &err) {
                             let (f, cx) = (c.trap.on_evict.clone().expect("evict"), ctx.clone());
-                            calls.push(contain::Call { kind: "evict", key: k, run: Box::new(move || f(&id, &cx)) });
+                            calls.push(contain::Call {
+                                kind: "evict",
+                                key: k,
+                                run: Box::new(move || f(&id, &cx)),
+                            });
                         }
                     }
                 }
@@ -1053,7 +1302,11 @@ impl XDefend {
 
     /// Whether contain is on, and the hooks' and the tarpit's counters.
     pub fn contain(&self) -> ContainStats {
-        ContainStats { on: self.contain.is_some(), hooks: self.contain.as_ref().map(|c| c.stats()), tarpit: self.tarpit.as_ref().map(|t| t.stats()) }
+        ContainStats {
+            on: self.contain.is_some(),
+            hooks: self.contain.as_ref().map(|c| c.stats()),
+            tarpit: self.tarpit.as_ref().map(|t| t.stats()),
+        }
     }
 
     #[doc(hidden)]
@@ -1068,15 +1321,179 @@ impl XDefend {
         }
     }
 
-    fn decide_inner(&self, info: &Info) -> Decision {
+    /// The rules over the request: the adapter's body views each whole and on their own (the first view that matches
+    /// decides), else the body handed to decide.
+    fn match_body(
+        &self,
+        info: &Info,
+        views: Option<&BodyViews>,
+        rs: &[&'static Rule],
+    ) -> Option<&'static Rule> {
+        match views {
+            Some(bv) => {
+                // the head only: the body views are never copied (a deep document is cloned or dropped once, not per view)
+                let one = Info {
+                    method: info.method.clone(),
+                    url: info.url.clone(),
+                    headers: info.headers.clone(),
+                    raw_headers: info.raw_headers.clone(),
+                    ip: info.ip.clone(),
+                    body: Body::None,
+                    asn: None,
+                    country: None,
+                };
+                let mut c = new_ctx(&one, false, self.max_body);
+                if bv.views.is_empty() {
+                    return match_rules(&c, rs);
+                }
+                for v in &bv.views {
+                    set_view(&mut c, v);
+                    if let Some(r) = match_rules(&c, rs) {
+                        return Some(r);
+                    }
+                }
+                None
+            }
+            None => match_rules(&new_ctx(info, self.inspect_body, self.max_body), rs),
+        }
+    }
+
+    /// Runs one reporter call: a panic never reaches the request (on_error is told).
+    pub(crate) fn fire(&self, f: impl FnOnce(&dyn Reporter)) {
+        if let Some(rep) = &self.console.reporter {
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(rep.as_ref()))).is_err() {
+                self.on_error("live guard: reporter: panic");
+            }
+        }
+    }
+
+    /// Hands one rule match to the reporter (when one is plugged in); its path is built from the RAW target with every
+    /// `;params` cut (never the decoded path on_event shows).
+    pub(crate) fn report(&self, rule_id: &str, action: &str, info: &Info) {
+        if self.console.reporter.is_none() {
+            return;
+        }
+        let ri = ReportInfo {
+            ip: info.ip.clone(),
+            asn: info.asn,
+            country: info.country.clone(),
+            user_agent: jsutil::js_slice(rules::header_of(&info.headers, "user-agent"), 512),
+            method: info.method.clone(),
+            path: reporter::report_path(&info.url),
+        };
+        self.fire(|r| r.event(rule_id, action, ri));
+    }
+
+    /// Asks the console for its answer now (with a reporter); nothing in local-only mode.
+    pub fn pull(&self) {
+        self.fire(|r| r.pull());
+    }
+
+    /// Waits at most `timeout` for every report the reporter still has queued or in flight (tests; a graceful
+    /// shutdown). true when nothing is left (local-only mode: always).
+    pub fn drain(&self, timeout: std::time::Duration) -> bool {
+        if self.console.reporter.is_none() {
+            return true;
+        }
+        let mut ok = false;
+        self.fire(|r| ok = r.drain(timeout));
+        ok
+    }
+
+    /// Whether slams are switched on (`Trap::slam`), and the slams in force now.
+    pub fn slam(&self) -> SlamState {
+        let st = self.console.snapshot();
+        let mut slams = self.console.active_slams(&st);
+        for s in slams.iter_mut() {
+            s.folds.clear();
+        }
+        SlamState {
+            on: self.console.slam_on,
+            slams,
+        }
+    }
+
+    /// The rules the org switched off in its console (console toggles only), from the last verified answer.
+    pub fn console_disabled(&self) -> Vec<String> {
+        reporter::ordered_off(&self.console.snapshot())
+    }
+
+    /// Whether the guard is local-only (no reporter).
+    pub fn local(&self) -> bool {
+        self.console.reporter.is_none()
+    }
+
+    /// slam_ineffective: a slammed body-reading rule covers a request carrying a body (Content-Length > 0 or
+    /// Transfer-Encoding) while body inspection is off. ONE on_error warning per slam (by id), never a refusal.
+    fn slam_ineffective(&self, info: &Info, sl: &[SlamEntry], sr: &HashSet<String>) {
+        let cl = rules::header_of(&info.headers, "content-length").trim();
+        let carries = cl.parse::<u64>().is_ok_and(|n| n > 0)
+            || !rules::header_of(&info.headers, "transfer-encoding").is_empty();
+        if !carries {
+            return;
+        }
+        let mut names: Vec<String> = Vec::new();
+        {
+            let mut seen = self.console.seen.lock().unwrap_or_else(|e| e.into_inner());
+            for s in sl {
+                if s.rule_id.is_empty()
+                    || !sr.contains(&s.rule_id)
+                    || seen.slam_warned.contains(&s.id)
+                    || !reporter::SLAM_BODY_RULES.contains(&s.rule_id.as_str())
+                {
+                    continue;
+                }
+                if seen.slam_warned.len() >= 1000 {
+                    seen.slam_warned.clear();
+                }
+                seen.slam_warned.insert(s.id.clone());
+                names.push(s.rule_id.clone());
+            }
+        }
+        if names.is_empty() {
+            return;
+        }
+        self.on_error(&format!("slam_ineffective: body inspection off: a slam on a body-reading rule ({}) cannot see request bodies on this guard; only the rest of the rule (path, query) is enforced. Turn body inspection on (inspect_body) to enforce it on bodies", names.join(", ")));
+    }
+
+    /// decide, plus whether a slammed body-reading rule covers this request in observe mode (the adapter then applies
+    /// the block-mode body refusals: too large, encoding, unscanned).
+    pub(crate) fn decide_full(&self, info: &Info) -> (Decision, bool) {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.decide_inner(info))) {
+            Ok(d) => d,
+            Err(e) => {
+                let msg = e
+                    .downcast_ref::<&str>()
+                    .map(|s| s.to_string())
+                    .or_else(|| e.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "panic".into());
+                self.on_error(&format!("xdefend: {}", msg));
+                (Decision::default(), false)
+            }
+        }
+    }
+
+    fn decide_inner(&self, info: &Info) -> (Decision, bool) {
         let s = spec();
-        let resp = |r: &spec::RespSpec| Response { status: r.status, text: r.text.clone(), headers: Vec::new() };
+        let resp = |r: &spec::RespSpec| Response {
+            status: r.status,
+            text: r.text.clone(),
+            headers: Vec::new(),
+        };
+        self.fire(|r| r.tick()); // queues a pull when one is due; never waits for it
         let blocking = self.mode() == Mode::Block;
         let wait = {
             let mut st = self.lock();
             if blocking && self.is_blocked_in(&mut st, &info.ip) {
                 // TARPIT (contain on): an already-blocked source's 403 goes out after one bounded wait; no hook fires here
-                return Decision { respond: Some(resp(&s.blocked)), rule: None, tarpit: self.tarpit.is_some() };
+                return (
+                    Decision {
+                        respond: Some(resp(&s.blocked)),
+                        rule: None,
+                        tarpit: self.tarpit.is_some(),
+                    },
+                    false,
+                );
             }
             if blocking {
                 self.limited_for(&mut st, &info.ip)
@@ -1086,90 +1503,295 @@ impl XDefend {
         };
         if wait > 0.0 {
             let mut r = resp(&s.limited);
-            r.headers.push((s.limited.retry_after_header.clone(), format!("{}", (wait / 1000.0).ceil() as i64)));
-            return Decision { respond: Some(r), rule: None, tarpit: false };
+            r.headers.push((
+                s.limited.retry_after_header.clone(),
+                format!("{}", (wait / 1000.0).ceil() as i64),
+            ));
+            return (
+                Decision {
+                    respond: Some(r),
+                    rule: None,
+                    tarpit: false,
+                },
+                false,
+            );
         }
         if let Some(d) = &self.decoys {
-            let hit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| d.inspect(info))).unwrap_or_else(|_| {
-                self.on_error("xdefend: decoys: panic");
-                None
-            });
+            let hit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| d.inspect(info)))
+                .unwrap_or_else(|_| {
+                    self.on_error("xdefend: decoys: panic");
+                    None
+                });
             if let Some(hit) = hit {
                 {
                     let mut st = self.lock();
                     self.block_ip(&mut st, &info.ip, self.block_ms);
                 }
-                self.emit(|| self.build_event("decoy_hit", "blocked", None, Some(&hit.decoy_id), info));
+                self.emit(|| {
+                    self.build_event("decoy_hit", "blocked", None, Some(&hit.decoy_id), info)
+                });
                 if blocking {
-                    self.contain_for(if hit.kind == "route" { "decoy_route" } else { "canary_key" }, info, &hit.decoy_id, hit.kind, hit.basic);
+                    self.contain_for(
+                        if hit.kind == "route" {
+                            "decoy_route"
+                        } else {
+                            "canary_key"
+                        },
+                        info,
+                        &hit.decoy_id,
+                        hit.kind,
+                        hit.basic,
+                    );
                 }
                 if hit.kind == "route" {
                     // TARPIT: decoy routes only, never a canary's 401
-                    return Decision { respond: Some(resp(&s.decoy_route)), rule: None, tarpit: blocking && self.tarpit.is_some() };
+                    return (
+                        Decision {
+                            respond: Some(resp(&s.decoy_route)),
+                            rule: None,
+                            tarpit: blocking && self.tarpit.is_some(),
+                        },
+                        false,
+                    );
                 }
-                return Decision { respond: Some(resp(&s.decoy_canary)), rule: None, tarpit: false };
+                return (
+                    Decision {
+                        respond: Some(resp(&s.decoy_canary)),
+                        rule: None,
+                        tarpit: false,
+                    },
+                    false,
+                );
             }
         }
         // IDENTITY DENY-LIST (opt-in): after the decoys, before the body rules. Never rate-limit-counted, never blocks
-        // the source IP, LOCAL only (on_event; this crate has no reporter and no network code).
+        // the source IP, LOCAL only (on_event; never the reporter: privacy gate G2).
         if self.identity_of.is_some() && self.identity_denied(info) {
-            self.emit(|| self.build_event("identity_denied", if blocking { "blocked" } else { "observed" }, None, None, info));
+            self.emit(|| {
+                self.build_event(
+                    "identity_denied",
+                    if blocking { "blocked" } else { "observed" },
+                    None,
+                    None,
+                    info,
+                )
+            });
             if blocking {
-                return Decision { respond: Some(resp(&s.blocked)), rule: Some("identity.denied".into()), tarpit: false };
+                return (
+                    Decision {
+                        respond: Some(resp(&s.blocked)),
+                        rule: Some("identity.denied".into()),
+                        tarpit: false,
+                    },
+                    false,
+                );
             }
             // observe mode: fall through to the ordinary rule checks
         }
         if self.fault {
             panic!("fault injection");
         }
-        let r: Option<&'static Rule> = match &info.body {
-            Body::Views(bv) if self.inspect_body => {
-                // each view runs through the rules whole and on its own, never joined to another and cut; the first
-                // view that matches decides (one block, never counted twice)
-                // the head only: the body views are never copied (a deep document is cloned or dropped once, not per view)
-                let one = Info { method: info.method.clone(), url: info.url.clone(), headers: info.headers.clone(), raw_headers: info.raw_headers.clone(), ip: info.ip.clone(), body: Body::None, asn: None, country: None };
-                let mut c = new_ctx(&one, false, self.max_body);
-                let mut r = None;
-                if bv.views.is_empty() {
-                    r = match_rules(&c, &self.rules);
-                }
-                for v in &bv.views {
-                    set_view(&mut c, v);
-                    r = match_rules(&c, &self.rules);
-                    if r.is_some() {
-                        break;
-                    }
-                }
-                if r.is_none() && bv.uninspectable && self.uninspect_on {
-                    r = Some(uninspectable_rule());
-                }
-                r
-            }
-            _ => match_rules(&new_ctx(info, self.inspect_body, self.max_body), &self.rules),
+        // SLAM (with a reporter and Trap::slam): a path Xtarwall proved for your org is denied (any mode); a slammed
+        // rule blocks even in observe mode. Checked after the decoys and the identity deny, before the rules.
+        let cs = self.console.snapshot();
+        let sl = self.console.active_slams(&cs);
+        let forms_cell: std::cell::OnceCell<Vec<Vec<String>>> = std::cell::OnceCell::new();
+        let forms = || {
+            forms_cell
+                .get_or_init(|| {
+                    let head = Info {
+                        method: info.method.clone(),
+                        url: info.url.clone(),
+                        ..Default::default()
+                    };
+                    let p = new_ctx(&head, false, self.max_body).path;
+                    reporter::slam_request_forms(&p, &info.url, self.console.slam_case)
+                })
+                .clone()
         };
+        let mut forced_body = false;
+        let mut slam_body = false;
+        let mut sr: HashSet<String> = HashSet::new();
+        if !sl.is_empty() {
+            // a target a slam cannot read whole (a raw '#', or a raw path past the path cap) is refused while any slam
+            // is active: never matched on a cut path, by a path slam or a forced rule (ref None: no one slam proved it)
+            let mut cut = reporter::slam_unreadable(&info.url);
+            if !cut
+                && sl.iter().any(|x| !x.path.is_empty())
+                && reporter::slam_absolute_split(&info.url)
+            {
+                cut = true; // an absolute-form target read two ways is refused while a path slam is active
+            }
+            let sp = if cut {
+                None
+            } else {
+                reporter::slam_path_hit(&info.method, &sl, &forms)
+            };
+            if cut || sp.is_some() {
+                let r = sp.map(|x| x.id.clone());
+                self.emit(|| self.build_event("slam_blocked", "blocked", None, r.as_deref(), info));
+                self.console
+                    .trap_event("slam_blocked", info, reporter::report_path(&info.url), r);
+                return (
+                    Decision {
+                        respond: Some(resp(&s.blocked)),
+                        rule: None,
+                        tarpit: false,
+                    },
+                    false,
+                );
+            }
+            sr = reporter::slam_rules_for(&info.method, &sl, &forms);
+            if !sr.is_empty()
+                && (reporter::slam_query_long(&info.url)
+                    || reporter::slam_absolute_split(&info.url))
+            {
+                // a slammed rule never reads a cut query (a raw query past the query cap), nor an absolute-form target
+                // read two ways: refused in any mode
+                self.emit(|| self.build_event("slam_blocked", "blocked", None, None, info));
+                self.console.trap_event(
+                    "slam_blocked",
+                    info,
+                    reporter::report_path(&info.url),
+                    None,
+                );
+                return (
+                    Decision {
+                        respond: Some(resp(&s.blocked)),
+                        rule: None,
+                        tarpit: false,
+                    },
+                    false,
+                );
+            }
+            slam_body = reporter::SLAM_BODY_RULES.iter().any(|id| sr.contains(*id));
+            forced_body = !blocking && slam_body;
+            if slam_body && !self.inspect_body {
+                // body inspection off: the slammed body rule cannot see a body (warned once per slam, never refused)
+                self.slam_ineffective(info, &sl, &sr);
+            }
+        }
+        let forced_rules: Vec<&'static Rule> = self
+            .rules
+            .iter()
+            .copied()
+            .filter(|r| sr.contains(&r.id))
+            .collect();
+        let owned: Vec<&'static Rule>;
+        let rules: &[&'static Rule] = if cs.off.is_empty() {
+            &self.rules
+        } else {
+            owned = self
+                .rules
+                .iter()
+                .copied()
+                .filter(|r| !cs.off.contains(&r.id) || sr.contains(&r.id))
+                .collect();
+            &owned
+        };
+        let views = match &info.body {
+            Body::Views(bv) if self.inspect_body => Some(bv),
+            _ => None,
+        };
+        // a slammed body-reading rule: a body cut at max_body or one that cannot be read as text at all (a body handed
+        // to decide whole; the adapter's views are read whole) is refused in any mode; the rule would read only its head
+        let mut body_cut = false;
+        if slam_body && self.inspect_body {
+            body_cut = match views {
+                Some(bv) => bv.unread,
+                None => rules::body_truncated(&info.body, self.max_body),
+            };
+        }
+        let mut r: Option<&'static Rule> = None;
+        let mut forced = false;
+        if !blocking && !forced_rules.is_empty() {
+            r = self.match_body(info, views, &forced_rules);
+            forced = r.is_some();
+        }
+        let uninspectable = views.is_some_and(|v| v.uninspectable) && self.uninspect_on;
+        if r.is_none() {
+            r = self.match_body(info, views, rules);
+            if r.is_none() && uninspectable {
+                r = Some(uninspectable_rule()); // after every rule: a body read the wrong way
+                forced = forced_body; // a slammed body-reading rule refuses it in observe mode too
+            }
+        }
         let r = match r {
             Some(r) => r,
-            None => return Decision::default(),
+            None if body_cut => {
+                // the cut body under a slammed body-reading rule: 403, rule body.unscanned (as guard.js answers it)
+                self.emit(|| {
+                    self.build_event("rule_match", "blocked", Some(UNSCANNED_ID), None, info)
+                });
+                self.report(UNSCANNED_ID, "blocked", info);
+                return (
+                    Decision {
+                        respond: Some(resp(&s.blocked)),
+                        rule: Some(UNSCANNED_ID.into()),
+                        tarpit: false,
+                    },
+                    forced_body,
+                );
+            }
+            None => return (Decision::default(), forced_body),
         };
-        if self.hints && !HINTED.load(Ordering::SeqCst) {
-            hint_once(&r.id, blocking);
+        let synthetic = r.id == UNINSPECTABLE_ID;
+        // an observe-only match of another rule never skips the body refusal a slammed body-reading rule forces (a body
+        // read the wrong way, or cut at max_body): 403, the matched rule kept and reported as observed
+        let body_refused =
+            !blocking && !forced && !synthetic && (forced_body && uninspectable || body_cut);
+        let action = if blocking || forced {
+            "blocked"
+        } else {
+            "observed"
+        };
+        if self.console.reporter.is_none() && self.hints && !HINTED.load(Ordering::SeqCst) {
+            hint_once(&r.id, blocking || forced);
         }
-        // among the synthetic body.* answers only body.unscanned reaches on_event (emitted by the adapters)
+        // among the synthetic body.* answers only body.unscanned reaches on_event (emitted by the adapters); the
+        // reporter gets the same matches
         if r.id != UNINSPECTABLE_ID && r.id != TOO_LARGE_ID && r.id != ENCODING_ID {
-            self.emit(|| self.build_event("rule_match", if blocking { "blocked" } else { "observed" }, Some(&r.id), None, info));
+            self.emit(|| self.build_event("rule_match", action, Some(&r.id), None, info));
+            self.report(&r.id, action, info);
+        }
+        if forced || body_refused {
+            return (
+                Decision {
+                    respond: Some(resp(&s.blocked)),
+                    rule: Some(r.id.clone()),
+                    tarpit: false,
+                },
+                forced_body,
+            );
         }
         if !blocking {
-            return Decision { respond: None, rule: Some(r.id.clone()), tarpit: false };
+            return (
+                Decision {
+                    respond: None,
+                    rule: Some(r.id.clone()),
+                    tarpit: false,
+                },
+                forced_body,
+            );
         }
         {
             let mut st = self.lock();
-            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.note_match(&mut st, &info.ip)));
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.note_match(&mut st, &info.ip)
+            }));
             if res.is_err() {
                 drop(st);
                 self.on_error("xdefend: rate limit: panic");
             }
         }
-        Decision { respond: Some(resp(&s.blocked)), rule: Some(r.id.clone()), tarpit: false }
+        (
+            Decision {
+                respond: Some(resp(&s.blocked)),
+                rule: Some(r.id.clone()),
+                tarpit: false,
+            },
+            false,
+        )
     }
 }
 
@@ -1199,10 +1821,30 @@ pub mod __internals {
         crate::jsutil::lenient_decode(s)
     }
     /// path, query, params (key, value), parts, malformed
-    pub fn request_context(url: &str) -> (String, String, Vec<(String, Option<String>)>, Vec<String>, bool) {
-        let info = Info { url: url.into(), ..Default::default() };
+    pub fn request_context(
+        url: &str,
+    ) -> (
+        String,
+        String,
+        Vec<(String, Option<String>)>,
+        Vec<String>,
+        bool,
+    ) {
+        let info = Info {
+            url: url.into(),
+            ..Default::default()
+        };
         let c = new_ctx(&info, false, 0);
-        (c.path.clone(), c.query.clone(), c.params.iter().map(|p| (p.k.clone(), p.v.clone())).collect(), c.parts.clone(), c.malformed)
+        (
+            c.path.clone(),
+            c.query.clone(),
+            c.params
+                .iter()
+                .map(|p| (p.k.clone(), p.v.clone()))
+                .collect(),
+            c.parts.clone(),
+            c.malformed,
+        )
     }
     pub fn whatwg_host(authority: &str) -> Option<String> {
         crate::host::whatwg_authority_host(authority)
@@ -1216,7 +1858,11 @@ pub mod __internals {
     /// every rule that fires on its own, in rule order
     pub fn matches(info: &Info) -> Vec<String> {
         let c = new_ctx(info, true, 0);
-        rules::all_rules().iter().filter(|r| (r.test)(&c)).map(|r| r.id.clone()).collect()
+        rules::all_rules()
+            .iter()
+            .filter(|r| (r.test)(&c))
+            .map(|r| r.id.clone())
+            .collect()
     }
 }
 

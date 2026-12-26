@@ -4,7 +4,9 @@
 
 /// The length JavaScript reports: an astral character counts 2.
 pub(crate) fn js_len(s: &str) -> usize {
-    s.chars().map(|c| if (c as u32) > 0xFFFF { 2 } else { 1 }).sum()
+    s.chars()
+        .map(|c| if (c as u32) > 0xFFFF { 2 } else { 1 })
+        .sum()
 }
 
 /// s.slice(0, n) in UTF-16 code units. A pair cut in two leaves a lone high surrogate in JS; Rust writes U+FFFD.
@@ -33,7 +35,11 @@ pub(crate) fn js_slice(s: &str, n: usize) -> String {
 
 /// The WHATWG UTF-8 decoder: each maximal invalid subpart becomes U+FFFD (Rust's lossy decoding does the same).
 pub(crate) fn utf8_decode(b: &[u8], strip_bom: bool) -> String {
-    let b = if strip_bom && b.starts_with(&[0xEF, 0xBB, 0xBF]) { &b[3..] } else { b };
+    let b = if strip_bom && b.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        &b[3..]
+    } else {
+        b
+    };
     String::from_utf8_lossy(b).into_owned()
 }
 
@@ -106,7 +112,10 @@ fn b64val(c: u8) -> i32 {
 
 /// window.atob: the bytes as a Latin-1 string; None where atob throws.
 pub(crate) fn atob(s: &str) -> Option<String> {
-    let mut t: Vec<u8> = s.bytes().filter(|c| !matches!(c, b'\t' | b'\n' | 0x0C | b'\r' | b' ')).collect();
+    let mut t: Vec<u8> = s
+        .bytes()
+        .filter(|c| !matches!(c, b'\t' | b'\n' | 0x0C | b'\r' | b' '))
+        .collect();
     if t.len() % 4 == 0 {
         if t.ends_with(b"==") {
             t.truncate(t.len() - 2);

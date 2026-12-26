@@ -3,7 +3,10 @@
 //! app framework's own reading (multer for axum, actix-multipart for actix-web) agree on its name and on file vs
 //! field; any disagreement makes the body uninspectable (fail closed). The app still gets the original bytes.
 
-use crate::body::{binary_texts, body_views_of, declared_charsets, one_text, qp_decode, res, sniff, Kind, ViewSet, MAX_PARTS, PART_HEADER_MAX, SNIFF_BYTES};
+use crate::body::{
+    binary_texts, body_views_of, declared_charsets, one_text, qp_decode, res, sniff, Kind, ViewSet,
+    MAX_PARTS, PART_HEADER_MAX, SNIFF_BYTES,
+};
 use crate::json::{JsValue, ObjBuilder};
 use crate::jsutil::{lenient_decode, py_space, utf8_text};
 use crate::spec::compile;
@@ -43,7 +46,11 @@ fn disposition(v: &str) -> Option<(String, bool)> {
         if params.contains_key(&k) {
             return None;
         }
-        let val = c.get(2).or_else(|| c.get(3)).map(|x| x.as_str()).unwrap_or("");
+        let val = c
+            .get(2)
+            .or_else(|| c.get(3))
+            .map(|x| x.as_str())
+            .unwrap_or("");
         params.insert(k, val.to_string());
         pos += c.get(0)?.end();
     }
@@ -103,9 +110,15 @@ fn html_unescape(s: &str) -> String {
         let ent = end.map(|e| &tail[1..e]);
         let rep: Option<String> = ent.and_then(|e| {
             if let Some(h) = e.strip_prefix("#x").or_else(|| e.strip_prefix("#X")) {
-                u32::from_str_radix(h, 16).ok().and_then(char::from_u32).map(String::from)
+                u32::from_str_radix(h, 16)
+                    .ok()
+                    .and_then(char::from_u32)
+                    .map(String::from)
             } else if let Some(d) = e.strip_prefix('#') {
-                d.parse::<u32>().ok().and_then(char::from_u32).map(String::from)
+                d.parse::<u32>()
+                    .ok()
+                    .and_then(char::from_u32)
+                    .map(String::from)
             } else {
                 match e {
                     "amp" => Some("&".into()),
@@ -216,7 +229,12 @@ fn boundary_present() -> &'static Regex {
 /// like any body). Bad when a boundary parameter is present but the guard cannot read it exactly as the app's parser
 /// would -- empty, unterminated, longer than the 200-char cap (so the regex would truncate it), trailed by junk a
 /// parser would split on, or two of them -- such a body is uninspectable (Rules.md rule 11), never a plain body.
-pub(crate) fn start(content_type: &str, max: usize, limit: usize, reader: Option<PartReader>) -> Start {
+pub(crate) fn start(
+    content_type: &str,
+    max: usize,
+    limit: usize,
+    reader: Option<PartReader>,
+) -> Start {
     let present = boundary_present().find_iter(content_type).count();
     if present == 0 {
         return Start::None; // no boundary parameter at all: read like any body
@@ -226,14 +244,23 @@ pub(crate) fn start(content_type: &str, max: usize, limit: usize, reader: Option
         return Start::Bad; // a boundary present but unparsable, or two boundaries: fail closed
     }
     let whole = found[0].get(0).unwrap();
-    let tail = content_type[whole.end()..].trim_start_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
+    let tail =
+        content_type[whole.end()..].trim_start_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
     if !(tail.is_empty() || tail.starts_with(';')) {
         return Start::Bad; // the value ran past the cap or into junk the parsers would read differently
     }
-    let b = found[0].get(1).or_else(|| found[0].get(2)).map(|x| x.as_str()).unwrap_or("");
+    let b = found[0]
+        .get(1)
+        .or_else(|| found[0].get(2))
+        .map(|x| x.as_str())
+        .unwrap_or("");
     let mut d = b"--".to_vec();
     for r in b.chars() {
-        d.push(if (r as u32) > 0xff { b'?' } else { r as u32 as u8 }); // latin-1, "?" for anything else
+        d.push(if (r as u32) > 0xff {
+            b'?'
+        } else {
+            r as u32 as u8
+        }); // latin-1, "?" for anything else
     }
     Start::Scan(Box::new(Scan {
         d,
@@ -438,7 +465,11 @@ impl Scan {
             }
             h.insert(k, utf8_text(v));
         }
-        let (name, is_file) = match disposition(h.get("content-disposition").map(|s| s.as_str()).unwrap_or("")) {
+        let (name, is_file) = match disposition(
+            h.get("content-disposition")
+                .map(|s| s.as_str())
+                .unwrap_or(""),
+        ) {
             Some(x) => x,
             None => return false,
         };
@@ -449,8 +480,14 @@ impl Scan {
                 _ => return false,
             }
         }
-        let cte = h.get("content-transfer-encoding").map(|s| s.trim_matches(py_space).to_lowercase()).unwrap_or_default();
-        if !matches!(cte.as_str(), "" | "7bit" | "8bit" | "binary" | "base64" | "quoted-printable") {
+        let cte = h
+            .get("content-transfer-encoding")
+            .map(|s| s.trim_matches(py_space).to_lowercase())
+            .unwrap_or_default();
+        if !matches!(
+            cte.as_str(),
+            "" | "7bit" | "8bit" | "binary" | "base64" | "quoted-printable"
+        ) {
             return false;
         }
         if is_file {
@@ -461,7 +498,14 @@ impl Scan {
         if self.nfields > MAX_PARTS || self.nfiles > MAX_PARTS {
             return false; // the app refuses the body past its limit
         }
-        self.part = Some(Part { name, file: is_file, cte, ct: h.get("content-type").cloned().unwrap_or_default(), over: false, raw: Vec::new() });
+        self.part = Some(Part {
+            name,
+            file: is_file,
+            cte,
+            ct: h.get("content-type").cloned().unwrap_or_default(),
+            over: false,
+            raw: Vec::new(),
+        });
         true
     }
 
@@ -489,7 +533,12 @@ impl Scan {
         let mut variants: Vec<Vec<u8>> = vec![p.raw.clone()];
         match p.cte.as_str() {
             "base64" => {
-                let mut v: Vec<u8> = p.raw.iter().copied().filter(|c| !matches!(c, b' ' | b'\t' | b'\r' | b'\n')).collect();
+                let mut v: Vec<u8> = p
+                    .raw
+                    .iter()
+                    .copied()
+                    .filter(|c| !matches!(c, b' ' | b'\t' | b'\r' | b'\n'))
+                    .collect();
                 if p.over {
                     v.truncate(v.len() / 4 * 4);
                 }
@@ -526,7 +575,10 @@ impl Scan {
                     }
                 }
                 if !texts.is_empty() {
-                    self.fields.push(Field { name: p.name, texts });
+                    self.fields.push(Field {
+                        name: p.name,
+                        texts,
+                    });
                 }
                 return;
             }
@@ -581,7 +633,10 @@ impl Scan {
             }
         }
         if !texts.is_empty() {
-            self.fields.push(Field { name: p.name, texts });
+            self.fields.push(Field {
+                name: p.name,
+                texts,
+            });
         }
     }
 
@@ -615,7 +670,10 @@ impl Scan {
                 vs.add_doc(last.done());
             }
         }
-        let docs: Vec<JsValue> = std::mem::take(&mut self.docs.list).into_iter().filter_map(|v| if let View::Doc(d) = v { Some(d) } else { None }).collect();
+        let docs: Vec<JsValue> = std::mem::take(&mut self.docs.list)
+            .into_iter()
+            .filter_map(|v| if let View::Doc(d) = v { Some(d) } else { None })
+            .collect();
         if !docs.is_empty() {
             vs.add_doc(JsValue::Arr(docs)); // every parsed JSON file in one view
         }
@@ -707,15 +765,30 @@ pub struct Spool {
 
 impl Spool {
     pub(crate) fn new() -> Spool {
-        Spool { mem: Vec::new(), file: None, file_len: 0, read_pos: 0, no_file: false, held: 0 }
+        Spool {
+            mem: Vec::new(),
+            file: None,
+            file_len: 0,
+            read_pos: 0,
+            no_file: false,
+            held: 0,
+        }
     }
 
     fn temp() -> Option<(std::fs::File, std::path::PathBuf)> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static N: AtomicU64 = AtomicU64::new(0);
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
         for _ in 0..4 {
-            let p = std::env::temp_dir().join(format!("xdefend-{}-{}-{}", std::process::id(), nanos, N.fetch_add(1, Ordering::Relaxed)));
+            let p = std::env::temp_dir().join(format!(
+                "xdefend-{}-{}-{}",
+                std::process::id(),
+                nanos,
+                N.fetch_add(1, Ordering::Relaxed)
+            ));
             let mut oo = std::fs::OpenOptions::new();
             oo.read(true).write(true).create_new(true);
             #[cfg(unix)]
@@ -775,7 +848,9 @@ impl Spool {
             if let Some((f, _)) = self.file.as_mut() {
                 let want = ((self.file_len - self.read_pos) as usize).min(64 << 10);
                 let mut buf = vec![0u8; want];
-                let r = f.seek(SeekFrom::Start(self.read_pos)).and_then(|_| f.read_exact(&mut buf));
+                let r = f
+                    .seek(SeekFrom::Start(self.read_pos))
+                    .and_then(|_| f.read_exact(&mut buf));
                 return match r {
                     Ok(()) => {
                         self.read_pos += want as u64;
@@ -853,15 +928,25 @@ pub(crate) fn multer_reader(header: &[u8]) -> Option<(Option<String>, bool)> {
                 (&rest[..k], escaped)
             } else {
                 let rest = trim_start(rest);
-                let j = rest.iter().position(|&c| c == b';' || c == b' ').unwrap_or(rest.len());
+                let j = rest
+                    .iter()
+                    .position(|&c| c == b';' || c == b' ')
+                    .unwrap_or(rest.len());
                 (&rest[..j], false)
             };
             let s = std::str::from_utf8(bytes).ok()?;
-            return Some(if escaped { s.replace("\\\"", "\"") } else { s.to_string() });
+            return Some(if escaped {
+                s.replace("\\\"", "\"")
+            } else {
+                s.to_string()
+            });
         }
         None
     }
-    Some((extract(header, b"name"), extract(header, b"filename").is_some()))
+    Some((
+        extract(header, b"name"),
+        extract(header, b"filename").is_some(),
+    ))
 }
 
 /// The real multer (axum's Multipart) against the port in multer_reader, so a multer release that reads
@@ -893,12 +978,16 @@ mod multer_drift {
             "form-data; name=\"\"",
             "form-data",
         ];
-        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
         let mut compared = 0;
         for cd in corpus {
             let body = format!("--XB\r\nContent-Disposition: {}\r\n\r\nv\r\n--XB--\r\n", cd);
             let got = rt.block_on(async move {
-                let s = futures_util::stream::once(async move { Ok::<bytes::Bytes, std::io::Error>(bytes::Bytes::from(body)) });
+                let s = futures_util::stream::once(async move {
+                    Ok::<bytes::Bytes, std::io::Error>(bytes::Bytes::from(body))
+                });
                 let mut m = multer::Multipart::new(s, "XB");
                 match m.next_field().await {
                     Ok(Some(f)) => Some((f.name().map(String::from), f.file_name().is_some())),
@@ -910,6 +999,11 @@ mod multer_drift {
                 assert_eq!(multer_reader(cd.as_bytes()), Some(got), "{}", cd);
             }
         }
-        assert!(compared >= corpus.len() - 2, "multer read only {} of {} parts", compared, corpus.len());
+        assert!(
+            compared >= corpus.len() - 2,
+            "multer read only {} of {} parts",
+            compared,
+            corpus.len()
+        );
     }
 }

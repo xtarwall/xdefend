@@ -43,7 +43,10 @@ impl<B> Service<Request<ReplayBody<B>>> for FullApp {
         Poll::Ready(Ok(()))
     }
     fn call(&mut self, _: Request<ReplayBody<B>>) -> Self::Future {
-        ready(Ok(Response::new(Full::new(Bytes::from(format!("hello {}", MARKER))))))
+        ready(Ok(Response::new(Full::new(Bytes::from(format!(
+            "hello {}",
+            MARKER
+        ))))))
     }
 }
 
@@ -57,13 +60,19 @@ fn opts(rt: Option<ResponseTripwire>, seen: &Seen) -> Options {
         rate_limit: RateLimit::Off,
         response_tripwire: rt,
         on_error: Some(Arc::new(|_: &str| {})),
-        on_event: Some(Arc::new(move |e: &Event| seen.lock().unwrap().push(e.clone()))),
+        on_event: Some(Arc::new(move |e: &Event| {
+            seen.lock().unwrap().push(e.clone())
+        })),
         ..Default::default()
     }
 }
 
 fn req(target: &str) -> Request<Empty<Bytes>> {
-    Request::builder().uri(target).header("host", "h.test").body(Empty::new()).unwrap()
+    Request::builder()
+        .uri(target)
+        .header("host", "h.test")
+        .body(Empty::new())
+        .unwrap()
 }
 
 /// the layer's service type is still nameable as before
@@ -79,7 +88,12 @@ where
 }
 
 fn trip_actions(seen: &Seen) -> Vec<String> {
-    seen.lock().unwrap().iter().filter(|e| e.kind == "response_tripwire").map(|e| e.action.clone()).collect()
+    seen.lock()
+        .unwrap()
+        .iter()
+        .filter(|e| e.kind == "response_tripwire")
+        .map(|e| e.action.clone())
+        .collect()
 }
 
 #[tokio::test]
@@ -111,7 +125,10 @@ async fn a_full_bytes_body_service_is_guarded() {
 #[tokio::test]
 async fn a_plain_layer_with_the_tripwire_set_flags_every_response_not_scannable() {
     let seen: Seen = Arc::default();
-    let rt = ResponseTripwire { markers: vec![MARKER.into()], ..Default::default() };
+    let rt = ResponseTripwire {
+        markers: vec![MARKER.into()],
+        ..Default::default()
+    };
     let mut svc = guarded(opts(Some(rt.clone()), &seen), FullApp);
     for _ in 0..2 {
         let r = svc.call(req("/export")).await.unwrap();

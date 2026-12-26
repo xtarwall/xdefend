@@ -23,7 +23,11 @@ pub struct Reply {
 
 impl Reply {
     pub fn header(&self, n: &str) -> &str {
-        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(n)).map(|(_, v)| v.as_str()).unwrap_or("")
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(n))
+            .map(|(_, v)| v.as_str())
+            .unwrap_or("")
     }
 }
 
@@ -37,22 +41,39 @@ fn parse(buf: &[u8]) -> Option<(Reply, bool)> {
     let head = String::from_utf8_lossy(&buf[..he]).to_string();
     let mut lines = head.split("\r\n");
     let status: u16 = lines.next()?.split(' ').nth(1)?.parse().ok()?;
-    let headers: Vec<(String, String)> = lines.filter_map(|l| l.split_once(':').map(|(k, v)| (k.trim().to_lowercase(), v.trim().to_string()))).collect();
+    let headers: Vec<(String, String)> = lines
+        .filter_map(|l| {
+            l.split_once(':')
+                .map(|(k, v)| (k.trim().to_lowercase(), v.trim().to_string()))
+        })
+        .collect();
     let rest = &buf[he + 4..];
-    let mut r = Reply { status, headers, body: Vec::new() };
-    if let Some(n) = r.headers.iter().find(|(k, _)| k == "content-length").and_then(|(_, v)| v.parse::<usize>().ok()) {
+    let mut r = Reply {
+        status,
+        headers,
+        body: Vec::new(),
+    };
+    if let Some(n) = r
+        .headers
+        .iter()
+        .find(|(k, _)| k == "content-length")
+        .and_then(|(_, v)| v.parse::<usize>().ok())
+    {
         let done = rest.len() >= n;
         r.body = rest[..rest.len().min(n)].to_vec();
         return Some((r, done));
     }
-    if r.header("transfer-encoding").eq_ignore_ascii_case("chunked") {
+    if r.header("transfer-encoding")
+        .eq_ignore_ascii_case("chunked")
+    {
         let mut i = 0;
         loop {
             let le = match find(&rest[i..], b"\r\n") {
                 Some(x) => x,
                 None => return Some((r, false)),
             };
-            let n = usize::from_str_radix(String::from_utf8_lossy(&rest[i..i + le]).trim(), 16).unwrap_or(0);
+            let n = usize::from_str_radix(String::from_utf8_lossy(&rest[i..i + le]).trim(), 16)
+                .unwrap_or(0);
             i += le + 2;
             if n == 0 {
                 return Some((r, true));
@@ -98,7 +119,13 @@ pub fn send(addr: SocketAddr, raw: Vec<u8>) -> Option<Reply> {
     out.or_else(|| parse(&buf).map(|x| x.0))
 }
 
-pub fn wire(method: &str, target: &str, headers: &[(String, String)], body: &[u8], chunked: bool) -> Vec<u8> {
+pub fn wire(
+    method: &str,
+    target: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+    chunked: bool,
+) -> Vec<u8> {
     let mut b = format!("{} {} HTTP/1.1\r\n", method, target).into_bytes();
     for (k, v) in headers {
         b.extend_from_slice(format!("{}: {}\r\n", k, v).as_bytes());
@@ -125,7 +152,10 @@ pub fn b64decode(s: &str) -> Vec<u8> {
         b'+' => 62,
         _ => 63,
     };
-    let t: Vec<u8> = s.bytes().filter(|&c| c != b'=' && !c.is_ascii_whitespace()).collect();
+    let t: Vec<u8> = s
+        .bytes()
+        .filter(|&c| c != b'=' && !c.is_ascii_whitespace())
+        .collect();
     let mut out = Vec::new();
     for c in t.chunks(4) {
         let mut n = 0u32;
@@ -155,7 +185,12 @@ pub struct Case {
 pub const CAPS: &[&str] = &["strictUploads"];
 
 pub fn repo_file(rel: &str) -> Option<String> {
-    std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(rel)).ok()
+    std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join(rel),
+    )
+    .ok()
 }
 
 pub fn cases() -> Vec<Case> {
@@ -169,13 +204,31 @@ pub fn cases() -> Vec<Case> {
         .expect("cases")
         .iter()
         // capability-gating (conformance/README.md): a case requiring a capability this port does not advertise is skipped
-        .filter(|c| c.get("requires").and_then(|r| r.as_array()).map_or(true, |a| a.iter().all(|x| x.as_str().is_some_and(|s| CAPS.contains(&s)))))
+        .filter(|c| {
+            c.get("requires")
+                .and_then(|r| r.as_array())
+                .map_or(true, |a| {
+                    a.iter()
+                        .all(|x| x.as_str().is_some_and(|s| CAPS.contains(&s)))
+                })
+        })
         .map(|c| {
             let s = |k: &str| c.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
             let headers: Vec<(String, String)> = c
                 .get("headers")
                 .and_then(|h| h.as_array())
-                .map(|a| a.iter().filter_map(|p| p.as_array().map(|p| (p[0].as_str().unwrap_or("").to_string(), p[1].as_str().unwrap_or("").to_string()))).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|p| {
+                            p.as_array().map(|p| {
+                                (
+                                    p[0].as_str().unwrap_or("").to_string(),
+                                    p[1].as_str().unwrap_or("").to_string(),
+                                )
+                            })
+                        })
+                        .collect()
+                })
                 .unwrap_or_default();
             let body = b64decode(&s("body64"));
             let chunked = matches!(c.get("chunked"), Some(JsValue::Bool(true)));
@@ -186,7 +239,10 @@ pub fn cases() -> Vec<Case> {
                 body,
                 block: c.get("block").and_then(|x| x.as_f64()).unwrap_or(0.0) as u16,
                 observe: matches!(c.get("observe"), Some(JsValue::Bool(true))),
-                strict: matches!(c.get("options").and_then(|o| o.get("strictUploads")), Some(JsValue::Bool(true))),
+                strict: matches!(
+                    c.get("options").and_then(|o| o.get("strictUploads")),
+                    Some(JsValue::Bool(true))
+                ),
             }
         })
         .collect()
@@ -195,7 +251,10 @@ pub fn cases() -> Vec<Case> {
 /// tests/http-cases-rust.json: the cases where a Rust stack hands the app different bytes than Node, with the
 /// decision Rust gives, why, and the test that proves it. (id, stack) -> (block, observe)
 pub fn deviations(stack: &str) -> Vec<(String, u16, bool)> {
-    let text = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/http-cases-rust.json")).expect("tests/http-cases-rust.json");
+    let text = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/http-cases-rust.json"),
+    )
+    .expect("tests/http-cases-rust.json");
     let v = json_parse(&text).expect("http-cases-rust.json");
     v.get("cases")
         .and_then(|c| c.as_array())
@@ -204,10 +263,23 @@ pub fn deviations(stack: &str) -> Vec<(String, u16, bool)> {
                 .filter(|c| c.get("stack").and_then(|x| x.as_str()) == Some(stack))
                 .map(|c| {
                     let r = c.get("rust").expect("rust");
-                    assert!(c.get("why").and_then(|x| x.as_str()).is_some_and(|w| !w.is_empty()), "a deviation needs a why");
-                    assert!(c.get("proof").and_then(|x| x.as_str()).is_some_and(|w| !w.is_empty()), "a deviation needs a proof test");
+                    assert!(
+                        c.get("why")
+                            .and_then(|x| x.as_str())
+                            .is_some_and(|w| !w.is_empty()),
+                        "a deviation needs a why"
+                    );
+                    assert!(
+                        c.get("proof")
+                            .and_then(|x| x.as_str())
+                            .is_some_and(|w| !w.is_empty()),
+                        "a deviation needs a proof test"
+                    );
                     (
-                        c.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                        c.get("id")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("")
+                            .to_string(),
                         r.get("block").and_then(|x| x.as_f64()).unwrap_or(0.0) as u16,
                         matches!(r.get("observe"), Some(JsValue::Bool(true))),
                     )
@@ -220,7 +292,13 @@ pub fn deviations(stack: &str) -> Vec<(String, u16, bool)> {
 /// Runs every http case through a block-mode and an observe-mode server of one stack. The strict pair runs a guard with
 /// strict_uploads on; a case that asks for it (its options.strictUploads) is routed there (strict_uploads is a guard-wide
 /// option, set when the server builds the guard), the rest to the plain pair.
-pub fn run_cases(stack: &str, block: SocketAddr, observe: SocketAddr, block_strict: SocketAddr, observe_strict: SocketAddr) {
+pub fn run_cases(
+    stack: &str,
+    block: SocketAddr,
+    observe: SocketAddr,
+    block_strict: SocketAddr,
+    observe_strict: SocketAddr,
+) {
     let dev = deviations(stack);
     let mut bad = Vec::new();
     let all = cases();
@@ -228,20 +306,35 @@ pub fn run_cases(stack: &str, block: SocketAddr, observe: SocketAddr, block_stri
         return;
     }
     for c in &all {
-        let (bl, ob) = if c.strict { (block_strict, observe_strict) } else { (block, observe) };
+        let (bl, ob) = if c.strict {
+            (block_strict, observe_strict)
+        } else {
+            (block, observe)
+        };
         let b = send(bl, c.raw.clone());
         let o = send(ob, c.raw.clone());
         let (bs, ok_b) = match &b {
-            Some(r) => (r.status, r.status != 200 || (r.header("x-hash") == fnv(&c.body))),
+            Some(r) => (
+                r.status,
+                r.status != 200 || (r.header("x-hash") == fnv(&c.body)),
+            ),
             None => (0, false),
         };
         let (obs, ok_o) = match &o {
-            Some(r) if r.status == 200 => (!r.header("x-rule").is_empty() || !r.header("x-unread").is_empty(), r.header("x-hash") == fnv(&c.body)),
+            Some(r) if r.status == 200 => (
+                !r.header("x-rule").is_empty() || !r.header("x-unread").is_empty(),
+                r.header("x-hash") == fnv(&c.body),
+            ),
             Some(_) => (false, true),
             None => (false, false),
         };
         if !ok_b || !ok_o {
-            bad.push(format!("{}: the app did not get the body unchanged (block {:?} observe {:?})", c.id, b.as_ref().map(|r| r.header("x-len").to_string()), o.as_ref().map(|r| r.header("x-len").to_string())));
+            bad.push(format!(
+                "{}: the app did not get the body unchanged (block {:?} observe {:?})",
+                c.id,
+                b.as_ref().map(|r| r.header("x-len").to_string()),
+                o.as_ref().map(|r| r.header("x-len").to_string())
+            ));
         }
         let want = match dev.iter().find(|d| d.0 == c.id) {
             Some(d) => {
@@ -256,6 +349,16 @@ pub fn run_cases(stack: &str, block: SocketAddr, observe: SocketAddr, block_stri
             bad.push(format!("{} [{}]: got block {} observe {} (rule {:?} unread {:?}), want block {} observe {} ({})", c.id, stack, bs, obs, o.as_ref().map(|r| r.header("x-rule").to_string()), o.as_ref().map(|r| r.header("x-unread").to_string()), want.0, want.1, c.about));
         }
     }
-    println!("{}: {} http cases, {} listed deviations", stack, all.len(), dev.len());
-    assert!(bad.is_empty(), "{} http-cases differences:\n{}", bad.len(), bad.join("\n"));
+    println!(
+        "{}: {} http cases, {} listed deviations",
+        stack,
+        all.len(),
+        dev.len()
+    );
+    assert!(
+        bad.is_empty(),
+        "{} http-cases differences:\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
 }

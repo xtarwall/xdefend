@@ -67,7 +67,21 @@ pub struct FeedOptions {
 
 /// The columns of `to_siem_event`, in order (add, never rename).
 pub const SIEM_COLUMNS: [&str; 15] = [
-    "TimeGenerated", "Tool", "ToolVersion", "Type", "Action", "RuleId", "Ref", "Severity", "Method", "Path", "SourceIp", "Asn", "Country", "UserAgent", "Message",
+    "TimeGenerated",
+    "Tool",
+    "ToolVersion",
+    "Type",
+    "Action",
+    "RuleId",
+    "Ref",
+    "Severity",
+    "Method",
+    "Path",
+    "SourceIp",
+    "Asn",
+    "Country",
+    "UserAgent",
+    "Message",
 ];
 
 /// "high" for a decoy or slam hit, "medium" for a block, "low" otherwise. A response_tripwire event: "high" for a refused
@@ -123,11 +137,20 @@ fn or<'a>(s: &'a str, d: &'a str) -> &'a str {
 pub fn describe_feed_event(ev: &Event) -> String {
     let wh = format!("{} {}", or(&ev.method, "?"), or(&ev.path, "/"));
     if ev.kind == "decoy_hit" {
-        return format!("Blocked a request that touched decoy {} ({}).", ev.ref_id.as_deref().unwrap_or("?"), wh);
+        return format!(
+            "Blocked a request that touched decoy {} ({}).",
+            ev.ref_id.as_deref().unwrap_or("?"),
+            wh
+        );
     }
     if ev.kind == "slam_blocked" {
-        let rule = truthy(&ev.rule_id).map(|r| format!(" (rule {})", r)).unwrap_or_default();
-        return format!("Blocked a request to a path Xtarwall proved for your organisation{} ({}).", rule, wh);
+        let rule = truthy(&ev.rule_id)
+            .map(|r| format!(" (rule {})", r))
+            .unwrap_or_default();
+        return format!(
+            "Blocked a request to a path Xtarwall proved for your organisation{} ({}).",
+            rule, wh
+        );
     }
     if ev.kind == "response_tripwire" {
         if ev.action == "not_scannable" && ev.reason.as_deref() == Some("charset") {
@@ -163,12 +186,31 @@ pub fn describe_feed_event(ev: &Event) -> String {
         if ev.action == "not_scannable" {
             return format!("Could not scan an outgoing response (it was compressed, or a stream that did not close in time); delivered unscanned \u{2014} check the guard's mounting ({}).", wh);
         }
-        let verb = if ev.action == "blocked" { "Refused an outgoing response carrying" } else { "Recorded an outgoing response carrying" };
-        return format!("{} {} planted marker(s) ({}).", verb, ev.ref_id.as_deref().unwrap_or("?"), wh);
+        let verb = if ev.action == "blocked" {
+            "Refused an outgoing response carrying"
+        } else {
+            "Recorded an outgoing response carrying"
+        };
+        return format!(
+            "{} {} planted marker(s) ({}).",
+            verb,
+            ev.ref_id.as_deref().unwrap_or("?"),
+            wh
+        );
     }
     let blocked = ev.action == "blocked";
-    let verb = if blocked { "Blocked a request matching" } else { "Recorded a match for" };
-    format!("{} rule {} ({}, {} mode).", verb, ev.rule_id.as_deref().unwrap_or("?"), wh, if blocked { "block" } else { "observe" })
+    let verb = if blocked {
+        "Blocked a request matching"
+    } else {
+        "Recorded a match for"
+    };
+    format!(
+        "{} rule {} ({}, {} mode).",
+        verb,
+        ev.rule_id.as_deref().unwrap_or("?"),
+        wh,
+        if blocked { "block" } else { "observe" }
+    )
 }
 
 fn ms(ev: &Event) -> f64 {
@@ -193,8 +235,23 @@ fn iso(ms: f64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
-    let year = if (0..=9999).contains(&y) { format!("{:04}", y) } else if y < 0 { format!("-{:06}", -y) } else { format!("+{:06}", y) };
-    format!("{}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z", year, m, d, rem / 3_600_000, rem / 60_000 % 60, rem / 1000 % 60, rem % 1000)
+    let year = if (0..=9999).contains(&y) {
+        format!("{:04}", y)
+    } else if y < 0 {
+        format!("-{:06}", -y)
+    } else {
+        format!("+{:06}", y)
+    };
+    format!(
+        "{}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+        year,
+        m,
+        d,
+        rem / 3_600_000,
+        rem / 60_000 % 60,
+        rem / 1000 % 60,
+        rem % 1000
+    )
 }
 
 struct Pr {
@@ -209,7 +266,9 @@ fn product(o: &FeedOptions) -> Pr {
     Pr {
         name: p.name.unwrap_or_else(|| "XDefend".into()),
         vendor: p.vendor.unwrap_or_else(|| "Xtarwall".into()),
-        url: p.url.unwrap_or_else(|| "https://github.com/xtarwall/xdefend".into()),
+        url: p
+            .url
+            .unwrap_or_else(|| "https://github.com/xtarwall/xdefend".into()),
         version: o.product_version.clone().or(p.version),
     }
 }
@@ -232,9 +291,19 @@ pub fn to_ocsf(ev: &Event, opts: &FeedOptions) -> JsValue {
     let sev = feed_severity(ev);
     let pr = product(opts);
     let t = ms(ev);
-    let uid = format!("{}:{}:{}:{}", ev.kind, rule_or_ref(ev, "-"), ev.ip.as_deref().unwrap_or("-"), crate::json::js_number(t));
+    let uid = format!(
+        "{}:{}:{}:{}",
+        ev.kind,
+        rule_or_ref(ev, "-"),
+        ev.ip.as_deref().unwrap_or("-"),
+        crate::json::js_number(t)
+    );
     let msg = describe_feed_event(ev);
-    let mut prod = vec![("name", s(&pr.name)), ("vendor_name", s(&pr.vendor)), ("url_string", s(&pr.url))];
+    let mut prod = vec![
+        ("name", s(&pr.name)),
+        ("vendor_name", s(&pr.vendor)),
+        ("url_string", s(&pr.url)),
+    ];
     if let Some(v) = truthy(&pr.version) {
         prod.push(("version", s(v)));
     }
@@ -251,14 +320,20 @@ pub fn to_ocsf(ev: &Event, opts: &FeedOptions) -> JsValue {
             src.push(("ip", s(ip)));
         }
         if let Some(a) = ev.asn {
-            src.push(("autonomous_system", obj(vec![("number", JsValue::Num(a as f64))])));
+            src.push((
+                "autonomous_system",
+                obj(vec![("number", JsValue::Num(a as f64))]),
+            ));
         }
         if let Some(c) = truthy(&ev.country) {
             src.push(("location", obj(vec![("country", s(c))])));
         }
         evidence.push(("src_endpoint", obj(src)));
     }
-    let mut req = vec![("http_method", s(&ev.method)), ("url", obj(vec![("path", s(&ev.path))]))];
+    let mut req = vec![
+        ("http_method", s(&ev.method)),
+        ("url", obj(vec![("path", s(&ev.path))])),
+    ];
     if let Some(ua) = truthy(&ev.user_agent) {
         req.push(("user_agent", s(ua)));
     }
@@ -287,7 +362,15 @@ pub fn to_ocsf(ev: &Event, opts: &FeedOptions) -> JsValue {
         ("status", s("New")),
         ("is_alert", JsValue::Bool(ev.action == "blocked")),
         ("message", s(&msg)),
-        ("metadata", obj(vec![("version", s("1.10.0")), ("product", obj(prod)), ("uid", s(&uid)), ("labels", JsValue::Arr(vec![s(&ev.kind), s(&ev.action)]))])),
+        (
+            "metadata",
+            obj(vec![
+                ("version", s("1.10.0")),
+                ("product", obj(prod)),
+                ("uid", s(&uid)),
+                ("labels", JsValue::Arr(vec![s(&ev.kind), s(&ev.action)])),
+            ]),
+        ),
         (
             "finding_info",
             obj(vec![
@@ -297,7 +380,12 @@ pub fn to_ocsf(ev: &Event, opts: &FeedOptions) -> JsValue {
                 ("types", JsValue::Arr(types)),
                 (
                     "analytic",
-                    obj(vec![("name", s(rule_or_ref(ev, &ev.kind))), ("type_id", JsValue::Num(1.0)), ("type", s("Rule")), ("uid", s(&format!("{}/{}", ev.kind, rule_or_ref(ev, "-"))))]),
+                    obj(vec![
+                        ("name", s(rule_or_ref(ev, &ev.kind))),
+                        ("type_id", JsValue::Num(1.0)),
+                        ("type", s("Rule")),
+                        ("uid", s(&format!("{}/{}", ev.kind, rule_or_ref(ev, "-")))),
+                    ]),
                 ),
             ]),
         ),
@@ -306,7 +394,14 @@ pub fn to_ocsf(ev: &Event, opts: &FeedOptions) -> JsValue {
             "resources",
             JsValue::Arr(vec![obj(vec![
                 ("name", s(res_name)),
-                ("uid", s(&format!("{}:{}", opts.repo_id.as_deref().unwrap_or(&pr.name), res_name))),
+                (
+                    "uid",
+                    s(&format!(
+                        "{}:{}",
+                        opts.repo_id.as_deref().unwrap_or(&pr.name),
+                        res_name
+                    )),
+                ),
                 ("type", s("application")),
             ])]),
         ),
@@ -327,7 +422,10 @@ pub fn to_ecs(ev: &Event, opts: &FeedOptions) -> JsValue {
             obj(vec![
                 ("kind", s(if alert { "alert" } else { "event" })),
                 ("category", JsValue::Arr(vec![s("intrusion_detection")])),
-                ("type", JsValue::Arr(vec![s(if alert { "denied" } else { "allowed" })])),
+                (
+                    "type",
+                    JsValue::Arr(vec![s(if alert { "denied" } else { "allowed" })]),
+                ),
                 ("action", s(&ev.kind)),
                 ("outcome", s(if alert { "success" } else { "unknown" })),
                 ("provider", s("xdefend")),
@@ -360,12 +458,19 @@ pub fn to_ecs(ev: &Event, opts: &FeedOptions) -> JsValue {
         src.push(("geo", obj(vec![("country_iso_code", s(c))])));
     }
     out.push(("source", obj(src)));
-    out.push(("http", obj(vec![("request", obj(vec![("method", s(&ev.method))]))])));
+    out.push((
+        "http",
+        obj(vec![("request", obj(vec![("method", s(&ev.method))]))]),
+    ));
     out.push(("url", obj(vec![("path", s(&ev.path))])));
     if let Some(ua) = truthy(&ev.user_agent) {
         out.push(("user_agent", obj(vec![("original", s(ua))])));
     }
-    let mut observer = vec![("vendor", s(&pr.vendor)), ("product", s(&pr.name)), ("type", s("waf"))];
+    let mut observer = vec![
+        ("vendor", s(&pr.vendor)),
+        ("product", s(&pr.name)),
+        ("type", s("waf")),
+    ];
     if let Some(v) = truthy(&pr.version) {
         observer.push(("version", s(v)));
     }
@@ -391,7 +496,12 @@ pub fn to_siem_event(ev: &Event, opts: &FeedOptions) -> JsValue {
         ("Method", s(&ev.method)),
         ("Path", s(&ev.path)),
         ("SourceIp", o(&ev.ip)),
-        ("Asn", ev.asn.map(|a| JsValue::Num(a as f64)).unwrap_or_else(|| s(""))),
+        (
+            "Asn",
+            ev.asn
+                .map(|a| JsValue::Num(a as f64))
+                .unwrap_or_else(|| s("")),
+        ),
         ("Country", o(&ev.country)),
         ("UserAgent", o(&ev.user_agent)),
         ("Message", s(&describe_feed_event(ev))),

@@ -22,7 +22,9 @@ impl Drop for JsValue {
     fn drop(&mut self) {
         let mut stack: Vec<JsValue> = match self {
             JsValue::Arr(a) if a.iter().any(JsValue::is_container) => std::mem::take(a),
-            JsValue::Obj(o) if o.iter().any(|(_, v)| v.is_container()) => std::mem::take(o).into_iter().map(|(_, v)| v).collect(),
+            JsValue::Obj(o) if o.iter().any(|(_, v)| v.is_container()) => {
+                std::mem::take(o).into_iter().map(|(_, v)| v).collect()
+            }
             _ => return,
         };
         while let Some(mut v) = stack.pop() {
@@ -41,7 +43,11 @@ impl Clone for JsValue {
     fn clone(&self) -> JsValue {
         enum Frame<'a> {
             Arr(std::slice::Iter<'a, JsValue>, Vec<JsValue>),
-            Obj(std::slice::Iter<'a, (String, JsValue)>, Vec<(String, JsValue)>, String),
+            Obj(
+                std::slice::Iter<'a, (String, JsValue)>,
+                Vec<(String, JsValue)>,
+                String,
+            ),
         }
         let mut stack: Vec<Frame> = Vec::new();
         let mut cur: &JsValue = self;
@@ -56,7 +62,11 @@ impl Clone for JsValue {
                     None
                 }
                 JsValue::Obj(o) => {
-                    stack.push(Frame::Obj(o.iter(), Vec::with_capacity(o.len()), String::new()));
+                    stack.push(Frame::Obj(
+                        o.iter(),
+                        Vec::with_capacity(o.len()),
+                        String::new(),
+                    ));
                     None
                 }
             };
@@ -177,7 +187,8 @@ impl ObjBuilder {
         self.set(k, v);
     }
     pub(crate) fn done(self) -> JsValue {
-        let (mut ix, rest): (Vec<_>, Vec<_>) = self.props.into_iter().partition(|(k, _)| is_array_index(k));
+        let (mut ix, rest): (Vec<_>, Vec<_>) =
+            self.props.into_iter().partition(|(k, _)| is_array_index(k));
         if ix.is_empty() {
             return JsValue::Obj(rest);
         }
@@ -234,7 +245,10 @@ fn parse_string(b: &[u8], mut i: usize) -> Option<(String, usize)> {
                     b'u' => {
                         let v = hex4(b, i)?;
                         i += 4;
-                        if (0xD800..0xDC00).contains(&v) && b.get(i) == Some(&b'\\') && b.get(i + 1) == Some(&b'u') {
+                        if (0xD800..0xDC00).contains(&v)
+                            && b.get(i) == Some(&b'\\')
+                            && b.get(i + 1) == Some(&b'u')
+                        {
                             if let Some(lo) = hex4(b, i + 2) {
                                 if (0xDC00..0xE000).contains(&lo) {
                                     i += 6;
@@ -472,13 +486,22 @@ pub(crate) fn js_number(x: f64) -> String {
         return format!("{}{}{}", sign, digits, "0".repeat((n - k) as usize));
     }
     if 0 < n && n <= 21 {
-        return format!("{}{}.{}", sign, &digits[..n as usize], &digits[n as usize..]);
+        return format!(
+            "{}{}.{}",
+            sign,
+            &digits[..n as usize],
+            &digits[n as usize..]
+        );
     }
     if -6 < n && n <= 0 {
         return format!("{}0.{}{}", sign, "0".repeat((-n) as usize), digits);
     }
     let ee = n - 1;
-    let es = if ee < 0 { format!("-{}", -ee) } else { format!("+{}", ee) };
+    let es = if ee < 0 {
+        format!("-{}", -ee)
+    } else {
+        format!("+{}", ee)
+    };
     if k == 1 {
         return format!("{}{}e{}", sign, digits, es);
     }
