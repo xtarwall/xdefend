@@ -886,3 +886,146 @@ func TestEventRetrySameIDAndRetriesReset(t *testing.T) {
 		t.Fatalf("%d OnError calls, want none (nothing dropped)", errs.Load())
 	}
 }
+
+// ---- XD032B: one batch of an entry in flight, freshness per field, one early re-pull --------------------------------
+
+func TestOneBatchOfAnEntryInFlightFailedBatchesNeverOverwrite(t *testing.T) {
+	var mu sync.Mutex
+	ok := map[string]float64{}
+	n, cur, peak := 0, 0, 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		b, _ := io.ReadAll(q.Body)
+		mu.Lock()
+		n++
+		k := n
+		cur++
+		if cur > peak {
+			peak = cur
+		}
+		mu.Unlock()
+		time.Sleep(100 * time.Millisecond)
+		var j map[string]any
+		_ = json.Unmarshal(b, &j)
+		mu.Lock()
+		defer mu.Unlock()
+		cur--
+		if k == 2 || k == 3 { // on 5be0003 these two overlap
+			w.WriteHeader(503)
+			return
+		}
+		id, _ := j["eventId"].(string)
+		c, _ := j["count"].(float64)
+		ok[id] = c
+	}))
+	t.Cleanup(srv.Close)
+	var errs atomic.Int32
+	rep := newRep(t, srv.URL, func(o *Options) {
+		o.CoalesceMs = num(0)
+		o.MaxInFlight = 4
+		o.OnError = func(error) { errs.Add(1) }
+	})
+	rep.delayScale = 0.01
+	calls := 0
+	for end := time.Now().Add(300 * time.Millisecond); time.Now().Before(end); calls++ {
+		rep.Event("probe.secret-file", "observed", xdefend.ReportInfo{IP: "203.0.113.77", Path: "/.env"})
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !rep.Drain(20 * time.Second) {
+		t.Fatal("drain")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	sum := 0.0
+	for _, c := range ok {
+		sum += c
+	}
+	if errs.Load() != 0 || int(sum) != calls || peak != 1 {
+		t.Fatalf("OnError %d, counted %v of %d matches, peak %d in flight (want 0, all, 1)", errs.Load(), sum, calls, peak)
+	}
+}
+
+func TestFreshnessPerFieldOlderPullStillAppliesUncarriedFields(t *testing.T) {
+	n := nowS()
+	gate := make(chan struct{})
+	fc := newConsole(t, func(p string) (int, string, []byte) {
+		if p == "/api/defend/pull" {
+			<-gate // lands after the event answer
+			return signedAnswer(n-10, `{"orgId":"`+org+`","mode":"block","slam":[],"block":["198.51.100.2"]}`)
+		}
+		return signedAnswer(n, `{"orgId":"`+org+`","block":["198.51.100.1"],"blockSeconds":60}`)
+	})
+	rep := newRep(t, fc.srv.URL, func(o *Options) { o.PullSeconds = num(30); o.MaxInFlight = 4 })
+	var mu sync.Mutex
+	var applied []string
+	_ = rep.Attach(xdefend.Sink{Apply: func(j map[string]any) {
+		b, _ := json.Marshal(j)
+		mu.Lock()
+		applied = append(applied, string(b))
+		mu.Unlock()
+	}})
+	rep.Pull()
+	rep.Event("probe.secret-file", "observed", xdefend.ReportInfo{IP: "203.0.113.1", Path: "/.env"})
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		mu.Lock()
+		got := len(applied)
+		mu.Unlock()
+		if got > 0 {
+			break
+		}
+	}
+	close(gate)
+	if !rep.Drain(5 * time.Second) {
+		t.Fatal("drain")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{`{"block":["198.51.100.1"],"blockSeconds":60}`, `{"mode":"block","slam":[]}`}
+	if len(applied) != 2 || applied[0] != want[0] || applied[1] != want[1] {
+		t.Fatalf("applied %v, want %v", applied, want)
+	}
+}
+
+func TestStalePullAnswerAsksForOneEarlyRePull(t *testing.T) {
+	const T = int64(1700000000)
+	var cmu sync.Mutex
+	clock := float64(T * 1000)
+	fc := newConsole(t, func(p string) (int, string, []byte) {
+		if p == "/api/defend/event" {
+			return signedAnswer(T, `{"orgId":"`+org+`","mode":"block"}`)
+		}
+		return signedAnswer(T-5, `{"orgId":"`+org+`","mode":"observe"}`) // every pull answer is older
+	})
+	rep := newRep(t, fc.srv.URL, func(o *Options) {
+		o.PullSeconds = num(30)
+		o.Now = func() float64 { cmu.Lock(); defer cmu.Unlock(); return clock }
+	})
+	_ = rep.Attach(xdefend.Sink{Apply: func(map[string]any) {}})
+	step := func(ms float64) {
+		cmu.Lock()
+		clock += ms
+		cmu.Unlock()
+		rep.Tick()
+		if !rep.Drain(5 * time.Second) {
+			t.Fatal("drain")
+		}
+	}
+	rep.Event("probe.secret-file", "observed", xdefend.ReportInfo{IP: "203.0.113.1", Path: "/.env"})
+	if !rep.Drain(5 * time.Second) {
+		t.Fatal("drain")
+	}
+	rep.Pull()
+	if !rep.Drain(5 * time.Second) {
+		t.Fatal("drain")
+	}
+	step(1000) // the early re-pull
+	for i := 0; i < 10; i++ {
+		step(1000) // its stale answer asks for none
+	}
+	if got := len(fc.calls("/api/defend/pull")); got != 2 {
+		t.Fatalf("%d pulls, want 2 (one early re-pull, never a chain)", got)
+	}
+	step(30000)
+	if got := len(fc.calls("/api/defend/pull")); got != 3 {
+		t.Fatalf("%d pulls, want 3 (the regular cycle goes on)", got)
+	}
+}

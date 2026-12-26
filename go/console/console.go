@@ -144,8 +144,11 @@ type Reporter struct {
 	traps     int
 	running   int // goroutines and timers that have not finished (Drain)
 	answerMu  sync.Mutex
-	newestT   int64 // the signed time of the newest answer applied (under answerMu)
-	hasNewest bool
+	// newest: per field (mode, disable, block with its blockSeconds, slam), the signed time of the newest answer that
+	// carried it (under answerMu); an answer's field older than that is never applied
+	newest map[string]int64
+	// one early re-pull per pull cycle after a stale pull answer (under mu)
+	repulled, earlyNext bool
 }
 
 type entry struct {
@@ -459,67 +462,87 @@ type trapBody struct {
 // ---- answers --------------------------------------------------------------------------------------------------------
 
 // applyAnswer verifies a console answer (one signature header, inside +-5 minutes, at most 1 MB, the HMAC over the
-// exact body in constant time, our org, not older than the newest applied) and hands its fields to the guard.
-// Returns whether it was applied.
+// exact body in constant time, our org) and hands the guard each field not older than the newest answer that carried
+// it. Returns whether it was applied (verified, and not every field it carries dropped as older).
 func (r *Reporter) applyAnswer(h http.Header, body []byte) bool {
+	ok, _ := r.applyAnswerFresh(h, body)
+	return ok
+}
+
+// applyAnswerFresh is applyAnswer that also tells whether a carried field was dropped as older (stale).
+func (r *Reporter) applyAnswerFresh(h http.Header, body []byte) (applied, stale bool) {
 	vals := h.Values(SignatureHeader)
 	if len(vals) != 1 || body == nil {
-		return false
+		return false, false
 	}
 	m := sigRe.FindStringSubmatch(vals[0])
 	if m == nil {
-		return false
+		return false, false
 	}
 	t, err := strconv.ParseInt(m[1], 10, 64)
 	if err != nil {
-		return false
+		return false, false
 	}
 	if math.Abs(r.stamp()/1000-float64(t)) > ToleranceSeconds {
-		return false
+		return false, false
 	}
 	if cl := h.Get("Content-Length"); cl != "" {
 		if n, err := strconv.ParseInt(cl, 10, 64); err == nil && n > MaxAnswer {
-			return false
+			return false, false
 		}
 	}
 	if len(body) > MaxAnswer {
-		return false
+		return false, false
 	}
 	if !hmac.Equal([]byte(r.sign(t, body)), []byte(m[2])) {
-		return false
+		return false, false
 	}
 	var j map[string]any
 	if err := json.Unmarshal(body, &j); err != nil || j == nil {
-		return false
+		return false, false
 	}
 	if org, _ := j["orgId"].(string); org != r.org {
-		return false
-	}
-	ans := map[string]any{}
-	for _, k := range [...]string{"mode", "disable", "block", "blockSeconds", "slam"} {
-		if v, ok := j[k]; ok {
-			ans[k] = v
-		}
+		return false, false
 	}
 	r.mu.Lock()
 	sink := r.sink
 	r.mu.Unlock()
-	// never apply an answer older than the newest one applied (a replayed or reordered answer inside the window):
-	// checked and applied under one lock, so two answers in flight are applied in their signed order
+	// per field: never apply a field older than the newest answer that carried it (a replayed or reordered answer
+	// inside the window would roll it back); the fields it carries that are not older are applied and advance; checked
+	// and applied under one lock, so two answers in flight are applied in their signed order; the same signed second
+	// re-applies (a re-sent answer is idempotent)
 	r.answerMu.Lock()
 	defer r.answerMu.Unlock()
-	if r.hasNewest && t < r.newestT {
-		return false
+	if r.newest == nil {
+		r.newest = map[string]int64{}
 	}
-	r.newestT, r.hasNewest = t, true
-	if sink != nil && sink.Apply != nil {
+	ans := map[string]any{}
+	carried := 0
+	for _, k := range [...]string{"mode", "disable", "block", "slam"} {
+		v, ok := j[k]
+		if !ok {
+			continue
+		}
+		carried++
+		if n, seen := r.newest[k]; seen && t < n {
+			stale = true
+			continue
+		}
+		r.newest[k] = t
+		ans[k] = v
+		if bs, ok := j["blockSeconds"]; ok && k == "block" {
+			ans["blockSeconds"] = bs
+		}
+	}
+	if len(ans) > 0 && sink != nil && sink.Apply != nil {
 		sink.Apply(ans)
 	}
-	return true
+	return len(ans) > 0 || carried == 0, stale
 }
 
 // post sends one signed POST; returns its status (0 = unreachable / timed out). Never panics.
-func (r *Reporter) post(u string, v any) (status int) {
+// onAnswer (pulls) is told whether a verified answer had a field dropped as older.
+func (r *Reporter) post(u string, v any, onAnswer ...func(stale bool)) (status int) {
 	defer func() {
 		if e := recover(); e != nil {
 			r.onError(fmt.Errorf("console reporter: %v", e))
@@ -548,7 +571,9 @@ func (r *Reporter) post(u string, v any) (status int) {
 	if res.StatusCode == http.StatusOK && res.ContentLength <= MaxAnswer {
 		rb, err := io.ReadAll(io.LimitReader(res.Body, MaxAnswer+1))
 		if err == nil {
-			r.applyAnswer(res.Header, rb)
+			if ok, stale := r.applyAnswerFresh(res.Header, rb); (ok || stale) && len(onAnswer) > 0 && onAnswer[0] != nil {
+				onAnswer[0](stale)
+			}
 		}
 	}
 	return res.StatusCode
@@ -591,7 +616,8 @@ func (r *Reporter) Event(ruleID, action string, info xdefend.ReportInfo) {
 			return
 		}
 		t := r.now()
-		e = &entry{k: k, net: nw, wide: wd, ruleID: ruleID, action: action, info: info, timer: true, sentAt: t, firstAt: t}
+		// created claimed (sending 1: its first batch) and with its timer flag set until that send is done
+		e = &entry{k: k, net: nw, wide: wd, ruleID: ruleID, action: action, info: info, timer: true, sending: 1, sentAt: t, firstAt: t}
 		r.entries[k] = e
 		r.perNet[nw]++
 		r.perWide[wd]++
@@ -610,9 +636,11 @@ func (r *Reporter) Event(ruleID, action string, info xdefend.ReportInfo) {
 	r.schedule(e, 0)
 }
 
+// schedule arms e's timer. Nothing while e is sending or waiting for a slot: one batch of an entry in flight at a time,
+// and that send's caller schedules again once it is done.
 func (r *Reporter) schedule(e *entry, minMs float64) {
 	r.mu.Lock()
-	if e.timer || e.waiting {
+	if e.timer || e.waiting || e.sending > 0 {
 		r.mu.Unlock()
 		return
 	}
@@ -630,8 +658,12 @@ func (r *Reporter) schedule(e *entry, minMs float64) {
 
 func (r *Reporter) flush(e *entry) {
 	r.mu.Lock()
+	if e.sending > 0 || e.waiting { // one batch of an entry in flight: its caller schedules again when it is done
+		r.mu.Unlock()
+		return
+	}
 	if e.pending <= 0 && e.retry == nil {
-		if e.sending == 0 && r.entries[e.k] == e {
+		if r.entries[e.k] == e {
 			delete(r.entries, e.k)
 			if r.perNet[e.net]--; r.perNet[e.net] <= 0 {
 				delete(r.perNet, e.net)
@@ -650,6 +682,7 @@ func (r *Reporter) flush(e *entry) {
 		return
 	}
 	b := r.takeLocked(e, t)
+	e.sending++ // claimed in the step that took b
 	r.mu.Unlock()
 	r.send(e, b)
 	r.schedule(e, 0)
@@ -672,9 +705,11 @@ func (r *Reporter) takeLocked(e *entry, t float64) *batch {
 // send posts n matches of e now when a slot is free; with every slot taken the matches wait in e (and e once in the
 // FIFO) until a finishing POST hands its slot over (sendHeld). No timer re-arms meanwhile, so a slow console with
 // CoalesceMs 0 cannot turn the waiting entries into a busy loop on r.mu (the lock Event takes on the request path).
+// The caller claimed e (sending++ in the step that took b); a batch that cannot get a slot unclaims it.
 func (r *Reporter) send(e *entry, b *batch) {
 	r.mu.Lock()
 	if r.inFlight >= r.evCap {
+		e.sending--
 		if b.sent {
 			e.retry = b // a retry waits as it was (same id, count, time)
 		} else {
@@ -688,7 +723,6 @@ func (r *Reporter) send(e *entry, b *batch) {
 		return
 	}
 	r.inFlight++
-	e.sending++
 	r.mu.Unlock()
 	r.postEvent(e, b)
 }
@@ -752,12 +786,11 @@ func (r *Reporter) postEvent(e *entry, b *batch) {
 	status := r.post(r.eventURL, eventBody{V: 1, OrgID: r.org, EventID: b.id, RuleID: e.ruleID, Action: e.action, Count: n,
 		ObservedAt: iso(b.first), Source: source{IP: i.IP, ASN: i.ASN, Country: i.Country, UserAgent: i.UserAgent, Method: i.Method, Path: i.Path}})
 	r.release()
-	r.mu.Lock()
-	e.sending--
-	r.mu.Unlock()
+	// the end of the send and its retry bookkeeping are one locked step: no other batch of e can start between them
 	switch {
 	case retryable(status):
 		r.mu.Lock()
+		e.sending--
 		e.retries++
 		retry := e.retries <= eventRetries
 		if retry {
@@ -778,6 +811,7 @@ func (r *Reporter) postEvent(e *entry, b *batch) {
 		}
 	default:
 		r.mu.Lock()
+		e.sending--
 		e.retries = 0 // answered: the next batch gets its own 3 retries
 		r.mu.Unlock()
 		if status != http.StatusOK {
@@ -799,6 +833,11 @@ func (r *Reporter) maybePull() {
 	}
 	r.lastPull = r.now()
 	r.pulling = true
+	if r.earlyNext {
+		r.earlyNext = false // this is the early re-pull: its own stale answer asks for none
+	} else {
+		r.repulled = false // a regular cycle may ask for one early re-pull again
+	}
 	r.mu.Unlock()
 	// the pull carries policy updates: it never waits behind events or trap events an attacker can fill the queue
 	// with. With MaxInFlight > 1 it has its own slot (events and trap events take MaxInFlight-1; r.pulling keeps it
@@ -813,13 +852,29 @@ func (r *Reporter) maybePull() {
 		if !reserved {
 			defer r.release()
 		}
-		r.post(r.pullURL, pullBody{V: 1, OrgID: r.org, Kind: "pull"})
+		r.post(r.pullURL, pullBody{V: 1, OrgID: r.org, Kind: "pull"}, r.onPullAnswer)
 	}
 	r.goRun(func() {
 		if reserved || r.acquire(pull, true) {
 			pull()
 		}
 	})
+}
+
+// onPullAnswer: a pull answer with a field older than the newest applied (an event answer signed later won the race)
+// makes the next pull due in 1 s instead of PullSeconds; once per pull cycle (never chained), so a stale console
+// cannot storm.
+func (r *Reporter) onPullAnswer(stale bool) {
+	if !stale {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.repulled {
+		return
+	}
+	r.repulled, r.earlyNext = true, true
+	r.lastPull = math.Min(r.lastPull, r.now()-r.pullMs+math.Min(1000, r.pullMs))
 }
 
 // Tick is called by the guard on each request: it starts a pull when one is due.
