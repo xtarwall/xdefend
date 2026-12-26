@@ -109,10 +109,7 @@ pub(crate) fn check_url(raw: &str, who: &str, field: &str) -> Result<String, Str
     match scheme.as_str() {
         "https" => Ok(base),
         "http" if h == "localhost" || h == "127.0.0.1" || h == "[::1]" => Ok(base),
-        _ => Err(format!(
-            "{}: {} must be https:// (plain http:// is allowed only for localhost, 127.0.0.1 or [::1] in development); got {}://{}",
-            who, field, scheme, host
-        )),
+        _ => Err(format!("{}: {} must be https:// (plain http:// is allowed only for localhost, 127.0.0.1 or [::1] in development); got {}://{}", who, field, scheme, host)),
     }
 }
 

@@ -159,9 +159,12 @@ mod tests {
         let n = Arc::new(AtomicUsize::new(0));
         s.submit(0.0, Box::new(|| panic!("job down")));
         let m = n.clone();
-        s.submit(0.0, Box::new(move || {
-            m.fetch_add(1, Ordering::SeqCst);
-        }));
+        s.submit(
+            0.0,
+            Box::new(move || {
+                m.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
         let end = Instant::now() + Duration::from_secs(5);
         while n.load(Ordering::SeqCst) == 0 && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(5));

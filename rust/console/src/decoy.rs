@@ -320,7 +320,11 @@ impl DInner {
         st.drops[why] += 1;
         if !st.drop_timer {
             st.drop_timer = true;
-            self.go(1000.0, |me| {
+            // its own short-lived thread (at most one a second), never a sender thread: those may all be held by slow
+            // POSTs
+            let me = self.clone();
+            let spawned = std::thread::Builder::new().name("xdefend-console".into()).spawn(move || {
+                std::thread::sleep(Duration::from_secs(1));
                 let d = {
                     let mut st = lock(&me.mu);
                     st.drop_timer = false;
@@ -332,6 +336,9 @@ impl DInner {
                     }
                 }
             });
+            if spawned.is_err() {
+                st.drop_timer = false;
+            }
         }
     }
 

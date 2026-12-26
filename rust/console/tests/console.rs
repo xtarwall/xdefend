@@ -129,20 +129,16 @@ impl Transport for Fake {
 }
 
 fn opts(t: &Arc<Fake>) -> ConsoleOptions {
-    ConsoleOptions {
-        console_url: "https://console.example/".into(),
-        org_id: ORG.into(),
-        trip_key: KEY.into(),
-        transport: Some(t.clone()),
-        retry_delay_scale: Some(0.001),
-        ..Default::default()
-    }
+    ConsoleOptions { console_url: "https://console.example/".into(), org_id: ORG.into(), trip_key: KEY.into(), transport: Some(t.clone()), retry_delay_scale: Some(0.001), ..Default::default() }
 }
 
-fn errors() -> (Arc<Mutex<Vec<(String, String)>>>, Arc<dyn Fn(&str) + Send + Sync>) {
-    let e: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+type Errors = Arc<Mutex<Vec<(String, String)>>>;
+type OnError = Arc<dyn Fn(&str) + Send + Sync>;
+
+fn errors() -> (Errors, OnError) {
+    let e: Errors = Arc::new(Mutex::new(Vec::new()));
     let e2 = e.clone();
-    let f: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |m: &str| {
+    let f: OnError = Arc::new(move |m: &str| {
         e2.lock().unwrap().push((m.to_string(), std::thread::current().name().unwrap_or("").to_string()));
     });
     (e, f)
@@ -208,7 +204,11 @@ fn source_fields_are_cut_to_their_caps_in_utf16_units() {
     let t = Fake::ok();
     let rep = ConsoleReporter::new(opts(&t)).unwrap();
     let long = "😀".repeat(300);
-    rep.event("probe.secret-file", "observed", ReportInfo { ip: "x".repeat(80), asn: None, country: Some("ABCDEFGHIJ".into()), user_agent: long.clone(), method: "M".repeat(20), path: format!("/{}", long) });
+    rep.event(
+        "probe.secret-file",
+        "observed",
+        ReportInfo { ip: "x".repeat(80), asn: None, country: Some("ABCDEFGHIJ".into()), user_agent: long.clone(), method: "M".repeat(20), path: format!("/{}", long) },
+    );
     let s = t.wait_for("/event", 1);
     let src = s[0].json();
     let src = src.get("source").unwrap();
@@ -355,6 +355,8 @@ fn the_pull_keeps_its_own_slot_and_waiting_work_gets_slots_in_order() {
     t.close();
     for i in 0..6 {
         rep.event("probe.secret-file", "observed", info(&format!("198.51.{}.1", i)));
+        // each first send runs on a background thread: let it take its place in the FIFO before the next one
+        std::thread::sleep(Duration::from_millis(30));
     }
     let _ = t.wait_for("/event", 2);
     std::thread::sleep(Duration::from_millis(50));
@@ -365,8 +367,28 @@ fn the_pull_keeps_its_own_slot_and_waiting_work_gets_slots_in_order() {
     assert!(rep.drain(Duration::from_secs(5)));
     let order: Vec<String> = t.to("/event").iter().map(|s| s.json().get("source").unwrap().get("ip").unwrap().as_str().unwrap().to_string()).collect();
     assert_eq!(order.len(), 6);
-    assert_eq!(&order[2..], ["198.51.2.1", "198.51.3.1", "198.51.4.1", "198.51.5.1"], "FIFO hand-off");
+    // two slots hand off at once, so the two of each pair race to the transport; the pairs come in FIFO order
+    let pair = |a: usize| {
+        let mut p = order[a..a + 2].to_vec();
+        p.sort();
+        p
+    };
+    assert_eq!((pair(2), pair(4)), (vec!["198.51.2.1".to_string(), "198.51.3.1".into()], vec!["198.51.4.1".to_string(), "198.51.5.1".into()]), "FIFO hand-off");
     assert!(t.peak.load(Ordering::SeqCst) <= 2);
+
+    // one event slot (max_in_flight 2): the waiting entries are sent strictly in FIFO order
+    let t = Fake::ok();
+    let rep = Arc::new(ConsoleReporter::new(ConsoleOptions { max_in_flight: 2, coalesce_ms: Some(0.0), pull_seconds: Some(30.0), ..opts(&t) }).unwrap());
+    t.close();
+    for i in 0..5 {
+        rep.event("probe.secret-file", "observed", info(&format!("198.51.{}.1", i)));
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    t.open();
+    assert!(rep.drain(Duration::from_secs(5)));
+    let order: Vec<String> = t.to("/event").iter().map(|s| s.json().get("source").unwrap().get("ip").unwrap().as_str().unwrap().to_string()).collect();
+    assert_eq!(order, ["198.51.0.1", "198.51.1.1", "198.51.2.1", "198.51.3.1", "198.51.4.1"]);
+    assert_eq!(t.peak.load(Ordering::SeqCst), 1);
 
     // max_in_flight 1: the pull takes the shared slot or the head of the FIFO
     let t = Fake::ok();
@@ -374,6 +396,7 @@ fn the_pull_keeps_its_own_slot_and_waiting_work_gets_slots_in_order() {
     t.close();
     for i in 0..3 {
         rep.event("probe.secret-file", "observed", info(&format!("198.51.{}.1", i)));
+        std::thread::sleep(Duration::from_millis(30));
     }
     let _ = t.wait_for("/event", 1);
     std::thread::sleep(Duration::from_millis(30));
@@ -438,7 +461,7 @@ fn a_trap_event_is_signed_with_an_explicit_null_ref_and_retried_with_the_same_id
 #[test]
 fn a_reporter_attaches_to_one_guard_only_and_a_guard_reports_its_matches() {
     let t = Fake::ok();
-    let rep = Arc::new(ConsoleReporter::new(opts(&t)).unwrap());
+    let rep = Arc::new(ConsoleReporter::new(ConsoleOptions { coalesce_ms: Some(0.0), ..opts(&t) }).unwrap());
     let g = XDefend::new(Options { reporter: Some(rep.clone()), hints: false, ..Default::default() });
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| XDefend::new(Options { reporter: Some(rep.clone()), ..Default::default() })));
     assert!(r.is_err(), "a second guard is refused");

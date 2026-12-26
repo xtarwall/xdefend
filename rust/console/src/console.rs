@@ -104,8 +104,7 @@ enum Why {
     Wide = 3,
 }
 
-const DROP_WHY: [&str; 4] =
-    ["too many distinct sources waiting", "too many sources waiting from one network", "too many trap events waiting", "too many sources waiting from one wide network"];
+const DROP_WHY: [&str; 4] = ["too many distinct sources waiting", "too many sources waiting from one network", "too many trap events waiting", "too many sources waiting from one wide network"];
 
 struct St {
     last_now: f64,
@@ -746,7 +745,15 @@ impl Inner {
             return;
         }
         st.drop_timer = true;
-        self.go(1000.0, |me| me.report_drops());
+        // its own short-lived thread (at most one a second), never a sender thread: those may all be held by slow POSTs
+        let me = self.clone();
+        let spawned = std::thread::Builder::new().name("xdefend-console".into()).spawn(move || {
+            std::thread::sleep(Duration::from_secs(1));
+            me.report_drops();
+        });
+        if spawned.is_err() {
+            st.drop_timer = false;
+        }
     }
 
     fn report_drops(&self) {

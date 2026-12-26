@@ -39,6 +39,7 @@
 //! docs for its caps). It never contacts the source of a request or anyone else: the only traffic is to the URLs you
 //! configure, with no environment proxy and no redirect followed. The trip key stays on your server.
 #![forbid(unsafe_code)]
+#![allow(clippy::type_complexity)]
 
 mod console;
 mod decoy;
