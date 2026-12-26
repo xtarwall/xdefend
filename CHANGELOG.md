@@ -18,6 +18,25 @@
     (415), and an opaque binary body, a read error, a declared body that gave no bytes or one shorter than its
     Content-Length, also when an operator toggle dropped that answer. body.unscanned (strict uploads) and response
     tripwire hits (rule `response.tripwire`) reach the reporter too; an identity deny never does.
+  - Also public for the console plug-in: `JsValue::parse` / `JsValue::stringify` (JS JSON.parse / JSON.stringify) and
+    `report_path` (the reported path from a raw target).
+- **New crate `xdefend-console` 0.1.0 (rust/console, XD037B): the console plug-in for the Rust guard, the only XDefend
+  for Rust code that talks to the network.** Depends on the core with the `Reporter` API (publish `xdefend` 0.6.0
+  first; CI checks the console's core dependency is not older than rust/Cargo.toml).
+  - `ConsoleReporter` (`Options::reporter`): signed events / pulls / trap events (HMAC-SHA256 with the key derived from
+    the trip key), answers applied only when the one signature header verifies over the exact body, inside +-300 s,
+    at most 1 MB declared and actual, for our org; per-field watermarks (mode, disable, block + blockSeconds, slam) and
+    one early re-pull after a stale pull answer; coalescing per (rule, action, guard source key) with the two-tier
+    share (5,000 / 312 per /24|/48 / 500 per /16|/32); max_in_flight - 1 slots for events and trap events in one FIFO
+    with slot hand-off and the last slot kept for the pull; one batch per entry in flight; retries (2/4/8 s; traps
+    1/2/4 s) keep the event id; drops told to on_error once a second off the request thread.
+  - `DecoyReporter`: one signed touch report (raw trip key, path from the raw target without query or `;params`) per
+    (decoy, source key) window; outstanding 256 / 16 per /24|/48 / 25 per /16|/32 with the last 16 slots for a quiet
+    network; uncoalesced touches rate-bounded (2/s burst 4 per network, 50/s in all, 10/s quiet reserve); at most 4
+    retries within 20 s (Retry-After honoured, jitter), at most 100 waiting.
+  - `HttpTransport` (ureq + rustls, builds on Rust 1.80): no environment proxy, no redirect followed, one deadline over
+    the whole exchange including the answer body (a trickling body is cut off; loopback test), at most 1 MB + 1 byte
+    read. Your own `Transport` can replace it.
 
 - **Path parameters read from the raw target (XD035; JavaScript, Python and Go, parity with the JVM fixes of PR #92).**
   - Slam: a request is also read from its RAW path with each segment's `;params` cut before percent-decoding (a raw

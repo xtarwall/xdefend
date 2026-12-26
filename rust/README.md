@@ -291,7 +291,8 @@ The crate has no network code. To report to an Xtarwall console, plug in a `Repo
   `XDefend::slam()` lists the slams in force; `case_sensitive_paths: true` compares paths case-sensitively.
 
 Your own reporter implements `attach`, `event`, `tick`, `pull`, `drain` (and optionally `trap`); every call must return
-at once (queue the work for your own thread or task).
+at once (queue the work for your own thread or task). The ready-made one is `xdefend_console::ConsoleReporter`
+(rust/console, see its README); it also has `DecoyReporter` for signed decoy-touch reports.
 
 ## Tests
 
