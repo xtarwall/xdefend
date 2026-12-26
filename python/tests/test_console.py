@@ -509,10 +509,14 @@ def test_one_network_cannot_fill_the_coalescing_table():
     share = xdefend_console._NET_SHARE
     for i in range(share + 10):  # distinct /64s, all in 2001:db8:7::/48
         r.event("probe.secret-file", "observed", {"ip": "2001:db8:7:%x::1" % i})
-    assert len([e for e in errs if "one network" in str(e)]) == 10
+    assert not errs  # never told on the request thread: counted, then once a second with the count
     r.event("probe.secret-file", "observed", {"ip": "2001:db8:8::1"})  # another network still gets in
     r.event("probe.secret-file", "observed", {"ip": "198.51.100.9"})
-    assert len(errs) == 10 and len(r._entries) == share + 2
+    assert len(r._entries) == share + 2
+    end = time.monotonic() + 5
+    while not errs and time.monotonic() < end:
+        time.sleep(0.02)
+    assert [str(e) for e in errs] == ["console reporter: too many sources waiting from one network; 10 events dropped"]
 
 
 def _answer_at(t):
@@ -773,3 +777,259 @@ def test_xd031d_slam_ineffective_warned_once_per_slam_when_inspection_off():
     g2 = _slam_guard([{"ruleId": "money.negative-amount", "method": "POST"}], on_error=lambda e: errs2.append(str(e)))
     g2.decide(dict(info, body={"amount": 5}))
     assert errs2 == []
+
+
+# ---- XD032: FIFO hand-off, pull priority, two-tier share, event retry id, drops once a second --------------------------
+class Gate(object):
+    """a console that holds every POST until released; records paths in arrival order and the peak in flight."""
+
+    def __init__(self):
+        self.release, self.lock, self.cur, self.peak, self.order = threading.Event(), threading.Lock(), 0, 0, []
+
+    def __call__(self, url, headers, body, timeout_s):
+        with self.lock:
+            self.cur += 1
+            self.peak = max(self.peak, self.cur)
+            self.order.append(url.rsplit("/api/defend/", 1)[-1])
+        self.release.wait(20)
+        with self.lock:
+            self.cur -= 1
+        return 200, {}, b""
+
+
+def test_slow_console_with_coalesce_zero_and_a_full_cap_never_busy_loops():
+    gate, reads = Gate(), [0]
+
+    def clock():
+        reads[0] += 1
+        return time.time() * 1000
+    r = reporter(gate, max_in_flight=1, now=clock)
+    for i in range(200):
+        r.event("probe.secret-file", "observed", {"ip": "10.%d.0.1" % i, "path": "/.env"})
+    time.sleep(0.3)
+    reads[0] = 0
+    time.sleep(1.0)
+    assert reads[0] < 2000, reads[0]  # parity with console.js (whose old timer re-arm read the clock without pause); main's Python passes this too
+    assert len(r._waitq) == 199 and gate.peak == 1
+    gate.release.set()
+    assert r.drain(20.0)
+    assert gate.order.count("event") == 200
+
+
+def test_pull_never_waits_behind_queued_events_or_traps():
+    gate = Gate()
+    r = reporter(gate, max_in_flight=4, pull_seconds=30)
+    for i in range(200):
+        r.event("probe.secret-file", "observed", {"ip": "10.%d.0.1" % i, "path": "/.env"})
+    for i in range(20):
+        r.trap("slam_blocked", {"ip": "203.0.113.%d" % i})
+    time.sleep(0.3)
+    assert len(r._waitq) > 100 and gate.peak == 3  # events + traps hold max_in_flight - 1
+    r.pull()
+    end = time.monotonic() + 2
+    while "pull" not in gate.order and time.monotonic() < end:
+        time.sleep(0.01)
+    assert "pull" in gate.order and gate.peak <= 4
+    gate.release.set()
+    assert r.drain(20.0)
+
+
+def test_pull_takes_the_head_of_the_queue_with_one_slot():
+    order = []
+
+    def slow(url, headers, body, timeout_s):
+        order.append(url.rsplit("/api/defend/", 1)[-1])
+        time.sleep(0.05)
+        return 200, {}, b""
+    r = reporter(slow, max_in_flight=1, pull_seconds=30)
+    for i in range(10):
+        r.event("probe.secret-file", "observed", {"ip": "10.%d.0.1" % i, "path": "/.env"})
+    time.sleep(0.02)
+    r.pull()
+    assert r.drain(10.0)
+    assert len(order) == 11 and order[1] == "pull", order
+
+
+def test_many_48s_of_one_32_stop_at_the_wide_share():
+    r = reporter(Gate(), coalesce_ms=60000, on_error=lambda e: None)
+    for j in range(18):
+        for i in range(30):
+            r.event("probe.secret-file", "observed", {"ip": "2001:db8:%x:%x::1" % (j, i), "path": "/.env"})
+    assert r._wides["2001:db8::/32"] == 500 and len(r._entries) == 500
+    assert r._drops == {"too many sources waiting from one wide network": 40}
+    assert max(r._nets.values()) == 30
+
+
+def test_event_retry_keeps_its_event_id_and_an_answer_resets_the_retries():
+    fake = FakeConsole(statuses=[503, 200, 503, 503, 503, 200])
+    errs = []
+    r = reporter(fake, on_error=errs.append)
+    info = {"ip": "203.0.113.9", "path": "/.env"}
+    r.event("probe.secret-file", "observed", info)
+    assert r.drain(5.0)
+    r.event("probe.secret-file", "observed", info)
+    assert r.drain(5.0)
+    ids = [c[1]["eventId"] for c in fake.calls]
+    assert len(ids) == 6 and not errs  # the second batch's 3 retries need the reset after the first one landed
+    assert ids[0] == ids[1] and ids[2] == ids[3] == ids[4] == ids[5] and ids[1] != ids[2]
+
+
+def test_trap_drops_told_once_a_second_with_a_count():
+    gate, errs = Gate(), []
+    r = reporter(gate, on_error=errs.append)
+    for i in range(300):
+        r.trap("slam_blocked", {"ip": "203.0.113.9"})
+    assert not errs
+    end = time.monotonic() + 5
+    while not errs and time.monotonic() < end:
+        time.sleep(0.02)
+    assert [str(e) for e in errs] == ["console reporter: too many trap events waiting; 44 events dropped"]
+    gate.release.set()
+    assert r.drain(20.0)
+
+
+def test_guard_trap_source_drops_told_once_a_second():
+    import xdefend.guard as gmod
+    errs = []
+
+    class Rep(object):
+        def attach(self, s):
+            pass
+
+        def event(self, *a):
+            pass
+
+        def tick(self):
+            pass
+
+        def pull(self):
+            pass
+
+        def drain(self, t=5.0):
+            return True
+
+        def trap(self, kind, info):
+            pass
+    g = create_guard(reporter=Rep(), hints=False, on_error=errs.append)
+    for i in range(gmod.TRAP_SOURCES + 50):
+        g._trap_event("slam_blocked", {"ip": "10.%d.%d.1" % (i // 250, i % 250)}, "/x", None)
+    assert len(errs) == 1 and "1 trap events dropped" in str(errs[0])  # the first drop is told; the next 49 wait a second
+    g._trap_drop_at -= 1000
+    g._trap_event("slam_blocked", {"ip": "10.99.0.1"}, "/x", None)
+    assert len(errs) == 2 and "50 trap events dropped" in str(errs[1])
+
+
+# ---- XD032 E (REVIEW-AUTO-XD031 item 14): an unscanned multipart part under a slammed body rule, whatever the toggles --
+_BIN = b"\x00\x01\x02\x03\xff\xfe binary {\"amount\":-5}"
+_ONLY = (b"--XB\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+         + _BIN + b"\r\n--XB--\r\n")
+_WITH_FIELD = b"--XB\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nhello\r\n" + _ONLY
+
+
+@pytest.mark.parametrize("body", [_ONLY, _WITH_FIELD], ids=["binary-only", "with-field"])
+@pytest.mark.parametrize("opts", [{}, {"strict_uploads": True, "disable": ["body.unscanned"]}, {"disable": ["body.unscanned"]}],
+                         ids=["strict-off", "strict-unscanned-off", "unscanned-off"])
+def test_xd032_unscanned_part_refused_under_slam_whatever_the_toggles(body, opts):
+    from test_adapters import run_wsgi, wsgi_app
+    hdr = {"CONTENT_TYPE": "multipart/form-data; boundary=XB", "CONTENT_LENGTH": str(len(body))}
+    g = _slam_guard([{"ruleId": "money.negative-amount", "method": "POST"}], **opts)
+    assert run_wsgi(g.wsgi(wsgi_app), path="/pay", method="POST", headers=hdr, body=body)[0].startswith("403")
+    g = _slam_guard([], **opts)  # no slam: the toggles keep the upload going
+    assert run_wsgi(g.wsgi(wsgi_app), path="/pay", method="POST", headers=hdr, body=body)[0].startswith("200")
+
+
+@pytest.mark.parametrize("opts", [{}, {"strict_uploads": True, "disable": ["body.unscanned"]}], ids=["strict-off", "strict-unscanned-off"])
+def test_xd032_asgi_unscanned_part_refused_under_slam(opts):
+    from test_adapters import run_asgi, echo_app
+    hdr = [("content-type", "multipart/form-data; boundary=XB"), ("content-length", str(len(_ONLY)))]
+    for slams, want in (([{"ruleId": "money.negative-amount", "method": "POST"}], 403), ([], 200)):
+        g = _slam_guard(slams, **opts)
+        sent = run_asgi(g.asgi(echo_app), path=b"/pay", method="POST", headers=hdr, body=_ONLY)
+        assert sent[0]["status"] == want, (slams, sent[0])
+
+
+# ---- XD032B: one batch of an entry in flight, freshness per field, one early re-pull --------------------------------
+
+
+def test_xd032b_one_batch_of_an_entry_in_flight_failed_batches_never_overwrite(monkeypatch):
+    monkeypatch.setattr(xdefend_console, "_DELAY_SCALE", 0.01)  # backoff 2/4 s -> 20/40 ms
+    lock, ok, state, errs = threading.Lock(), {}, {"n": 0, "cur": 0, "peak": 0}, []
+
+    def slow(url, headers, body, timeout_s):
+        with lock:
+            state["n"] += 1
+            n = state["n"]
+            state["cur"] += 1
+            state["peak"] = max(state["peak"], state["cur"])
+        time.sleep(0.1)
+        b = json.loads(body.decode())
+        with lock:
+            state["cur"] -= 1
+            if n in (2, 3):  # on 5be0003 these two overlap
+                return 503, {}, b""
+            ok[b["eventId"]] = b["count"]
+        return 200, {}, b""
+    r = reporter(slow, max_in_flight=4, on_error=errs.append)
+    calls, end = 0, time.monotonic() + 0.3
+    while time.monotonic() < end:
+        r.event("probe.secret-file", "observed", {"ip": "203.0.113.77", "path": "/.env"})
+        calls += 1
+        time.sleep(0.005)
+    assert r.drain(20.0)
+    assert not errs, errs
+    assert sum(ok.values()) == calls  # every match counted once by an answered event
+    assert state["peak"] == 1  # one POST of the entry at a time
+
+
+def _signed_at(j, t):
+    out = json.dumps(dict(j, orgId=ORG)).encode()
+    return 200, {DEFEND_SIGNATURE_HEADER: sign(out, t=t)}, out
+
+
+def test_xd032b_freshness_per_field_an_older_pull_still_applies_fields_no_newer_answer_carried():
+    now, applied, gate = int(time.time()), [], threading.Event()
+
+    def console(url, headers, body, timeout_s):
+        if url.endswith("/pull"):
+            gate.wait(5)  # lands after the event answer
+            return _signed_at({"mode": "block", "slam": [], "block": ["198.51.100.2"]}, now - 10)
+        out = _signed_at({"block": ["198.51.100.1"], "blockSeconds": 60}, now)
+        return out
+    r = reporter(console, max_in_flight=4, pull_seconds=30)
+    r.attach({"apply": applied.append})
+    r.pull()
+    r.event("probe.secret-file", "observed", {"ip": "203.0.113.1", "path": "/.env"})
+    end = time.monotonic() + 5
+    while not applied and time.monotonic() < end:
+        time.sleep(0.01)
+    gate.set()
+    assert r.drain(5.0)
+    assert applied == [{"block": ["198.51.100.1"], "blockSeconds": 60}, {"mode": "block", "slam": []}]
+
+
+def test_xd032b_a_stale_pull_answer_asks_for_one_early_re_pull_never_a_chain():
+    T = 1700000000
+    clock, paths = [T * 1000.0], []
+
+    def console(url, headers, body, timeout_s):
+        p = url.rsplit("/api/defend/", 1)[-1]
+        paths.append(p)
+        return _signed_at({"mode": "block"}, T) if p == "event" else _signed_at({"mode": "observe"}, T - 5)
+    r = reporter(console, pull_seconds=30, now=lambda: clock[0])
+    r.attach({"apply": lambda a: None})
+    r.event("probe.secret-file", "observed", {"ip": "203.0.113.1", "path": "/.env"})
+    assert r.drain(5.0)
+    r.pull()
+    assert r.drain(5.0)
+    clock[0] += 1000
+    r.tick()  # the early re-pull
+    assert r.drain(5.0)
+    for _ in range(10):
+        clock[0] += 1000
+        r.tick()  # its stale answer asks for none
+        assert r.drain(5.0)
+    assert paths == ["event", "pull", "pull"]
+    clock[0] += 30000
+    r.tick()
+    assert r.drain(5.0)
+    assert paths == ["event", "pull", "pull", "pull"]  # the regular cycle goes on

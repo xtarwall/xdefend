@@ -907,8 +907,11 @@ never applied, whatever the console sends; in local-only mode there is no consol
 - **A rule slam keeps its method.** A slammed rule is forced only for the method the slam carries; a slam that names a
   path and a rule forces that rule only on that path and method. A slammed rule that reads the body
   (`ssrf.metadata-host`, `money.negative-amount`) also answers a body the guard could not read whole as block mode
-  would, in observe mode (with `strictUploads`, an upload the adapter marked unscanned is refused), even when another
-  rule matched the same request observe-only (403; that rule stays the decision's rule, reported as observed). A body
+  would, in observe mode, even when another rule matched the same request observe-only (403; that rule stays the
+  decision's rule, reported as observed). In the Python and Go adapters a multipart upload with a part the guard could
+  not inspect (opaque binary, such as an image or any real file) counts as unread whatever `strictUploads` says, so a
+  rule-only slam of a body-reading rule refuses every such upload (403) across the app while it lasts: fail closed, by
+  design (in JavaScript, `strictUploads` with an adapter-set `info.unscanned` is refused). A body
   cut at `maxBody` under such a slam is refused in any mode (403, rule `body.unscanned`), and while any slammed rule
   covers a request a raw query past 8,192 characters is refused (403) rather than read cut. A body the guard was not
   handed whole is unread too: in Express, a request with a body (Content-Length > 0 or Transfer-Encoding) that no
