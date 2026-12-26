@@ -1043,7 +1043,7 @@ class DecoyReporter(object):
             body = self._body(decoy_id, req)
         except Exception as e:
             finish()
-            self._sender.submit(lambda: self._on_error(e))
+            self._sender.submit(lambda err=e: self._on_error(err))  # bound now: e is unset after the except block
             return None
 
         def step(i, spent):
