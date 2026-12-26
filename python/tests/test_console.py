@@ -463,13 +463,17 @@ def test_decoy_outstanding_reports_are_capped():
     errs = []
     rep = create_decoy_reporter(report_url="https://console.example/api/trip", org_id=ORG, trip_key=TRIP, transport=stuck,
                                 on_error=errs.append)
-    for i in range(xdefend_console.MAX_DECOY_OUTSTANDING + 5):
-        rep.trip("d-1", {"ip": "203.0.113.%d" % (i % 250), "method": "GET", "path": "/x"})
-    assert len([e for e in errs if "outstanding" in str(e)]) == 5
+    for i in range(xdefend_console.MAX_DECOY_OUTSTANDING + 5):  # XD035: many networks (one /16 holds 25 outstanding)
+        rep.trip("d-1", {"ip": "10.%d.%d.1" % (i % 250, i // 8), "method": "GET", "path": "/x"})
+    assert errs == []  # never told on the caller's (request) thread
     assert rep._open == xdefend_console.MAX_DECOY_OUTSTANDING
     release.set()
     assert rep.drain(10.0)
     assert rep._open == 0 and len(calls) == xdefend_console.MAX_DECOY_OUTSTANDING
+    deadline = time.monotonic() + 5
+    while not errs and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert [str(e) for e in errs] == ["decoy reporter: too many reports outstanding; 5 dropped"]
 
 
 def test_source_strings_capped_before_serialising():
@@ -1033,3 +1037,145 @@ def test_xd032b_a_stale_pull_answer_asks_for_one_early_re_pull_never_a_chain():
     r.tick()
     assert r.drain(5.0)
     assert paths == ["event", "pull", "pull", "pull"]  # the regular cycle goes on
+
+
+# ---- XD035: raw ;params in slams and reported paths, opaque plain bodies, decoy coalescing and shares ---------------
+def test_xd035_slam_reads_the_raw_params_path():
+    g = _slam_guard([{"path": "/admin", "method": "GET"}])
+    for url in ("/admin;%2Fx", "/admin%3B%2Fx", "/admin%3b%2Fx", "/admin%253B%2Fx", "/admin;jsessionid=1", "http://h.example/admin;%2Fx?q=1"):
+        assert (g.decide({"method": "GET", "url": url, "headers": {}, "ip": "203.0.113.40"})["respond"] or {}).get("status") == 403, url
+    for url in ("/admin%2Fx", "/adminx", "/other;%2Fadmin", "/x;y/admin%2Fz"):
+        assert g.decide({"method": "GET", "url": url, "headers": {}, "ip": "203.0.113.41"})["respond"] is None, url
+
+
+def test_xd035_report_path_cuts_raw_and_encoded_params_before_decoding():
+    from xdefend.guard import report_path
+    for u in ("/a;token=x%2FS3CR3T/.env", "/a%3Btoken=x%2FS3CR3T/.env", "/a%3btoken=x%2FS3CR3T/.env", "/a%253Btoken=S3CR3T/.env?x=1",
+              "https://h.example/a;jsessionid=S3CR3T/.env#f"):
+        assert report_path(u) == "/a/.env", u
+    assert report_path("") == "/" and report_path("/caf%C3%A9/x") == "/caf/x"
+
+
+def test_xd035_reporter_and_trap_paths_drop_params_on_event_unchanged():
+    events, local, traps = [], [], []
+
+    class Rep(_Sink):
+        def event(self, rule_id, action, info):
+            events.append(info["path"])
+
+        def trap(self, kind, info):
+            traps.append((kind, info["path"]))
+    rep = Rep()
+    g = create_guard(reporter=rep, trap={"slam": True}, hints=False, rate_limit=False, on_event=lambda e: local.append(e["path"]))
+    for i, u in enumerate(("/a;token=x%2FS3CR3T/.env", "/a%3Btoken=x%2FS3CR3T/.env", "/a%253Btoken=S3CR3T/.env?x=1")):
+        g.decide({"method": "GET", "url": u, "headers": {}, "ip": "203.0.113.%d" % (50 + i)})
+    g.drain()
+    assert events and all(p == "/a/.env" for p in events), events
+    assert any("S3CR3T" in p for p in local)  # the local feed keeps the decoded request path
+    rep.sink["apply"]({"slam": [{"id": SLAM_ID, "seconds": 3600, "path": "/admin", "method": "GET"}]})
+    g.decide({"method": "GET", "url": "/admin;s=S3CR3T%2Fx", "headers": {}, "ip": "203.0.113.60"})
+    g.drain()
+    assert ("slam_blocked", "/admin") in traps, traps
+
+
+@pytest.mark.parametrize("server", ["wsgi", "asgi"])
+def test_xd035_opaque_plain_body_unread_under_slammed_body_rule(server):
+    from test_adapters import run_wsgi, wsgi_app, run_asgi, echo_app
+    body = b"\x00\x01\x02 {\"amount\":-5}"
+    for slams, want in (([{"ruleId": "money.negative-amount", "method": "POST"}], 403), ([], 200)):
+        g = _slam_guard(slams)
+        if server == "wsgi":
+            st = run_wsgi(g.wsgi(wsgi_app), path="/pay", method="POST", headers={"CONTENT_TYPE": "application/octet-stream", "CONTENT_LENGTH": str(len(body))}, body=body)[0]
+            assert st.startswith(str(want)), (slams, st)
+        else:
+            sent = run_asgi(g.asgi(echo_app), path=b"/pay", method="POST", headers=[("content-type", "application/octet-stream"), ("content-length", str(len(body)))], body=body)
+            assert sent[0]["status"] == want, (slams, sent[0])
+
+
+def _decoy(transport, **kw):
+    errs = []
+    return create_decoy_reporter(report_url="https://console.example/api/trip", org_id=ORG, trip_key=TRIP, transport=transport,
+                                 on_error=errs.append, **kw), errs
+
+
+def test_xd035_decoy_coalesces_per_decoy_and_source_key():
+    t = [1000000.0]
+    calls = []
+
+    def ok(url, headers, body, timeout_s):
+        calls.append(json.loads(body.decode()))
+        return 200, {}, b""
+    rep, errs = _decoy(ok, now=lambda: t[0])
+    for d, ip in (("d1", "203.0.113.7"), ("d1", "203.0.113.7"), ("d1", "::ffff:203.0.113.7"), ("d2", "203.0.113.7"), ("d1", "203.0.113.8"),
+                  ("d1", None), ("d1", "not-an-ip")):
+        rep.trip(d, {"ip": ip, "url": "/admin"})
+    assert rep.drain(5) and len(calls) == 5  # repeats coalesced; another decoy, another source and every non-IP touch sent
+    t[0] += 5000
+    rep.trip("d1", {"ip": "203.0.113.7", "url": "/admin"})
+    assert rep.drain(5) and len(calls) == 6
+    z, _ = _decoy(ok, coalesce_ms=0)
+    for _ in range(3):
+        z.trip("d1", {"ip": "203.0.113.7", "url": "/admin"})
+    assert z.drain(5) and len(calls) == 9
+    f, _ = _decoy(lambda *a: (503, {}, b""), max_retries=0)
+    f.trip("d1", {"ip": "203.0.113.7", "url": "/a"})
+    assert f.drain(5)
+    f.trip("d1", {"ip": "203.0.113.7", "url": "/a"})
+    assert f.drain(5) and f._open == 0 and not f._wins  # a report that got no answer frees its pair
+    assert errs == []
+
+
+def test_xd035_decoy_network_shares_and_drops_once_a_second():
+    t = 1000000.0
+    rep, errs = _decoy(lambda *a: (200, {}, b""), now=lambda: t)
+    for i in range(320):  # answered in tens (under the outstanding shares, tested below)
+        rep.trip("d%d" % i, {"ip": "198.51.100.9", "url": "/x"})
+        if i % 10 == 9 and i < 310:
+            rep.drain(5)
+    assert errs == []  # never told on the caller's (request) thread
+    assert len(rep._wins) == 312  # one /24 holds at most 312 pairs
+    for c in range(1, 10):
+        for i in range(100):
+            rep.trip("d", {"ip": "198.51.%d.%d" % (100 + c, i), "url": "/x"})
+            if i % 10 == 9 and len(rep._wins) < 500:
+                rep.drain(5)
+    assert len(rep._wins) == 500  # one /16 holds at most 500
+    deadline = time.monotonic() + 5
+    while len(errs) < 2 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert sorted(str(e) for e in errs) == ["decoy reporter: too many decoy sources from one network; 8 dropped",
+                                            "decoy reporter: too many decoy sources from one wide network; 712 dropped"]
+    release = threading.Event()
+
+    def stuck(*a):
+        release.wait(5)
+        return 200, {}, b""
+    o, oerrs = _decoy(stuck, coalesce_ms=0)
+    for i in range(20):
+        o.trip("d", {"ip": "192.0.2.1", "url": "/x"})
+    for i in range(20):
+        o.trip("d", {"ip": "192.0.%d.1" % (3 + i % 2), "url": "/x"})
+    assert oerrs == [] and o._open == 16 + 9
+    release.set()
+    assert o.drain(10)
+    deadline = time.monotonic() + 5
+    while len(oerrs) < 2 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert sorted(str(e) for e in oerrs) == ["decoy reporter: too many reports outstanding from one network; 4 dropped",
+                                             "decoy reporter: too many reports outstanding from one wide network; 11 dropped"]
+
+
+def test_xd035_decoy_touch_path_from_the_raw_target():
+    calls = []
+
+    def ok(url, headers, body, timeout_s):
+        calls.append(json.loads(body.decode())["source"]["path"])
+        return 200, {}, b""
+    rep, _ = _decoy(ok, coalesce_ms=0)
+    for u in ("/a;token=x%2FS3CR3T/.env", "/a%3Btoken=x%2FS3CR3T/.env?q=1", "/a%3btoken=x%2FS3CR3T/.env", "/a%253Btoken=S3CR3T/.env",
+              "https://h.example/a;jsessionid=S3CR3T/.env#f"):
+        rep.trip("d", {"ip": "203.0.113.9", "url": u})
+        assert rep.drain(5)
+    rep.trip("d", {"ip": "203.0.113.9", "path": "/a;token=x/S3CR3T/.env"})
+    assert rep.drain(5)
+    assert calls == ["/a/.env"] * 5 + ["/a"]

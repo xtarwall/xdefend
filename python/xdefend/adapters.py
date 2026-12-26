@@ -361,22 +361,29 @@ def sniff(data):
 
 def body_info(kind, enc, data, complete, content_type, cap):
     """(views or UNINSPECTABLE or None, unread or None) for the first bytes of a non-multipart body (at most cap + 1)."""
+    views, unread, _opaque = body_info_opaque(kind, enc, data, complete, content_type, cap)
+    return views, unread
+
+
+def body_info_opaque(kind, enc, data, complete, content_type, cap):
+    """body_info plus whether the body was opaque binary bytes (a declared binary type that sniffs as neither JSON nor
+    text): never inspected, so a slammed body-reading rule counts it unread (body_unscanned), as the JVM and Go do."""
     if enc:
         out, ok = _inflate(data, enc, cap, complete)
         if out is None:
-            return None, "encoding"
+            return None, "encoding", False
         data, complete = out, ok
     complete = complete and len(data) <= cap
     data = data[:cap]
     if not data:
-        return None, (None if complete else "too-large")
+        return None, (None if complete else "too-large"), False
     if kind == "binary":
         if sniff(data) is None:
-            return None, None  # real binary bytes: never inspected, never size-limited
+            return None, None, True  # real binary bytes: never inspected, never size-limited (unread for a slammed body rule)
         kind = "any"
     if kind == "multipart":
         kind = "any"  # no boundary: read like any body
-    return body_views(kind, data, complete, content_type), (None if complete else "too-large")
+    return body_views(kind, data, complete, content_type), (None if complete else "too-large"), False
 
 
 # ---- multipart: one strict streaming parser ---------------------------------------------------------------------
@@ -833,7 +840,7 @@ def asgi_middleware(guard, app):
                         body += msg.get("body", b"")
                         ended = not msg.get("more_body", False)
                         more = not ended and len(body) <= cap
-                    views, unread = body_info(kind, enc, body, ended, headers.get("content-type"), cap)
+                    views, unread, unscanned = body_info_opaque(kind, enc, body, ended, headers.get("content-type"), cap)
             _set_body(info, views, unread, unscanned)
             d = guard.decide(info)
         except Exception as e:  # fail open
@@ -972,7 +979,7 @@ def info_from_environ(guard, env, read_body=None, read_all=None):
                 got = None
             if got:
                 data, whole = got
-                views, unread = body_info(kind, enc, data, whole, headers.get("content-type"), guard._max_read)
+                views, unread, unscanned = body_info_opaque(kind, enc, data, whole, headers.get("content-type"), guard._max_read)
     _set_body(info, views, unread, unscanned)
     return info
 

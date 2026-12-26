@@ -55,6 +55,7 @@ import urllib.request
 from urllib.parse import urlsplit
 
 from xdefend import source_keys
+from xdefend.rules import lenient_decode, is_absolute_target, absolute_path_search
 
 __all__ = ["create_console_reporter", "create_decoy_reporter", "DEFEND_KEY_CONTEXT", "DEFEND_SIGNATURE_HEADER",
            "DECOY_SIGNATURE_HEADER"]
@@ -83,6 +84,8 @@ _NET_SHARE = MAX_SOURCES // 16
 _WIDE_SHARE = 500
 #: decoy touches outstanding at once (queued + in flight + waiting to retry); past it a touch is dropped (on_error)
 MAX_DECOY_OUTSTANDING = 256
+#: decoy touches outstanding from one IPv4 /24 | IPv6 /48 (1/16 of the total) and one /16 | /32 (1/10)
+DECOY_NET_OPEN, DECOY_WIDE_OPEN = MAX_DECOY_OUTSTANDING // 16, MAX_DECOY_OUTSTANDING // 10
 
 # every live reporter, so a forked child (gunicorn / uwsgi preload) gets fresh locks and empty queues: the parent's
 # threads do not exist there, and a lock one of them held at the fork would stay held forever in the child
@@ -831,16 +834,38 @@ def _header_of(headers, name):
     return v[0] if isinstance(v, (list, tuple)) and v else v
 
 
+_RAW_PARAM = re.compile(r";|%(?:25)*3b", re.I)  # a raw or encoded ';' (%3B any case, nested %253B ...) in a RAW segment
+_NONPRINT = re.compile(r"[^!-~]")
+
+
 def _path_only(url):
-    s = str(url or "/")
-    if s.startswith("http://") or s.startswith("https://"):
+    """the decoy touch's path, built from the RAW request target (xdefend report_path): absolute form resolved, query and
+    fragment cut, each raw segment cut at its first raw or encoded ';' BEFORE decoding (only a raw '/' ends a segment, so
+    an encoded '/' inside a parameter never reads as a boundary), decoded, any decoded ';' cut too, printable ASCII only:
+    a jsessionid or other path parameter never leaves the server ('/a;token=x%2FS3CR3T/.env' is '/a/.env')."""
+    s = str(url or "") or "/"
+    if is_absolute_target(s):
         try:
-            p = urlsplit(s).path
-        except ValueError:
-            p = "/"
-    else:
-        p = re.split(r"[?#]", s, 1)[0]
-    return p or "/"
+            s = absolute_path_search(s)
+        except Exception:
+            s = "/"
+    m = re.search(r"[?#]", s)
+    if m:
+        s = s[:m.start()]
+    if _RAW_PARAM.search(s):
+        s = "/".join((seg[:mm.start()] if mm else seg) for seg, mm in ((g, _RAW_PARAM.search(g)) for g in s.split("/")))
+    s = "/".join(seg.split(";", 1)[0] for seg in lenient_decode(s).split("/"))
+    return _NONPRINT.sub("", s if s.startswith("/") else "/") or "/"
+
+
+def _touch_path(req):
+    """the raw target (req["url"]) when there is one; else a path the caller gave, which may already be decoded (an
+    encoded '/' inside a parameter cannot be told from a boundary): everything from its first ';' on is cut"""
+    u = req.get("url")
+    if isinstance(u, str) and u:
+        return _path_only(u)
+    p = req.get("path")
+    return _path_only(str(p if p is not None else "/").split(";", 1)[0])
 
 
 class DecoyReporter(object):
@@ -849,9 +874,9 @@ class DecoyReporter(object):
     RETRY_BUDGET_MS, RETRY_MAX_WAIT_MS, MAX_WAITING = 20000, 8000, 100
 
     def __init__(self, report_url=None, org_id=None, trip_key=None, timeout_ms=None, transport=None, now=None, on_error=None,
-                 max_retries=None, **camel):
+                 max_retries=None, coalesce_ms=None, **camel):
         alias = {"reportUrl": "report_url", "orgId": "org_id", "tripKey": "trip_key", "timeoutMs": "timeout_ms", "onError": "on_error",
-                 "maxRetries": "max_retries"}
+                 "maxRetries": "max_retries", "coalesceMs": "coalesce_ms"}
         unknown = [k for k in camel if k not in alias]
         if unknown:
             raise TypeError("decoy reporter: unknown option(s): " + ", ".join(sorted(unknown)))
@@ -872,17 +897,70 @@ class DecoyReporter(object):
         self._timeout_s = _clamp(o["timeout_ms"], 5000, 100, 30000) / 1000.0
         mr = o["max_retries"]
         self._max_retries = max(0, min(mr if isinstance(mr, int) and not isinstance(mr, bool) else 4, 4))
+        self._coalesce_ms = _clamp(o["coalesce_ms"], 5000, 0, 60000)
         self._lock = threading.Lock()
-        self._waiting = 0
-        self._open = 0  # outstanding: queued + in flight + waiting to retry (at most MAX_DECOY_OUTSTANDING)
         self._sender = _Sender(16, self._on_error)
+        self._reset_state()
         _LIVE.add(self)
 
+    def _reset_state(self):
+        self._waiting = 0
+        self._open = 0  # outstanding: queued + in flight + waiting to retry (at most MAX_DECOY_OUTSTANDING)
+        # (decoy, source key) -> its window [until, net, wide]; per-network counts of the windows and of the outstanding
+        self._wins, self._win_net, self._win_wide, self._open_net, self._open_wide = {}, {}, {}, {}, {}
+        self._next_sweep = float("-inf")
+        self._drops, self._drop_timer = {}, False
+
     def _reset_after_fork(self):
-        """in a forked child: a fresh lock and no outstanding reports (the parent still sends its own)."""
+        """in a forked child: a fresh lock, no outstanding reports, windows or drop counts (the parent still sends its own)."""
         self._lock = threading.Lock()
-        self._waiting = self._open = 0
+        self._reset_state()
         self._sender._reset_after_fork()
+
+    # every lock-held helper below runs under self._lock
+    @staticmethod
+    def _inc(m, k):
+        m[k] = m.get(k, 0) + 1
+
+    @staticmethod
+    def _dec(m, k):
+        n = m.get(k, 0) - 1
+        if n > 0:
+            m[k] = n
+        else:
+            m.pop(k, None)
+
+    def _forget(self, k, w):
+        if self._wins.get(k) is not w:
+            return
+        del self._wins[k]
+        self._dec(self._win_net, w[1])
+        self._dec(self._win_wide, w[2])
+
+    def _sweep(self, t):
+        for k, w in [kv for kv in self._wins.items() if not t < kv[1][0]]:
+            self._forget(k, w)
+        self._next_sweep = t + max(self._coalesce_ms / 2.0, 100)
+
+    _DROP_WHY = ("too many reports outstanding", "too many reports outstanding from one network",
+                 "too many reports outstanding from one wide network", "too many decoy sources waiting",
+                 "too many decoy sources from one network", "too many decoy sources from one wide network",
+                 "too many reports waiting to retry")
+
+    def _drop(self, why):
+        """count one dropped touch; the first drop of a quiet spell arms one report a second later on the sender thread,
+        so a flood reaches on_error at most once a second with a count, never on the request thread."""
+        self._drops[why] = self._drops.get(why, 0) + 1
+        if not self._drop_timer:
+            self._drop_timer = True
+            self._sender.submit(self._report_drops, 1000)
+
+    def _report_drops(self):
+        with self._lock:
+            d, self._drops, self._drop_timer = self._drops, {}, False
+        for why in self._DROP_WHY:
+            if d.get(why):
+                self._on_error(RuntimeError("decoy reporter: %s; %d dropped" % (why, d[why])))
 
     def _on_error(self, e):
         if self._user_on_error:
@@ -909,29 +987,72 @@ class DecoyReporter(object):
     def trip(self, decoy_id, req=None):
         """report one touch (signed), in the background; returns None at once (the status reaches no caller)."""
         req = req if isinstance(req, dict) else {}
+        keys = source_keys(req.get("ip"))
+        net, wide = (keys[1], keys[2]) if keys else ("-", "-")  # every non-IP source one bucket in both shares
+        did = "" if decoy_id is None else str(decoy_id)
+        k = "%d:%s|%s" % (len(did), did, keys[0]) if keys and self._coalesce_ms > 0 else None  # a non-IP source is never coalesced
+        t = float(self._now())
         with self._lock:
-            full = self._open >= MAX_DECOY_OUTSTANDING
-            if not full:
-                self._open += 1
-        if full:
-            self._on_error(RuntimeError("decoy reporter: too many reports outstanding; this one is dropped"))
-            return None
+            if not t < self._next_sweep:
+                self._sweep(t)
+            w = None
+            if k is not None:
+                old = self._wins.get(k)
+                if old is not None and t < old[0]:
+                    return None  # a repeat inside the window: the console already has this source's touch of this decoy
+                if old is not None:
+                    self._forget(k, old)
+            if self._open >= MAX_DECOY_OUTSTANDING:
+                self._drop(self._DROP_WHY[0])
+                return None
+            if self._open_net.get(net, 0) >= DECOY_NET_OPEN:
+                self._drop(self._DROP_WHY[1])
+                return None
+            if self._open_wide.get(wide, 0) >= DECOY_WIDE_OPEN:
+                self._drop(self._DROP_WHY[2])
+                return None
+            if k is not None:
+                if len(self._wins) >= MAX_SOURCES or self._win_net.get(net, 0) >= _NET_SHARE or self._win_wide.get(wide, 0) >= _WIDE_SHARE:
+                    self._sweep(t)
+                if len(self._wins) >= MAX_SOURCES:
+                    self._drop(self._DROP_WHY[3])
+                    return None
+                if self._win_net.get(net, 0) >= _NET_SHARE:
+                    self._drop(self._DROP_WHY[4])
+                    return None
+                if self._win_wide.get(wide, 0) >= _WIDE_SHARE:
+                    self._drop(self._DROP_WHY[5])
+                    return None
+                w = [t + self._coalesce_ms, net, wide]
+                self._wins[k] = w
+                self._inc(self._win_net, net)
+                self._inc(self._win_wide, wide)
+            self._open += 1
+            self._inc(self._open_net, net)
+            self._inc(self._open_wide, wide)
+        sent = [False]
+
+        def finish():
+            with self._lock:
+                self._open -= 1
+                self._dec(self._open_net, net)
+                self._dec(self._open_wide, wide)
+                if w is not None and not sent[0]:
+                    self._forget(k, w)  # an unreachable / dropped report frees its pair (the next touch is sent)
         try:
             body = self._body(decoy_id, req)
         except Exception as e:
-            with self._lock:
-                self._open -= 1
-            self._on_error(e)
+            finish()
+            self._sender.submit(lambda: self._on_error(e))
             return None
 
         def step(i, spent):
             done = True
             try:
-                done = self._step(body, i, spent, step)
+                done = self._step(body, i, spent, step, sent)
             finally:
                 if done:
-                    with self._lock:
-                        self._open -= 1
+                    finish()
         self._sender.submit(lambda: step(0, 0))
         return None
 
@@ -940,12 +1061,14 @@ class DecoyReporter(object):
         return _dumps({"v": 1, "orgId": self._org, "decoyId": decoy_id, "tripId": str(uuid.uuid4()), "observedAt": _iso(float(self._now())),
                        "source": _src(ip=req.get("ip") or None, asn=asn if isinstance(asn, (int, float)) and not isinstance(asn, bool) else None,
                                       country=req.get("country") or None, userAgent=_header_of(req.get("headers"), "user-agent") or None,
-                                      method=req.get("method") or None, path=_path_only(req["path"] if req.get("path") is not None else req.get("url")))})
+                                      method=req.get("method") or None, path=_touch_path(req))})
 
-    def _step(self, body, i, spent, step):
+    def _step(self, body, i, spent, step, sent=None):
         """one attempt; True when this report is finished (sent, refused or dropped), False when a retry is queued."""
         status, ra = self._attempt(body)
         retryable = status == 429 or status == 0 or status >= 500
+        if sent is not None and not retryable:
+            sent[0] = True  # an answer (accepted or refused) keeps the (decoy, source) window
         if retryable and i < self._max_retries:
             backoff = min(1000 * 2 ** i, self.RETRY_MAX_WAIT_MS)
             wait = min(max(ra or 0, backoff) + random.randint(0, 249), self.RETRY_MAX_WAIT_MS + 250)
@@ -954,9 +1077,9 @@ class DecoyReporter(object):
                     full = self._waiting >= self.MAX_WAITING
                     if not full:
                         self._waiting += 1
-                if full:
-                    self._on_error(RuntimeError("decoy reporter: too many reports waiting to retry; this one is dropped"))
-                else:
+                    else:
+                        self._drop(self._DROP_WHY[6])
+                if not full:
                     def again():
                         with self._lock:
                             self._waiting -= 1
@@ -980,5 +1103,13 @@ class DecoyReporter(object):
 
 def create_decoy_reporter(**options):
     """create_decoy_reporter(report_url=, org_id=, trip_key=, timeout_ms=5000, transport=None, now=None (ms),
-    on_error=None, max_retries=4). camelCase names are accepted too."""
+    on_error=None, max_retries=4, coalesce_ms=5000). camelCase names are accepted too.
+
+    Repeats of one (decoy, source key) within coalesce_ms (0..60000; 0 = every touch) are not sent again: the console
+    already has that source's touch of that decoy. At most 5,000 (decoy, source) pairs in that window, at most 312 from
+    one IPv4 /24 or IPv6 /48 and 500 from one IPv4 /16 or IPv6 /32; a source that is not an IP is never coalesced.
+    Outstanding reports (queued, in flight or retrying): at most 256, at most 16 from one /24 | /48 and 25 from one
+    /16 | /32 (every non-IP source one bucket), with coalesce_ms 0 too. A touch dropped at any cap is counted and the
+    counts reach on_error at most once a second from the sender thread, never from trip() (the request thread). A report
+    that never got an answer frees its pair."""
     return DecoyReporter(**options)
