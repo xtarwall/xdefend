@@ -19,8 +19,12 @@
   and actual, HMAC over the exact body in constant time, own bounded JSON, org check) with per-field watermarks and one
   early re-pull; coalescing on the guard source key with the two-tier network share (312 per /24 or /48, 500 per /16
   or /32), maxInFlight-1 event slots plus a reserved pull slot, FIFO slot hand-off, one batch per entry in flight,
-  retries keep the event id, drops told once a second; `DecoyReporter` for decoy touches. Tests with a fake transport
-  and one loopback server; built and tested in the CI jvm job. **Publish order:** the core `xdefend` release that
+  retries keep the event id, drops told once a second; one deadline over the whole exchange incl. the body (a console
+  that stalls the body after its headers fails the POST at the timeout and frees the slot); `DecoyReporter` for decoy
+  touches (repeats of one decoy and source coalesce within `coalesceMs`, the same two-tier network share, drops
+  counted under the lock and told once a second from its own thread). Paths sent to the console are built from the RAW
+  target: `;params` are cut per raw segment before decoding, so an encoded `/` inside a param never leaks. Tests with a
+  fake transport and one loopback server; built and tested in the CI jvm job. **Publish order:** the core `xdefend` release that
   carries the `Reporter` interface first, then `xdefend-console` (its pom names that core version).
 
 - **Console reporters: caps, pull priority and parity (XD032), in JavaScript, Python and Go.**
