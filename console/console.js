@@ -135,9 +135,14 @@ export function createConsoleReporter(opts) {
     return crypto.subtle.importKey("raw", derived, { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
   })());
 
-  let newestT = -Infinity;  // the signed time of the newest answer applied
-  /** verify a console answer (signature over the exact body, inside +-5 minutes, our org, not older than the newest
-   *  applied); hand it to the guard. */
+  // newest answer only, PER FIELD: each of mode, disable, block (with its blockSeconds) and slam keeps the signed time
+  // of the newest answer that carried it; an answer's field older than that is dropped (a reordered or replayed older
+  // answer never rolls it back), the fields it carries that are not older are applied, and only those advance
+  const FRESH_FIELDS = ["mode", "disable", "block", "slam"];
+  const newest = { mode: -Infinity, disable: -Infinity, block: -Infinity, slam: -Infinity };
+  /** verify a console answer (signature over the exact body, inside +-5 minutes, our org) and hand the guard each field
+   *  that is not older than the newest answer that carried it. Resolves to { stale } (a carried field was dropped as
+   *  older), or null when the answer was refused. */
   async function applyAnswer(res) {
     const sig = typeof res.headers?.get === "function" ? res.headers.get(DEFEND_SIGNATURE_HEADER) : null;
     const m = /^t=(\d{1,12}),v1=([0-9a-f]{64})$/.exec(sig || "");
@@ -151,39 +156,77 @@ export function createConsoleReporter(opts) {
     if (!ok) return null;
     let j; try { j = JSON.parse(text); } catch { return null; }
     if (!j || typeof j !== "object" || j.orgId !== o.orgId) return null;
-    // never apply an answer older (signed time) than the newest one applied: the async checks above can finish out of
-    // order, so the compare, the record and the apply run here in one synchronous step (no await between them); the
-    // same signed second re-applies (a re-sent answer is idempotent)
-    if (t < newestT) return null;
-    newestT = t;
-    if (sink) sink.apply({ mode: j.mode, disable: j.disable, block: j.block, blockSeconds: j.blockSeconds, slam: j.slam });
-    return j;
+    // the async checks above can finish out of order, so the compares, the records and the apply run here in one
+    // synchronous step (no await between them); the same signed second re-applies (a re-sent answer is idempotent)
+    const out = {}; let stale = false, carried = 0;
+    for (const f of FRESH_FIELDS) {
+      if (!Object.prototype.hasOwnProperty.call(j, f)) continue;
+      if (t < newest[f]) { stale = true; continue; }
+      newest[f] = t; out[f] = j[f]; carried++;
+      if (f === "block" && Object.prototype.hasOwnProperty.call(j, "blockSeconds")) out.blockSeconds = j.blockSeconds;
+    }
+    if (sink && carried) sink.apply(out);
+    return { stale };
   }
-  /** one signed POST to the console; resolves to its status (0 = unreachable / timed out). Never throws. */
-  async function post(url, obj) {
+  /** one signed POST to the console; resolves to its status (0 = unreachable / timed out). Never throws. onAnswer gets
+   *  what applyAnswer resolved to (pulls: a stale answer asks for an early re-pull). */
+  async function post(url, obj, onAnswer) {
     const body = JSON.stringify(obj);
     const t = Math.floor(now() / 1000);
     try {
       const mac = hex(await crypto.subtle.sign("HMAC", await key(), enc.encode(`${t}.${body}`)));
       const signal = typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined;
       const res = await doFetch(url, { method: "POST", headers: { "content-type": "application/json", [DEFEND_SIGNATURE_HEADER]: `t=${t},v1=${mac}` }, body, signal });
-      if (res.status === 200) { try { await applyAnswer(res); } catch (e) { onError(e); } }
+      if (res.status === 200) { try { const a = await applyAnswer(res); if (a && onAnswer) onAnswer(a); } catch (e) { onError(e); } }
       return res.status;
     } catch (e) { onError(e); return 0; }
   }
 
-  // ---- in-flight slots: events and trap events share evCap; the pull keeps its own -----------------------------------
+  // ---- in-flight slots: events and trap events share evCap leases; the pull keeps its own --------------------------
   // one slot is kept for the pull (a policy update never waits behind events or trap events an attacker can queue);
-  // with maxInFlight 1 the pull takes the shared slot or the head of the FIFO
+  // with maxInFlight 1 the pull takes the shared slot or the head of the FIFO. Each slot is a LEASE: a POST whose
+  // promise never settles (a Worker request context that ended, a fetch that ignores its signal) loses its slot after
+  // timeoutMs + 1 s (real time), the slot goes to the head of the FIFO, and its work counts as unreachable (retried).
   const evCap = maxInFlight > 1 ? maxInFlight - 1 : 1;
-  let inFlight = 0;
-  const waitQ = [];  // work waiting for a slot; a finishing POST hands its slot to the head (never a timer re-arm)
+  const leaseMs = timeoutMs + 1000;
+  const real = () => Date.now();
+  const leases = new Set();  // { at, dead, onDead }
+  const waitQ = [];  // (lease) => promise: work waiting for a slot; a finishing POST hands its slot to the head
   const work = new Set();  // background promises (drain waits for them)
   const track = (p) => { work.add(p); p.then(() => work.delete(p), () => work.delete(p)); return p; };
   /** run f off the caller's stack (the request path), its failure told to onError. */
   const defer = (f) => track(Promise.resolve().then(f).catch((e) => onError(e)));
-  const acquire = (f, front = false) => { if (inFlight < evCap) { inFlight++; return true; } if (front) waitQ.unshift(f); else waitQ.push(f); return false; };
-  const release = () => { const f = waitQ.shift(); if (f) defer(f); else inFlight--; };
+  const lease = () => { const l = { at: real(), dead: false, onDead: null }; leases.add(l); return l; };
+  /** reclaim every lease held past timeoutMs + 1 s: its work counts as unreachable, its slot goes to the FIFO head. */
+  function reclaim() {
+    const t = real(); const out = [];
+    for (const l of leases) {
+      if (t - l.at <= leaseMs) continue;
+      leases.delete(l); l.dead = true;
+      const cb = l.onDead; l.onDead = null;
+      if (cb) try { cb(); } catch (e) { onError(e); }
+      const f = waitQ.shift();
+      if (f) { const n = lease(); out.push(defer(() => f(n))); }
+    }
+    return out;
+  }
+  /** a lease when a slot is free (reclaiming dead ones first), else null with f queued (front: the pull, maxInFlight 1). */
+  const tryLease = () => { if (leases.size >= evCap) reclaim(); return leases.size < evCap ? lease() : null; };
+  const acquire = (f, front = false) => {
+    const l = tryLease();
+    if (l) return l;
+    if (front) waitQ.unshift(f); else waitQ.push(f);
+    return null;
+  };
+  /** end lease l: its slot goes to the head of the FIFO (returned: the hand-off work, so the caller's promise and a
+   *  Worker's waitUntil hold it), or back to the pool. A reclaimed lease does nothing (its slot was passed on). */
+  const release = (l) => {
+    if (!leases.delete(l)) return undefined;
+    const f = waitQ.shift();
+    if (!f) return undefined;
+    const n = lease();
+    return defer(() => f(n));
+  };
   // events dropped at a cap: counted, and told to onError at most once a second with the count, never on the request path
   const drops = new Map();
   let dropTimer = null;
@@ -196,10 +239,13 @@ export function createConsoleReporter(opts) {
   };
 
   // ---- events (coalesced per rule, action and the guard's source key) -------------------------------------------------
+  // ONE batch of an entry in flight at a time: flush and schedule do nothing while it is sending, and the send's
+  // completion re-schedules; so a failed batch is never overwritten by another batch of the same entry
   const entries = new Map();  // rule|action|source key -> coalescing entry
   const nets = new Map(), wides = new Map();  // /24 or /48 -> entries (312 at most); /16 or /32 -> entries (500)
   const dec = (m, k) => { const n = (m.get(k) ?? 1) - 1; if (n > 0) m.set(k, n); else m.delete(k); };
   const retryable = (s) => s === 429 || s === 0 || s >= 500;
+  const close = (e) => { if (entries.get(e.k) === e) { entries.delete(e.k); dec(nets, e.net); dec(wides, e.wide); } };
   /** the next batch of e: the failed one as it was (same event id, count and time), else what is pending as a new batch. */
   function take(e, t) {
     if (e.retry) { const b = e.retry; e.retry = null; e.sentAt = t; return b; }
@@ -207,59 +253,94 @@ export function createConsoleReporter(opts) {
     e.pending = 0; e.sentAt = t; e.firstAt = t;
     return b;
   }
-  /** post batch b of e now when a slot is free; with every slot taken it waits in e (and e once in the FIFO). */
+  /** post batch b of e now when a slot is free; with every slot taken it waits in e (and e once in the FIFO). Resolves
+   *  when b is sent (or dropped after its retries are spent), with the hand-off work after it. */
   function send(e, b) {
-    if (inFlight >= evCap) {
-      if (b.sent) e.retry = b; else e.pending += b.n;  // a retry waits as it was; an unsent batch's matches form the next one
-      if (!e.waiting) { e.waiting = true; waitQ.push(() => sendHeld(e)); }
-      return Promise.resolve();
+    const l = tryLease();
+    if (l) return postEvent(e, b, l);
+    if (b.sent) e.retry = b; else e.pending += b.n;  // a retry waits as it was; an unsent batch's matches form the next one
+    if (!e.waiting) {
+      e.waiting = true;
+      let done; e.held = new Promise((r) => { done = r; });
+      waitQ.push((hl) => sendHeld(e, hl).finally(done));
     }
-    inFlight++; e.sending++;
-    return postEvent(e, b);
+    return e.held;
   }
   /** runs holding a slot a finishing POST handed over: sends what e collected while it waited, or passes the slot on. */
-  async function sendHeld(e) {
-    e.waiting = false;
+  function sendHeld(e, l) {
+    e.waiting = false; e.held = null;
     const t = now();
-    if ((e.pending <= 0 && !e.retry) || t < e.notBefore) { release(); schedule(e); return; }
-    const b = take(e, t);
+    if ((e.pending <= 0 && !e.retry) || t < e.notBefore) { const h = release(l); schedule(e); return Promise.resolve(h); }
+    return postEvent(e, take(e, t), l);
+  }
+  /** post batch b of e holding lease l. A 429 / 5xx / unreachable console: b goes back as it was (same event id, so a
+   *  send that timed out but landed is counted once) after 2, 4, 8 s; an answer resets the retries for the next batch.
+   *  The completion re-schedules e; the promise covers the hand-off of the slot. */
+  function postEvent(e, b, l) {
     e.sending++;
-    await postEvent(e, b);
-    schedule(e);
+    const finish = (status) => {
+      e.sending--;
+      if (retryable(status)) {
+        if (++e.retries <= 3) { b.sent = true; e.retry = b; e.notBefore = now() + 1000 * 2 ** e.retries; }
+        else { e.retries = 0; onError(new Error(`console reporter: event not accepted (status ${status}); ${b.n} dropped`)); }
+      } else {
+        e.retries = 0;
+        if (status !== 200) onError(new Error(`console reporter: event refused (status ${status})`));
+      }
+      schedule(e);
+    };
+    l.onDead = () => finish(0);  // the lease was reclaimed: counted as unreachable (b retried with its id)
+    const p = (async () => {
+      const status = await post(eventUrl, { v: 1, orgId: o.orgId, eventId: b.id, ruleId: e.ruleId, action: e.action, count: b.n, observedAt: new Date(b.first).toISOString(), source: e.source });
+      if (l.dead) return undefined;  // reclaimed meanwhile: finish already ran, the slot was passed on
+      l.onDead = null;
+      const h = release(l);
+      finish(status);
+      return h;
+    })();
+    e.cur = p;
+    return p;
   }
-  /** post batch b holding a slot. A 429 / 5xx / unreachable console: b goes back as it was (same event id, so a send that
-   *  timed out but landed is counted once) after 2, 4, 8 s; an answer resets the retries for the next batch. */
-  async function postEvent(e, b) {
-    let status = 0;
-    try {
-      status = await post(eventUrl, { v: 1, orgId: o.orgId, eventId: b.id, ruleId: e.ruleId, action: e.action, count: b.n, observedAt: new Date(b.first).toISOString(), source: e.source });
-    } finally { e.sending--; release(); }
-    if (retryable(status)) {
-      if (++e.retries <= 3) { b.sent = true; e.retry = b; e.notBefore = now() + 1000 * 2 ** e.retries; schedule(e); }
-      else { e.retries = 0; onError(new Error(`console reporter: event not accepted (status ${status}); ${b.n} dropped`)); }
-    } else {
-      e.retries = 0;
-      if (status !== 200) onError(new Error(`console reporter: event refused (status ${status})`));
-    }
-  }
+  /** arm e's timer (the closing one after coalesceMs, or the retry backoff). Nothing while e is sending or waiting for a
+   *  slot: that send's completion re-schedules. The timer's due time is kept: an overdue one is dead (a Worker's
+   *  request ended with it) and the next event, tick or cap check flushes e within its own request. */
   function schedule(e) {
-    if (e.timer || e.waiting) return e.timer ?? undefined;
+    if (e.timer) return e.timer;
+    if (e.waiting) return e.held;
+    if (e.sending) return e.cur.then(() => schedule(e));  // the send in flight, then the flush its completion arms
     const t = now();
     const wait = Math.max(e.sentAt + coalesceMs - t, e.notBefore - t, 0);
-    e.timer = track(later(wait).then(() => { e.timer = null; return flush(e); }));
+    const seq = ++e.seq;
+    e.due = t + wait;
+    e.timer = track(later(wait).then(() => { if (e.seq !== seq) return undefined; e.timer = null; return flush(e); }));
     return e.timer;
   }
+  /** a timer past its due time (the reporter's clock) by more than timeoutMs + 1 s never fired (a frozen Worker
+   *  isolate): forget it. */
+  const deadTimer = (e, t) => { if (e.timer && t > e.due + leaseMs) { e.timer = null; e.seq++; return true; } return false; };
   function flush(e) {
-    if (e.pending <= 0 && !e.retry) {
-      if (!e.sending && entries.get(e.k) === e) { entries.delete(e.k); dec(nets, e.net); dec(wides, e.wide); }
-      return undefined;
-    }
+    if (e.sending || e.waiting) return undefined;  // one batch in flight per entry: its completion re-schedules
+    if (e.pending <= 0 && !e.retry) { close(e); return undefined; }
     const t = now();
     if (t < e.notBefore) return schedule(e);  // a timer armed before a failed send fired early: keep the backoff
-    return send(e, take(e, t)).then(() => schedule(e));
+    return send(e, take(e, t));
+  }
+  /** at most once a second (from tick and the cap checks): reclaim dead leases and flush every entry whose timer is
+   *  dead (an entry with nothing left closes, freeing its place). Returns the work started. */
+  let lastSweep = -Infinity;
+  function sweep() {
+    const t = real();
+    if (t - lastSweep < 1000) return [];
+    lastSweep = t;
+    const out = reclaim();
+    const n = now();
+    for (const e of entries.values()) if (deadTimer(e, n)) { const p = flush(e); if (p) out.push(p); }
+    return out;
   }
   const cut = (v, n) => (typeof v === "string" && v.length ? v.slice(0, n) : undefined);
-  /** report one match: the first of a (rule, action, source) is sent at once, repeats within coalesceMs ride along later as a count. */
+  /** report one match: the first of a (rule, action, source) is sent at once, repeats within coalesceMs ride along later
+   *  as a count. Returns the work it started (a Worker's waitUntil holds it): the first send with the slot hand-off after
+   *  it, or for a repeat the entry's pending send. */
   function event(ruleId, action, info) {
     if (!info || typeof info !== "object") return undefined;
     const ip = cut(info.ip, 64);
@@ -268,43 +349,68 @@ export function createConsoleReporter(opts) {
     const k = `${ruleId}|${action}|${keys?.[0] ?? "-"}`, net = keys?.[1] ?? "-", wide = keys?.[2] ?? "-";
     let e = entries.get(k);
     if (!e) {
+      const full = () => entries.size >= MAX_SOURCES || (nets.get(net) ?? 0) >= NET_SHARE || (wides.get(wide) ?? 0) >= WIDE_SHARE;
+      if (full()) sweep();  // entries whose timer died close first
       if (entries.size >= MAX_SOURCES) { drop("too many distinct sources waiting"); return undefined; }
       if ((nets.get(net) ?? 0) >= NET_SHARE) { drop("too many sources waiting from one network"); return undefined; }
       if ((wides.get(wide) ?? 0) >= WIDE_SHARE) { drop("too many sources waiting from one wide network"); return undefined; }
       const t = now();
-      e = { k, net, wide, ruleId: String(ruleId), action: String(action), pending: 0, retries: 0, retry: null, timer: null, waiting: false, sending: 0, notBefore: 0, sentAt: t, firstAt: t,
+      e = { k, net, wide, ruleId: String(ruleId), action: String(action), pending: 0, retries: 0, retry: null, timer: null, seq: 0, due: 0, waiting: false, held: null, sending: 0, cur: null, notBefore: 0, sentAt: t, firstAt: t,
         // every string cut before serialising (ip 64, country 8, userAgent 512, method 16, path 512)
         source: { ip, asn: typeof info.asn === "number" ? info.asn : undefined, country: cut(info.country, 8), userAgent: cut(info.userAgent, 512), method: cut(info.method, 16), path: typeof info.path === "string" ? info.path.slice(0, 512) : info.path } };
       entries.set(k, e);
       nets.set(net, (nets.get(net) ?? 0) + 1); wides.set(wide, (wides.get(wide) ?? 0) + 1);
       const b = { id: crypto.randomUUID(), n: 1, first: t, sent: false };
-      // resolves once the first send is done (a Worker's waitUntil keeps it); the closing timer (it flushes what came in
-      // meanwhile, or ends the entry, after coalesceMs) is not awaited here: repeats return their own timer promise
-      return defer(() => send(e, b).then(() => { schedule(e); }));
+      // resolves once the first send is done, with the slot hand-off after it (a Worker's waitUntil keeps both); the
+      // closing timer is armed by the send's completion and is not awaited (an overdue one is flushed by a later event,
+      // tick or cap check)
+      return defer(() => send(e, b));
     }
     e.pending++;
+    if (deadTimer(e, now())) return flush(e);  // its timer died with an earlier request: flush within this one
     return schedule(e);
   }
 
   // ---- pulls --------------------------------------------------------------------------------------------------------
-  let lastPull = -Infinity, pulling = null;
+  let lastPull = -Infinity, pulling = null, pullAt = 0, repulled = false, earlyNext = false;
+  /** a pull answer with a field older than the newest applied (an event answer signed later won the race): pull again
+   *  in 1 s instead of pullSeconds; once per pull cycle (never chained), so a console answering stale cannot storm. */
+  const onPullAnswer = (a) => {
+    if (!a.stale || repulled) return;
+    repulled = true; earlyNext = true;
+    lastPull = Math.min(lastPull, now() - pullMs + Math.min(1000, pullMs));
+  };
   function maybePull() {
+    if (pulling && real() - pullAt > leaseMs) pulling = null;  // a pull whose promise died with its request
     if (!pullMs || pulling || now() - lastPull < pullMs) return undefined;
     lastPull = now();
+    if (earlyNext) earlyNext = false;  // this is the early re-pull: its own stale answer asks for none
+    else repulled = false;  // a regular cycle may ask for one early re-pull again
+    pullAt = real();
     const reserved = maxInFlight > 1;
     let done;
-    pulling = new Promise((r) => { done = r; });
-    const run = async () => {
-      try { return await post(pullUrl, { v: 1, orgId: o.orgId, kind: "pull" }); } finally { if (!reserved) release(); pulling = null; done(); }
+    const mine = pulling = new Promise((r) => { done = r; });
+    const run = async (l) => {
+      let h;
+      try {
+        if (l) l.onDead = () => { if (pulling === mine) pulling = null; done(); };
+        return await post(pullUrl, { v: 1, orgId: o.orgId, kind: "pull" }, onPullAnswer);
+      } finally {
+        if (l && !l.dead) { l.onDead = null; h = release(l); }
+        if (pulling === mine) pulling = null;
+        Promise.resolve(h).finally(done);
+      }
     };
-    if (reserved || acquire(run, true)) defer(run);
-    return pulling;
+    if (reserved) defer(() => run(null));
+    else { const l = acquire(run, true); if (l) defer(() => run(l)); }
+    return mine;
   }
 
   // ---- trap events (slam) -------------------------------------------------------------------------------------------
   const TRAP_KINDS = new Set(["rule_slammed", "slam_blocked"]);
   let traps = 0;  // trap events outstanding (queued, in flight, waiting to retry): at most 256
-  /** one signed slam event; same event id on every retry (the console seals it once). Never throws. */
+  /** one signed slam event; same event id on every retry (the console seals it once). Never throws. Resolves (with the
+   *  console's status, 0 when dropped) once it is sent or dropped, after the slot hand-off it started. */
   function trap(kind, info) {
     if (!TRAP_KINDS.has(kind) || !info || typeof info !== "object") return undefined;
     if (traps >= 256) { drop("too many trap events waiting"); return undefined; }
@@ -316,15 +422,23 @@ export function createConsoleReporter(opts) {
     };
     let done;
     const p = new Promise((r) => { done = r; });
-    const postTrap = async (i) => {  // holding a slot
-      let status = 0;
-      try { status = await post(trapUrl, body); } finally { release(); }
+    const next = (status, i, h) => {
       if (retryable(status) && i < 3) { track(later(1000 * 2 ** i).then(() => attempt(i + 1))); return; }
       if (retryable(status)) onError(new Error("console reporter: trap event not accepted; dropped"));
       else if (status !== 200) onError(new Error(`console reporter: trap event refused (status ${status})`));
-      traps--; done(retryable(status) ? 0 : status);
+      traps--;
+      Promise.resolve(h).finally(() => done(retryable(status) ? 0 : status));
     };
-    const attempt = (i) => { const go = () => postTrap(i); if (acquire(go)) defer(go); };  // a slot like every event
+    const postTrap = async (i, l) => {  // holding lease l
+      l.onDead = () => next(0, i);  // reclaimed: counted as unreachable
+      const status = await post(trapUrl, body);
+      if (l.dead) return undefined;
+      l.onDead = null;
+      const h = release(l);
+      next(status, i, h);
+      return h;
+    };
+    const attempt = (i) => { const go = (l) => postTrap(i, l); const l = acquire(go); if (l) defer(() => go(l)); };  // a slot like every event
     attempt(0);
     return p;
   }
@@ -337,7 +451,7 @@ export function createConsoleReporter(opts) {
     },
     event,
     /** called by the guard on each request: pulls when one is due. */
-    tick: () => maybePull(),
+    tick: () => { const w = sweep(); const p = maybePull(); return w.length ? Promise.all(p ? [...w, p] : w) : p; },
     /** pull now, whatever pullSeconds says (a pull already running counts; pullSeconds 0 = never). */
     pull: () => { lastPull = -Infinity; return maybePull() ?? pulling ?? undefined; },
     /** wait for every report still queued, waiting to retry or in flight (tests; a graceful shutdown). */
@@ -345,7 +459,7 @@ export function createConsoleReporter(opts) {
       // the reporter's own timers are unref'd (they never keep a process alive); a drain does, until it returns
       const keep = setInterval(() => {}, 1000);
       try {
-        for (let i = 0; i < 200 && (entries.size || inFlight || waitQ.length || pulling || traps || work.size); i++) {
+        for (let i = 0; i < 200 && (entries.size || leases.size || waitQ.length || pulling || traps || work.size); i++) {
           await Promise.all([...work].concat(pulling ? [pulling] : []));
           await later(5);
         }
