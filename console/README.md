@@ -75,9 +75,11 @@ events, pulls, answers and decoy reports carry signed telemetry that must not cr
   re-signed with the same trip id), then dropped with `onError`. Repeats of one (decoy, source) within `coalesceMs`
   (default 5000, 0 = every touch) are not sent again: the console already has that source's touch of that decoy (an
   IPv6 source by its /64). At most 5,000 (decoy, source) pairs are held in that window, at most 312 from one IPv4 /24 or
-  IPv6 /48 and 500 from one /16 or /32 (past that a touch is sent without coalescing, never dropped for it, so a flood
-  of sources cannot hide a new source's first touch); at most 16 reports outstanding from one /24 | /48 and 25 from one /16 | /32
-  (also with `coalesceMs` 0). A source that is not an IP is never coalesced with another. Touches dropped at a cap
+  IPv6 /48 and 500 from one /16 or /32 (past that a touch is sent without coalescing, so a flood of sources cannot hide
+  a new source's first touch; such touches are rate-bounded: 2 a second per /24 | /48 with a burst of 4, 50 a second in
+  all with a burst of 50, plus 10 a second kept for a quiet network's first touch, and dropped past that); at most 16
+  reports outstanding from one /24 | /48 and 25 from one /16 | /32 (also with `coalesceMs` 0), and the last 16 of the
+  256 slots only for a network with none open. A source that is not an IP is never coalesced with another. Touches dropped at a cap
   reach `onError` at most once a second with a count, never from inside `trip()`. The path is built from the raw
   request target with each segment's `;params` (raw `;` or encoded `%3B` / `%253B`) cut before decoding, so a
   `jsessionid` or a token in a parameter never leaves your server (`/a;token=x%2FS3CR3T/.env` is sent as `/a/.env`).

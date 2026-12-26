@@ -30,7 +30,10 @@ Two reporters, each passed into the guard that uses it (dependency injection):
       string, never a body) POSTed to report_url; a 429 / 5xx / unreachable answer is retried with backoff, re-signed
       each time with the same trip id: every attempt has a timeout (timeout_ms, default 5 s), at most 4 retries within
       about 20 seconds, at most 100 reports waiting to retry and 256 outstanding (queued + in flight + retrying) at
-      once; past that the report is dropped and on_error is called. Source strings are capped as above.
+      once, the last 16 only for a network with none open; past that the report is dropped and on_error is called. A
+      touch sent without a coalescing window (the window table full) is rate-bounded: 2 a second per IPv4 /24 | IPv6
+      /48 (burst 4) and 50 a second in all (burst 50), plus 10 a second (burst 10) kept for a quiet network's first
+      touch; past that it is dropped (counted, on_error). Source strings are capped as above.
 It never contacts the source of a request or anyone else: the only traffic is to the console URL you configure, with
 no environment proxy and no redirect followed. The trip key stays on your server.
 """
@@ -86,6 +89,13 @@ _WIDE_SHARE = 500
 MAX_DECOY_OUTSTANDING = 256
 #: decoy touches outstanding from one IPv4 /24 | IPv6 /48 (1/16 of the total) and one /16 | /32 (1/10)
 DECOY_NET_OPEN, DECOY_WIDE_OPEN = MAX_DECOY_OUTSTANDING // 16, MAX_DECOY_OUTSTANDING // 10
+#: the last DECOY_QUIET_SLOTS outstanding slots take only a touch from a network with none open
+DECOY_QUIET_SLOTS = 16
+# touches sent without a window (the window table or a network's share of it full): token buckets (rate per second,
+# burst) per IPv4 /24 | IPv6 /48, in all, and a reserve for a quiet network's first touch (no window, none open, no
+# recent uncoalesced touch) once the global bucket is empty; at most _UNCOALESCED_NETS network buckets (a full one is
+# forgotten; past the cap new networks share one overflow bucket)
+_UNCOALESCED_NET, _UNCOALESCED_ALL, _UNCOALESCED_QUIET, _UNCOALESCED_NETS = (2, 4), (50, 50), (10, 10), 1024
 
 # every live reporter, so a forked child (gunicorn / uwsgi preload) gets fresh locks and empty queues: the parent's
 # threads do not exist there, and a lock one of them held at the fork would stay held forever in the child
@@ -912,6 +922,8 @@ class DecoyReporter(object):
         self._wins, self._win_net, self._win_wide, self._open_net, self._open_wide = {}, {}, {}, {}, {}
         self._next_sweep = float("-inf")
         self._drops, self._drop_timer = {}, False
+        # token buckets [tokens, at] for touches sent without a window (refilled from now())
+        self._all_b, self._quiet_b, self._net_b = [float(_UNCOALESCED_ALL[1]), float("-inf")], [float(_UNCOALESCED_QUIET[1]), float("-inf")], {}
 
     def _reset_after_fork(self):
         """in a forked child: a fresh lock, no outstanding reports, windows or drop counts (the parent still sends its own)."""
@@ -944,8 +956,51 @@ class DecoyReporter(object):
             self._forget(k, w)
         self._next_sweep = t + max(self._coalesce_ms / 2.0, 100)
 
+    @staticmethod
+    def _refill(b, rb, t):
+        rate, burst = rb
+        if t > b[1]:
+            b[0] = min(float(burst), b[0] + (t - b[1]) / 1000.0 * rate)
+            b[1] = t
+        return b[0]
+
+    def _net_bucket(self, net, t):
+        b = self._net_b.get(net)
+        if b is not None:
+            return b
+        if len(self._net_b) >= _UNCOALESCED_NETS:
+            for n, x in list(self._net_b.items()):
+                if self._refill(x, _UNCOALESCED_NET, t) >= _UNCOALESCED_NET[1]:
+                    del self._net_b[n]
+        if len(self._net_b) >= _UNCOALESCED_NETS:
+            net = "*"  # past the cap: new networks share one overflow bucket
+        b = self._net_b.get(net)
+        if b is None:
+            b = self._net_b[net] = [float(_UNCOALESCED_NET[1]), t]
+        return b
+
+    def _uncoalesced_ok(self, net, t):
+        """a touch without a window: may it go out now? (takes the tokens when it may)"""
+        known = self._net_b.get(net)
+        quiet = (self._open_net.get(net, 0) <= 0 and self._win_net.get(net, 0) <= 0
+                 and (known is None or self._refill(known, _UNCOALESCED_NET, t) >= _UNCOALESCED_NET[1]))
+        nb = self._net_bucket(net, t)
+        if self._refill(nb, _UNCOALESCED_NET, t) < 1:
+            self._drop(self._DROP_WHY[4])
+            return False
+        if self._refill(self._all_b, _UNCOALESCED_ALL, t) >= 1:
+            self._all_b[0] -= 1
+        elif quiet and self._refill(self._quiet_b, _UNCOALESCED_QUIET, t) >= 1:
+            self._quiet_b[0] -= 1
+        else:
+            self._drop(self._DROP_WHY[5])
+            return False
+        nb[0] -= 1
+        return True
+
     _DROP_WHY = ("too many reports outstanding", "too many reports outstanding from one network",
-                 "too many reports outstanding from one wide network", "too many reports waiting to retry")
+                 "too many reports outstanding from one wide network", "too many reports waiting to retry",
+                 "too many uncoalesced reports from one network", "too many uncoalesced reports")
 
     def _drop(self, why):
         """count one dropped touch; the first drop of a quiet spell arms one report a second later on the sender thread,
@@ -1005,6 +1060,10 @@ class DecoyReporter(object):
             if self._open >= MAX_DECOY_OUTSTANDING:
                 self._drop(self._DROP_WHY[0])
                 return None
+            # the last slots are kept for a network with none open: a flood cannot take every slot from a quiet network
+            if self._open >= MAX_DECOY_OUTSTANDING - DECOY_QUIET_SLOTS and self._open_net.get(net, 0) > 0:
+                self._drop(self._DROP_WHY[0])
+                return None
             if self._open_net.get(net, 0) >= DECOY_NET_OPEN:
                 self._drop(self._DROP_WHY[1])
                 return None
@@ -1014,13 +1073,16 @@ class DecoyReporter(object):
             if k is not None:
                 if len(self._wins) >= MAX_SOURCES or self._win_net.get(net, 0) >= _NET_SHARE or self._win_wide.get(wide, 0) >= _WIDE_SHARE:
                     self._sweep(t)
-                # the window table (or this network's share of it) full: the touch is sent without coalescing, never
-                # dropped (a flood cannot hide a new source's first touch); the outstanding caps above bound the load
+                # the window table (or this network's share of it) full: the touch is sent without coalescing (a flood
+                # cannot hide a new source's first touch), rate-bounded per network and in all, with a reserve for a
+                # quiet network
                 if len(self._wins) < MAX_SOURCES and self._win_net.get(net, 0) < _NET_SHARE and self._win_wide.get(wide, 0) < _WIDE_SHARE:
                     w = [t + self._coalesce_ms, net, wide]
                     self._wins[k] = w
                     self._inc(self._win_net, net)
                     self._inc(self._win_wide, wide)
+                elif not self._uncoalesced_ok(net, t):
+                    return None
             self._open += 1
             self._inc(self._open_net, net)
             self._inc(self._open_wide, wide)
