@@ -455,6 +455,7 @@ class Guard(object):
         self._slam_seen = set()        # slam ids already reported as applied
         self._slam_warned = set()      # slam ids already warned as unenforceable on the body (slam_ineffective)
         self._trap_seen = {}           # kind|source|ref -> [at, n], insertion order = oldest first
+        self._trap_drops, self._trap_drop_at = 0, float("-inf")  # trap sources dropped at the cap: on_error once a second
         self._local_mode = "block" if _opt(o, "mode") == "block" else "observe"
         self._allow_block = _opt(o, "allow_block", "allowBlock") is not False
         self._hints = _opt(o, "hints") is not False
@@ -688,7 +689,14 @@ class Guard(object):
             if s is None and len(self._trap_seen) >= TRAP_SOURCES:
                 ok = next(iter(self._trap_seen))
                 if t - self._trap_seen[ok][0] < TRAP_COALESCE_MS:
-                    self._on_error(RuntimeError("live guard: too many trap sources this minute; event dropped"))
+                    # counted, and told at most once a second with the count: never one on_error per dropped event
+                    self._trap_drops += 1
+                    if t - self._trap_drop_at >= 1000 or t < self._trap_drop_at:
+                        n, self._trap_drops, self._trap_drop_at = self._trap_drops, 0, t
+                    else:
+                        n = 0
+                    if n:
+                        self._on_error(RuntimeError("live guard: too many trap sources this minute; %d trap events dropped" % n))
                     return
                 del self._trap_seen[ok]
             count = s[1] + 1 if s is not None else 1
@@ -1164,8 +1172,8 @@ class Guard(object):
                 # an adapter's unread mark (past max_read, a content encoding, an unscanned part) or a body read the wrong
                 # way is unread whatever the operator's disable toggles say (body.too-large off keeps large uploads
                 # working, never a slammed body rule's bypass): refused as guard.js bodyCut does
-                if not body_cut and (info.get("unread") or info.get("body") is UNINSPECTABLE):
-                    body_cut = True
+                if not body_cut and (info.get("unread") or info.get("body") is UNINSPECTABLE or info.get("body_unscanned") is True):
+                    body_cut = True  # body_unscanned: a part the scanner could not inspect, with or without strict uploads / views
             if slam_body and not ib:
                 # body inspection off: the slammed body rule cannot see a body this request carries (warned once per slam)
                 self._slam_ineffective(ctx0, sl, sr)

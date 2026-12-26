@@ -562,15 +562,17 @@ async function workerReadPrefix(stream, max) {
   for (const x of parts) { all.set(x, o); o += x.byteLength; }
   return { bytes: all, more: n > max };
 }
-/** Express / node:http: true when the request carries a body (Content-Length > 0, or a Transfer-Encoding) that no body
- *  parser consumed: req.body undefined (Express 5, or no parser before the guard), or an empty {} the parser left
- *  without reading the stream (Express 4's body-parser for a type it does not take: no req._body, stream not ended). */
+/** Express / node:http: true when the request carries a body (Content-Length > 0, or a Transfer-Encoding; on HTTP/2,
+ *  which needs neither, any request whose stream did not end with its headers) that no body parser consumed: req.body
+ *  undefined (Express 5, or no parser before the guard), or an empty {} the parser left without reading the stream
+ *  (Express 4's body-parser for a type it does not take: no req._body, stream not ended). */
 function expressBodyUnread(req) {
   try {
     const h = req.headers || {};
     const cl = Number(String(h["content-length"] ?? "").trim() || "0");
     const te = String(h["transfer-encoding"] ?? "").trim();
-    if (!((Number.isFinite(cl) && cl > 0) || te)) return false;
+    const h2 = Number(req.httpVersionMajor) >= 2 && req.stream?.endAfterHeaders !== true;
+    if (!((Number.isFinite(cl) && cl > 0) || te || h2)) return false;
     const b = req.body;
     if (b === undefined || b === null) return true;
     if (req._body === true || req.readableEnded === true) return false;
@@ -1071,9 +1073,11 @@ export function createLiveGuard(opts = {}) {
   }
 
   /** apply a console answer the reporter verified (signature, time window, org). The guard still bounds it: only
-   *  "observe" or "block" as a mode, only CONSOLE_TOGGLES switched off, at most 1,000 blocks, each at most a day. */
+   *  "observe" or "block" as a mode, only CONSOLE_TOGGLES switched off, at most 1,000 blocks, each at most a day.
+   *  Returns the trap events it started (rule_slammed), so the reporter's promise (a Worker's waitUntil) holds them. */
   function applyConsole(j) {
-    if (!j || typeof j !== "object") return;
+    const work = [];
+    if (!j || typeof j !== "object") return work;
     if (j.mode === "observe" || j.mode === "block") consoleMode = j.mode;
     if (Array.isArray(j.disable)) consoleOff = new Set(j.disable.filter((id) => CONSOLE_TOGGLES.includes(id)));
     if (Array.isArray(j.block)) {
@@ -1086,10 +1090,12 @@ export function createLiveGuard(opts = {}) {
       for (const s of list) if (!slamSeen.has(s.id)) {
         if (slamSeen.size >= 1000) slamSeen.clear();
         slamSeen.add(s.id);
-        trapEvent("rule_slammed", {}, s.path, s.id);
+        const w = trapEvent("rule_slammed", {}, s.path, s.id);
+        if (w) work.push(w);
       }
       slams = list;
     }
+    return work;
   }
   let slams = [];                  // the active slam list (last verified answer carrying `slam`)
   const slamSeen = new Set();      // slam ids already reported as applied
@@ -1126,6 +1132,7 @@ export function createLiveGuard(opts = {}) {
     } catch { /* fail open: a warning only */ }
   }
   const trapSeen = new Map();      // action|source|ref -> { at, n }: one event a minute, repeats ride along as a count
+  let trapDrops = 0, trapDropAt = -Infinity;  // trap sources dropped at the cap: onError once a second with the count
   /** report one slam action through the reporter's optional trap(); minimal fields only. Never throws. */
   function trapEvent(kind, info, path, ref) {
     if (!reporter || typeof reporter.trap !== "function") return null;
@@ -1133,7 +1140,12 @@ export function createLiveGuard(opts = {}) {
     if (s && t - s.at < TRAP_COALESCE_MS) { s.n++; return null; }
     if (!s && trapSeen.size >= TRAP_SOURCES) {
       const [ok, ov] = trapSeen.entries().next().value;
-      if (t - ov.at < TRAP_COALESCE_MS) { onError(new Error("live guard: too many trap sources this minute; event dropped")); return null; }
+      if (t - ov.at < TRAP_COALESCE_MS) {
+        // counted, and told at most once a second with the count: never one onError per dropped event
+        trapDrops++;
+        if (t - trapDropAt >= 1000 || t < trapDropAt) { const n = trapDrops; trapDrops = 0; trapDropAt = t; onError(new Error(`live guard: too many trap sources this minute; ${n} trap events dropped`)); }
+        return null;
+      }
       trapSeen.delete(ok);
     }
     const count = s ? s.n + 1 : 1;
@@ -1209,7 +1221,7 @@ export function createLiveGuard(opts = {}) {
     } catch (e) { onError(e); return null; }
   }
   // the reporter gets the only way to apply an answer, once, here; it is never exposed on the guard
-  if (reporter) reporter.attach(Object.freeze({ apply: (j) => { try { applyConsole(j); } catch (e) { onError(e); } }, onError }));
+  if (reporter) reporter.attach(Object.freeze({ apply: (j) => { try { return applyConsole(j); } catch (e) { onError(e); return []; } }, onError }));
 
   /** decide one request. info = { method, url, headers, ip, asn?, country?, body? }. Never throws.
    *  @returns {Promise<{ respond: null | { status: number, text: string, headers?: object }, tasks: Promise<unknown>[], rule: string | null }>} */

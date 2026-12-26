@@ -278,6 +278,14 @@ test("XD031D M2: Express: a body no parser consumed is unread under a slammed bo
   assert.equal(await run({ headers: json, body: { amount: -5 } }), 403, "parsed and matched");
   assert.equal(await run({ headers: { "content-length": "0" }, body: undefined }), "next", "no body");
   assert.equal(await run({ headers: {}, body: {} }), "next", "no body, {}");
+  // REVIEW-AUTO-XD031 13: HTTP/2 carries neither Content-Length nor Transfer-Encoding; a stream that did not end with
+  // its headers has a body
+  const h2 = { "content-type": "application/json" };
+  assert.equal(await run({ headers: h2, body: undefined, httpVersionMajor: 2, stream: { endAfterHeaders: false } }), 403, "h2 unparsed body");
+  assert.equal(await run({ headers: h2, body: {}, httpVersionMajor: 2, stream: { endAfterHeaders: false } }), 403, "h2 express 4 {}");
+  assert.equal(await run({ headers: h2, body: {}, _body: true, httpVersionMajor: 2, stream: { endAfterHeaders: false } }), "next", "h2 parsed {}");
+  assert.equal(await run({ headers: h2, body: { amount: 5 }, httpVersionMajor: 2, stream: { endAfterHeaders: false } }), "next", "h2 parsed body");
+  assert.equal(await run({ headers: {}, body: undefined, httpVersionMajor: 2, stream: { endAfterHeaders: true } }), "next", "h2 no body");
 });
 
 test("XD031D M4: a body-rule slam on a guard with body inspection off warns once per slam (slam_ineffective), never refuses", async () => {

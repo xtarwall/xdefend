@@ -2,6 +2,64 @@
 
 ## Unreleased
 
+- **Console reporters: caps, pull priority and parity (XD032), in JavaScript, Python and Go.**
+  - Two-tier network share in every port: at most 312 waiting sources per IPv4 /24 or IPv6 /48 AND 500 per IPv4 /16
+    or IPv6 /32 (both counts kept on the entry), so many /48s of one /32 cannot fill the 5,000-source table; every
+    non-IP source is one bucket (Go now counts it like Python).
+  - Pull priority in every port: the one pull keeps its own slot (events and trap events share `maxInFlight - 1`), so
+    a queue full of events or trap events on a slow console never delays a policy update; with `maxInFlight` 1 the
+    pull takes the head of the queue. Total POSTs in flight stay within `maxInFlight`.
+  - Event retries keep their event id, count and time (a send that timed out but landed is counted once; matches that
+    came in meanwhile go in the next event), and the retry count resets after the console answers, in every port.
+  - console.js and Python now match Go's queue: one FIFO with a slot hand-off when the in-flight cap is full (in
+    console.js no timer re-arm: with `coalesceMs` 0 and a slow console the old console.js re-armed a zero timer without
+    pause; Python never busy-looped there and moved to the same FIFO for parity), trap events and
+    pulls inside the cap and started off the request path, and events dropped at a cap reported to `onError` at most
+    once a second with a count (never on the request path). The guards' trap-source table (guard.js, Python guard.py)
+    reports its drops at most once a second with a count too, as Go's does.
+  - console.js follow-ups from the Python port: coalescing on the guard's source key (IPv6 by /64, IPv4-mapped as
+    IPv4; `sourceKeys` copied so the plug-in keeps no runtime dependency, a test holds it equal to the core's), newest
+    answer only (the compare, the record and the apply run in one synchronous step after the async signature check, so
+    an older answer that finishes later is ignored), source strings cut in events and decoy touches (64/8/512/16/512),
+    and at most 256 decoy touches outstanding (queued, in flight or retrying, counted from the call).
+  - CI now runs the console plug-in's tests (`console/`, against this checkout's guard) on Node 20, 22 and 24.
+  - (XD032B) One batch of an entry in flight at a time, in every port: with `coalesceMs` shorter than the console's
+    answer time two batches of one source could be in flight, and when both failed the second overwrote the first's
+    retry, losing its count silently. Now flush and schedule wait for the batch in flight (claimed in the step that took
+    it, ended with its retry bookkeeping in one locked step in Go and Python), and its completion schedules again.
+  - (XD032B) Newest answer only is now per field, in every port: mode, toggles, the block list (with its seconds) and
+    the slam list each keep the signed time of the newest answer that carried them, so an event answer carrying only a
+    block list never makes a later-arriving, earlier-signed pull lose its mode or slam list. A pull answer with a field
+    dropped as older asks for one early re-pull (1 s; once per pull cycle, never chained).
+  - (XD032B, console.js on Cloudflare Workers) `event()`, `trap()` and `tick()` return the work they started, the slot
+    hand-off to the next queued report included, so `waitUntil` holds it; a queued report's promise settles when it is
+    sent or dropped (it resolved at once before). Each in-flight slot is a lease: a POST whose promise never settles (a
+    request context that ended, a fetch that ignores its signal) loses its slot after `timeoutMs` + 1 s, the slot goes
+    to the head of the queue and the lost send is retried with its event id. A coalescing timer overdue by more than
+    that never fired (a frozen isolate): the next event of that source flushes it within its own call, and `tick()` and
+    a full source table sweep such entries (at most once a second), so they cannot hold their place forever.
+  - (XD032C, console.js on Cloudflare Workers, REVIEW-XD-PR90 findings 1-4) A timer armed in a request that ended may
+    never fire; the reporter no longer leaks or stalls on one:
+    - it keeps no promise of its own timers (the old background set held one never-settling promise per closed source,
+      about 370 B each, until the isolate hit its memory limit); a dead entry timer is cleared and its promise settled,
+      and a closed entry drops its timer and promises;
+    - `drain(timeoutMs = 5000)` watches the reporter's state instead of awaiting promises, runs the sweep while it
+      waits, and resolves `true` when idle or `false` at its deadline (it could hang forever on a dead timer or a POST
+      that never settles), as Python's and Go's `drain` take a timeout;
+    - a trap event's retry is kept as data with its due time: a live timer sends it, and when that timer died the next
+      `trap()`, `tick()` or full-table sweep does, so 256 dead retries no longer hold the trap cap (every later trap
+      event was dropped); a full trap cap sweeps first;
+    - the drop report's due time is kept and each drop re-arms its timer for that time from its own call; a drop or
+      sweep at or past the due time reports the count (drops after one dead timer never reached `onError` again);
+    - a pull or event answer that applies a slam returns the `rule_slammed` trap events it started (guard.js
+      `applyConsole`), and the call's promise holds them, so `waitUntil` keeps them;
+    - a fractional `maxInFlight` rounds down (1.5 = 1, the pull shares the one slot), as Python does.
+- **Unread bodies, REVIEW-AUTO-XD031 items 13-15.** Express: an HTTP/2 request (no Content-Length or Transfer-Encoding)
+  whose stream did not end with its headers carries a body, so one no parser consumed is unread under a slammed body
+  rule. Python and Go: a multipart part the scanner could not inspect (opaque binary; in Python also a body read that
+  failed part way, in Go a read error) is kept apart from `strict_uploads` / `StrictUploads` and the `body.unscanned`
+  toggle, so a slammed body-reading rule refuses it (403) with strict uploads off or `body.unscanned` disabled, also
+  when it is the only part; without a slam nothing changes. Go: the unreachable `"unscanned"` toggle check is removed.
 - **Contain fixes before 0.1.10 (XDefend 0.1.10 list items 1, 9 MEDIUM and 12), in .NET, PHP and Python.** .NET:
   `XDefendMiddleware` no longer holds the inspection (the multipart body spool, a temporary file past 1 MiB, and the
   head / replay views) during a tarpit wait; it takes the tarpit flag and the source, releases the inspection, then
