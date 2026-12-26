@@ -580,8 +580,11 @@ def test_forked_child_gets_fresh_locks_and_empty_queues():
             end = time.monotonic() + 5
             while time.monotonic() < end and len(fake.calls) < 2:
                 time.sleep(0.01)
-            os.write(wr, json.dumps({"paths": sorted(fake.paths())}).encode())
+            os.write(wr, json.dumps({"paths": sorted(fake.paths()), "bad": len(fake.bad),
+                                     "waited": round(5 - (end - time.monotonic()), 2)}).encode())
             code = 0
+        except BaseException as e:  # the cause reaches the parent's assert message (a flake seen once in a full run)
+            os.write(wr, json.dumps({"error": repr(e)[:300]}).encode())
         finally:
             os._exit(code)
     os.close(wr)
@@ -600,7 +603,7 @@ def test_forked_child_gets_fresh_locks_and_empty_queues():
         pytest.fail("the forked child hung (a lock or a queue copied from the parent)")
     out = json.loads(os.read(rd, 65536).decode() or "{}")
     os.close(rd)
-    assert status == 0 and out == {"paths": ["event", "pull"]}, out
+    assert status == 0 and out.get("paths") == ["event", "pull"], (status, out)
 
 
 # ---- XD028C fix round: whole-call deadline, first-send backoff, a failed worker start ----------------------------------
