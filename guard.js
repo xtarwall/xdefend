@@ -1126,6 +1126,7 @@ export function createLiveGuard(opts = {}) {
     } catch { /* fail open: a warning only */ }
   }
   const trapSeen = new Map();      // action|source|ref -> { at, n }: one event a minute, repeats ride along as a count
+  let trapDrops = 0, trapDropAt = -Infinity;  // trap sources dropped at the cap: onError once a second with the count
   /** report one slam action through the reporter's optional trap(); minimal fields only. Never throws. */
   function trapEvent(kind, info, path, ref) {
     if (!reporter || typeof reporter.trap !== "function") return null;
@@ -1133,7 +1134,12 @@ export function createLiveGuard(opts = {}) {
     if (s && t - s.at < TRAP_COALESCE_MS) { s.n++; return null; }
     if (!s && trapSeen.size >= TRAP_SOURCES) {
       const [ok, ov] = trapSeen.entries().next().value;
-      if (t - ov.at < TRAP_COALESCE_MS) { onError(new Error("live guard: too many trap sources this minute; event dropped")); return null; }
+      if (t - ov.at < TRAP_COALESCE_MS) {
+        // counted, and told at most once a second with the count: never one onError per dropped event
+        trapDrops++;
+        if (t - trapDropAt >= 1000 || t < trapDropAt) { const n = trapDrops; trapDrops = 0; trapDropAt = t; onError(new Error(`live guard: too many trap sources this minute; ${n} trap events dropped`)); }
+        return null;
+      }
       trapSeen.delete(ok);
     }
     const count = s ? s.n + 1 : 1;
