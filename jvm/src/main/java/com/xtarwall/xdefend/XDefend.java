@@ -889,6 +889,16 @@ public final class XDefend {
         fire(() -> rep.event(ruleId, action, ri));
     }
 
+    /** a response tripwire hit for the reporter (rule "response.tripwire"); never throws */
+    void reportTrip(String action, Info info) {
+        if (reporter == null) return;
+        try {
+            report("response.tripwire", action, info, Rules.context(info, false, maxBody));
+        } catch (RuntimeException e) {
+            onError(e);
+        }
+    }
+
     /** Asks the console for its answer now (with a reporter); nothing in local-only mode. */
     public void pull() {
         Reporter rep = reporter;

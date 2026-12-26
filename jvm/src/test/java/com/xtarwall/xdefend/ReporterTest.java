@@ -192,6 +192,15 @@ class ReporterTest {
     }
 
     @Test
+    void tripwireHitReachesTheReporter() {
+        Fake rep = new Fake();
+        XDefend g = XDefend.create(new Options().reporter(rep).hints(false).responseTripwire(List.of("HONEY-MARKER-0001")));
+        g.tripwire().event(get("/page?q=1"), "observed", 1);
+        assertEquals(List.of("response.tripwire|observed"), rep.events);
+        assertEquals("/page", rep.infos.get(0).path());
+    }
+
+    @Test
     void blockSecondsBounds() {
         double[] now = {1e12};
         Fake rep = new Fake();
