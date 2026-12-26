@@ -25,9 +25,15 @@
 //       429 / 5xx / unreachable console is retried at most 3 times with the same event id, then dropped (onError);
 //       drops at a cap reach onError once a second with a count. One batch of an entry is in flight at a time.
 //     - Workers: event(), trap() and tick() return the work they started, the slot hand-off included, so waitUntil
-//       holds it; a queued report's promise settles when it is sent or dropped; a slot whose POST never settles is
-//       reclaimed after timeoutMs + 1 s; a timer that never fired (the isolate froze) is flushed by the next event,
-//       tick or full-table check.
+//       holds it (a pull or event answer that applies a slam also holds its rule_slammed trap event); a queued report's
+//       promise settles when it is sent or dropped; a slot whose POST never settles is reclaimed after timeoutMs + 1 s.
+//       A timer armed in a request that ended may never fire: the reporter keeps no promise of its own timers (a dead
+//       one holds nothing), its due time is kept as data, and the next event, trap, tick or full-table check does what
+//       it would have done (an entry's batch or close, a trap event's retry, the drop report). drain(timeoutMs = 5000)
+//       returns true when idle, false at its deadline (as Python's and Go's drain).
+//     - A slammed body-reading rule fails closed: in the Python and Go adapters a multipart upload with a part the guard
+//       could not inspect (opaque binary, such as an image) counts as an unread body whatever strictUploads says, so a
+//       rule-only slam of a body rule refuses such uploads (403) everywhere while it lasts (by design).
 //   createDecoyReporter({ reportUrl, orgId, tripKey })      ->  createDecoyGuard({ reporter })
 //     - each decoy touch becomes a signed report (ids, time, IP / ASN / country / user agent / method / path; no query
 //       string, never a body) POSTed to reportUrl; a 429 / 5xx / unreachable answer is retried with backoff, re-signed
@@ -88,7 +94,10 @@ export function sourceKeys(ip) {
   const g = groups.map((x) => parseInt(x, 16).toString(16));
   return [g.slice(0, 4).join(":") + "::/64", g.slice(0, 3).join(":") + "::/48", g.slice(0, 2).join(":") + "::/32"];
 }
-const later = (ms) => new Promise((r) => { const h = setTimeout(r, ms); if (typeof h === "object" && h && typeof h.unref === "function") h.unref(); });
+/** arm f after ms (unref'd: never keeps a process alive); returns the handle. */
+const arm = (ms, f) => { const h = setTimeout(f, ms); if (typeof h === "object" && h && typeof h.unref === "function") h.unref(); return h; };
+const disarm = (h) => { if (h != null) try { clearTimeout(h); } catch { /* a handle of another context */ } };
+const later = (ms) => new Promise((r) => { arm(ms, r); });
 /** reports and answers carry signed telemetry: https only, except plain http to this machine's own loopback names
  *  (localhost, 127.0.0.1, [::1]) for development. The host is the one the WHATWG URL parser reads (look-alike names do
  *  not pass; a URL with user-info is refused). Throws a clear error at construction otherwise. */
@@ -121,7 +130,7 @@ export function createConsoleReporter(opts) {
   const eventUrl = `${base}/api/defend/event`, pullUrl = `${base}/api/defend/pull`, trapUrl = `${base}/api/defend/trap`;
   const pullMs = clamp(o.pullSeconds, 30, 0, 3600) * 1000;
   const timeoutMs = clamp(o.timeoutMs, 3000, 100, 30_000);
-  const maxInFlight = clamp(o.maxInFlight, 16, 1, 256);
+  const maxInFlight = Math.max(1, Math.floor(clamp(o.maxInFlight, 16, 1, 256)));  // a whole number, as Python's
   const coalesceMs = clamp(o.coalesceMs, 5000, 0, 60_000);
   const doFetch = typeof o.fetch === "function" ? o.fetch : (...a) => fetch(...a);
   // a non-finite clock reading counts as the last finite one
@@ -148,7 +157,7 @@ export function createConsoleReporter(opts) {
   /** verify a console answer (signature over the exact body, inside +-5 minutes, our org) and hand the guard each field
    *  that is not older than the newest answer that carried it. Resolves to { stale } (a carried field was dropped as
    *  older), or null when the answer was refused. */
-  async function applyAnswer(res) {
+  async function applyAnswer(res, held) {
     const sig = typeof res.headers?.get === "function" ? res.headers.get(DEFEND_SIGNATURE_HEADER) : null;
     const m = /^t=(\d{1,12}),v1=([0-9a-f]{64})$/.exec(sig || "");
     if (!m) return null;
@@ -170,19 +179,24 @@ export function createConsoleReporter(opts) {
       newest[f] = t; out[f] = j[f]; carried++;
       if (f === "block" && Object.prototype.hasOwnProperty.call(j, "blockSeconds")) out.blockSeconds = j.blockSeconds;
     }
-    if (sink && carried) sink.apply(out);
+    if (sink && carried) {
+      // the guard (guard.js) returns the trap events applying it started (rule_slammed): the caller's promise holds them
+      const w = sink.apply(out);
+      if (held && Array.isArray(w)) for (const p of w) if (p && typeof p.then === "function") held.push(p);
+    }
     return { stale };
   }
   /** one signed POST to the console; resolves to its status (0 = unreachable / timed out). Never throws. onAnswer gets
-   *  what applyAnswer resolved to (pulls: a stale answer asks for an early re-pull). */
-  async function post(url, obj, onAnswer) {
+   *  what applyAnswer resolved to (pulls: a stale answer asks for an early re-pull); held collects the work applying the
+   *  answer started. */
+  async function post(url, obj, onAnswer, held) {
     const body = JSON.stringify(obj);
     const t = Math.floor(now() / 1000);
     try {
       const mac = hex(await crypto.subtle.sign("HMAC", await key(), enc.encode(`${t}.${body}`)));
       const signal = typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined;
       const res = await doFetch(url, { method: "POST", headers: { "content-type": "application/json", [DEFEND_SIGNATURE_HEADER]: `t=${t},v1=${mac}` }, body, signal });
-      if (res.status === 200) { try { const a = await applyAnswer(res); if (a && onAnswer) onAnswer(a); } catch (e) { onError(e); } }
+      if (res.status === 200) { try { const a = await applyAnswer(res, held); if (a && onAnswer) onAnswer(a); } catch (e) { onError(e); } }
       return res.status;
     } catch (e) { onError(e); return 0; }
   }
@@ -197,10 +211,10 @@ export function createConsoleReporter(opts) {
   const real = () => Date.now();
   const leases = new Set();  // { at, dead, onDead }
   const waitQ = [];  // (lease) => promise: work waiting for a slot; a finishing POST hands its slot to the head
-  const work = new Set();  // background promises (drain waits for them)
-  const track = (p) => { work.add(p); p.then(() => work.delete(p), () => work.delete(p)); return p; };
+  // no registry of promises: a promise that never settles (a dead timer, a POST of an ended request) is held by nothing
+  // here; drain() watches the state (entries, leases, the FIFO, the pull, trap events, drops) instead
   /** run f off the caller's stack (the request path), its failure told to onError. */
-  const defer = (f) => track(Promise.resolve().then(f).catch((e) => onError(e)));
+  const defer = (f) => Promise.resolve().then(f).catch((e) => onError(e));
   const lease = () => { const l = { at: real(), dead: false, onDead: null }; leases.add(l); return l; };
   /** reclaim every lease held past timeoutMs + 1 s: its work counts as unreachable, its slot goes to the FIFO head. */
   function reclaim() {
@@ -232,15 +246,22 @@ export function createConsoleReporter(opts) {
     const n = lease();
     return defer(() => f(n));
   };
-  // events dropped at a cap: counted, and told to onError at most once a second with the count, never on the request path
+  // events dropped at a cap: counted, and told to onError at most once a second with the count, never on the request
+  // path. The first drop of a quiet spell arms the report 1 s later; its due time is kept, so when that timer died with
+  // its request the next drop or sweep at or past the due time reports instead (a timer firing late does nothing)
   const drops = new Map();
-  let dropTimer = null;
+  let dropDue = null, dropGen = 0;
+  const reportDrops = () => {
+    dropDue = null; dropGen++;
+    const d = [...drops]; drops.clear();
+    if (d.length) defer(() => { for (const [w, n] of d) onError(new Error(`console reporter: ${w}; ${n} events dropped`)); });
+  };
+  const dropsDue = (t) => { if (dropDue !== null && t >= dropDue) reportDrops(); };
   const drop = (why) => {
     drops.set(why, (drops.get(why) ?? 0) + 1);
-    dropTimer ??= track(later(1000).then(() => {
-      const d = [...drops]; drops.clear(); dropTimer = null;
-      for (const [w, n] of d) onError(new Error(`console reporter: ${w}; ${n} events dropped`));
-    }));
+    const t = real();
+    if (dropDue === null) { dropDue = t + 1000; const g = ++dropGen; arm(1000, () => { if (g === dropGen) reportDrops(); }); }
+    else dropsDue(t);
   };
 
   // ---- events (coalesced per rule, action and the guard's source key) -------------------------------------------------
@@ -250,7 +271,13 @@ export function createConsoleReporter(opts) {
   const nets = new Map(), wides = new Map();  // /24 or /48 -> entries (312 at most); /16 or /32 -> entries (500)
   const dec = (m, k) => { const n = (m.get(k) ?? 1) - 1; if (n > 0) m.set(k, n); else m.delete(k); };
   const retryable = (s) => s === 429 || s === 0 || s >= 500;
-  const close = (e) => { if (entries.get(e.k) === e) { entries.delete(e.k); dec(nets, e.net); dec(wides, e.wide); } };
+  /** forget e's timer: its handle cleared, its promise settled (a caller's waitUntil holding it lets go). */
+  const unarm = (e) => { disarm(e.th); const f = e.fire; e.th = null; e.fire = null; e.timer = null; e.seq++; if (f) f(undefined); };
+  const close = (e) => {
+    if (entries.get(e.k) === e) { entries.delete(e.k); dec(nets, e.net); dec(wides, e.wide); }
+    if (e.timer) unarm(e);
+    e.held = null; e.cur = null;
+  };
   /** the next batch of e: the failed one as it was (same event id, count and time), else what is pending as a new batch. */
   function take(e, t) {
     if (e.retry) { const b = e.retry; e.retry = null; e.sentAt = t; return b; }
@@ -296,12 +323,13 @@ export function createConsoleReporter(opts) {
     };
     l.onDead = () => finish(0);  // the lease was reclaimed: counted as unreachable (b retried with its id)
     const p = (async () => {
-      const status = await post(eventUrl, { v: 1, orgId: o.orgId, eventId: b.id, ruleId: e.ruleId, action: e.action, count: b.n, observedAt: new Date(b.first).toISOString(), source: e.source });
-      if (l.dead) return undefined;  // reclaimed meanwhile: finish already ran, the slot was passed on
+      const held = [];
+      const status = await post(eventUrl, { v: 1, orgId: o.orgId, eventId: b.id, ruleId: e.ruleId, action: e.action, count: b.n, observedAt: new Date(b.first).toISOString(), source: e.source }, undefined, held);
+      if (l.dead) return held.length ? Promise.all(held).then(() => undefined) : undefined;  // reclaimed meanwhile: finish already ran, the slot was passed on
       l.onDead = null;
       const h = release(l);
       finish(status);
-      return h;
+      return held.length ? Promise.all([h, ...held]).then(() => undefined) : h;
     })();
     e.cur = p;
     return p;
@@ -317,12 +345,18 @@ export function createConsoleReporter(opts) {
     const wait = Math.max(e.sentAt + coalesceMs - t, e.notBefore - t, 0);
     const seq = ++e.seq;
     e.due = t + wait;
-    e.timer = track(later(wait).then(() => { if (e.seq !== seq) return undefined; e.timer = null; return flush(e); }));
+    // the reporter keeps no promise of its own: only e (dropped with e when it closes) and the caller hold this one
+    e.timer = new Promise((r) => { e.fire = r; });
+    e.th = arm(wait, () => {
+      if (e.seq !== seq) return;
+      const f = e.fire; e.th = null; e.fire = null; e.timer = null;
+      f(defer(() => flush(e)));  // a failure goes to onError, never an unhandled rejection
+    });
     return e.timer;
   }
   /** a timer past its due time (the reporter's clock) by more than timeoutMs + 1 s never fired (a frozen Worker
-   *  isolate): forget it. */
-  const deadTimer = (e, t) => { if (e.timer && t > e.due + leaseMs) { e.timer = null; e.seq++; return true; } return false; };
+   *  isolate): forget it (handle cleared, promise settled). */
+  const deadTimer = (e, t) => { if (e.timer && t > e.due + leaseMs) { unarm(e); return true; } return false; };
   function flush(e) {
     if (e.sending || e.waiting) return undefined;  // one batch in flight per entry: its completion re-schedules
     if (e.pending <= 0 && !e.retry) { close(e); return undefined; }
@@ -330,16 +364,19 @@ export function createConsoleReporter(opts) {
     if (t < e.notBefore) return schedule(e);  // a timer armed before a failed send fired early: keep the backoff
     return send(e, take(e, t));
   }
-  /** at most once a second (from tick and the cap checks): reclaim dead leases and flush every entry whose timer is
-   *  dead (an entry with nothing left closes, freeing its place). Returns the work started. */
+  /** at most once a second (from tick, the cap checks and drain): reclaim dead leases, flush every entry whose timer is
+   *  dead (an entry with nothing left closes, freeing its place), send the trap retries that are due and the drop
+   *  report that is due. Returns the work started. */
   let lastSweep = -Infinity;
   function sweep() {
     const t = real();
-    if (t - lastSweep < 1000) return [];
+    if (t - lastSweep < 1000 && t >= lastSweep) return [];
     lastSweep = t;
     const out = reclaim();
     const n = now();
     for (const e of entries.values()) if (deadTimer(e, n)) { const p = flush(e); if (p) out.push(p); }
+    trapsDue(n, out);
+    dropsDue(t);
     return out;
   }
   const cut = (v, n) => (typeof v === "string" && v.length ? v.slice(0, n) : undefined);
@@ -360,7 +397,7 @@ export function createConsoleReporter(opts) {
       if ((nets.get(net) ?? 0) >= NET_SHARE) { drop("too many sources waiting from one network"); return undefined; }
       if ((wides.get(wide) ?? 0) >= WIDE_SHARE) { drop("too many sources waiting from one wide network"); return undefined; }
       const t = now();
-      e = { k, net, wide, ruleId: String(ruleId), action: String(action), pending: 0, retries: 0, retry: null, timer: null, seq: 0, due: 0, waiting: false, held: null, sending: 0, cur: null, notBefore: 0, sentAt: t, firstAt: t,
+      e = { k, net, wide, ruleId: String(ruleId), action: String(action), pending: 0, retries: 0, retry: null, timer: null, th: null, fire: null, seq: 0, due: 0, waiting: false, held: null, sending: 0, cur: null, notBefore: 0, sentAt: t, firstAt: t,
         // every string cut before serialising (ip 64, country 8, userAgent 512, method 16, path 512)
         source: { ip, asn: typeof info.asn === "number" ? info.asn : undefined, country: cut(info.country, 8), userAgent: cut(info.userAgent, 512), method: cut(info.method, 16), path: typeof info.path === "string" ? info.path.slice(0, 512) : info.path } };
       entries.set(k, e);
@@ -396,14 +433,14 @@ export function createConsoleReporter(opts) {
     let done;
     const mine = pulling = new Promise((r) => { done = r; });
     const run = async (l) => {
-      let h;
+      let h; const held = [];
       try {
         if (l) l.onDead = () => { if (pulling === mine) pulling = null; done(); };
-        return await post(pullUrl, { v: 1, orgId: o.orgId, kind: "pull" }, onPullAnswer);
+        return await post(pullUrl, { v: 1, orgId: o.orgId, kind: "pull" }, onPullAnswer, held);
       } finally {
         if (l && !l.dead) { l.onDead = null; h = release(l); }
         if (pulling === mine) pulling = null;
-        Promise.resolve(h).finally(done);
+        Promise.all([h, ...held]).finally(done);  // the hand-off and the rule_slammed trap events the answer started
       }
     };
     if (reserved) defer(() => run(null));
@@ -414,11 +451,27 @@ export function createConsoleReporter(opts) {
   // ---- trap events (slam) -------------------------------------------------------------------------------------------
   const TRAP_KINDS = new Set(["rule_slammed", "slam_blocked"]);
   let traps = 0;  // trap events outstanding (queued, in flight, waiting to retry): at most 256
+  // trap retries waiting for their backoff, kept as data ({ at: the reporter's clock, go }): a live timer sends one when
+  // due, and when that timer died with its request the next trap call, tick or sweep sends it (whoever takes it out of
+  // the set first sends it, so it is never sent twice)
+  const trapRetries = new Set();
+  let trapDue = Infinity;  // the earliest `at` in trapRetries (or earlier): nothing to look at before it
+  function trapsDue(t, out) {
+    if (t < trapDue) return;
+    trapDue = Infinity;
+    for (const r of trapRetries) {
+      if (r.at <= t) { trapRetries.delete(r); out.push(r.go()); } else if (r.at < trapDue) trapDue = r.at;
+    }
+  }
   /** one signed slam event; same event id on every retry (the console seals it once). Never throws. Resolves (with the
-   *  console's status, 0 when dropped) once it is sent or dropped, after the slot hand-off it started. */
+   *  console's status, 0 when dropped) once it is sent or dropped, after the slot hand-off it started (and any trap
+   *  retry that was due, sent from this call). */
   function trap(kind, info) {
     if (!TRAP_KINDS.has(kind) || !info || typeof info !== "object") return undefined;
-    if (traps >= 256) { drop("too many trap events waiting"); return undefined; }
+    const due = [];
+    trapsDue(now(), due);
+    if (traps >= 256) due.push(...sweep());
+    if (traps >= 256) { drop("too many trap events waiting"); return undefined; }  // (retries sent above still run)
     traps++;
     const body = {
       v: 1, orgId: o.orgId, eventId: crypto.randomUUID(), kind, ref: typeof info.ref === "string" && UUID.test(info.ref) ? info.ref : null,
@@ -428,24 +481,39 @@ export function createConsoleReporter(opts) {
     let done;
     const p = new Promise((r) => { done = r; });
     const next = (status, i, h) => {
-      if (retryable(status) && i < 3) { track(later(1000 * 2 ** i).then(() => attempt(i + 1))); return; }
+      if (retryable(status) && i < 3) {
+        const wait = 1000 * 2 ** i;
+        const r = { at: now() + wait, go: () => attempt(i + 1) };
+        trapRetries.add(r); if (r.at < trapDue) trapDue = r.at;
+        arm(wait, () => { if (trapRetries.delete(r)) r.go(); });
+        return;
+      }
       if (retryable(status)) onError(new Error("console reporter: trap event not accepted; dropped"));
       else if (status !== 200) onError(new Error(`console reporter: trap event refused (status ${status})`));
       traps--;
       Promise.resolve(h).finally(() => done(retryable(status) ? 0 : status));
     };
-    const postTrap = async (i, l) => {  // holding lease l
-      l.onDead = () => next(0, i);  // reclaimed: counted as unreachable
-      const status = await post(trapUrl, body);
-      if (l.dead) return undefined;
+    const postTrap = async (i, l, fin) => {  // holding lease l
+      l.onDead = () => { next(0, i); fin(); };  // reclaimed: counted as unreachable (this attempt is over)
+      const held = [];
+      const status = await post(trapUrl, body, undefined, held);
+      if (l.dead) return held.length ? Promise.all(held).then(() => undefined) : undefined;
       l.onDead = null;
       const h = release(l);
-      next(status, i, h);
-      return h;
+      const hh = held.length ? Promise.all([h, ...held]).then(() => undefined) : h;
+      next(status, i, hh);
+      return hh;
     };
-    const attempt = (i) => { const go = (l) => postTrap(i, l); const l = acquire(go); if (l) defer(() => go(l)); };  // a slot like every event
+    /** one attempt, in a slot like every event; resolves once its POST is done (with the hand-off after it). */
+    const attempt = (i) => {
+      let fin; const q = new Promise((r) => { fin = r; });
+      const go = (l) => { const w = postTrap(i, l, fin); w.then(fin, fin); return w; };
+      const l = acquire(go);
+      if (l) defer(() => go(l));
+      return q;
+    };
     attempt(0);
-    return p;
+    return due.length ? Promise.all([p, ...due]).then(([s]) => s) : p;
   }
   return Object.freeze({
     /** called once by the guard it is passed to; the guard hands over the only way to apply a verified answer. */
@@ -459,13 +527,19 @@ export function createConsoleReporter(opts) {
     tick: () => { const w = sweep(); const p = maybePull(); return w.length ? Promise.all(p ? [...w, p] : w) : p; },
     /** pull now, whatever pullSeconds says (a pull already running counts; pullSeconds 0 = never). */
     pull: () => { lastPull = -Infinity; return maybePull() ?? pulling ?? undefined; },
-    /** wait for every report still queued, waiting to retry or in flight (tests; a graceful shutdown). */
-    async drain() {
+    /** wait at most timeoutMs (default 5000, real time) for every report still queued, waiting to retry or in flight,
+     *  and the drop report (tests; a graceful shutdown). Resolves true when idle, false at the deadline. Each look
+     *  runs the sweep (at most once a second), so a timer that died is made up for meanwhile. */
+    async drain(timeoutMs = 5000) {
+      const end = real() + clamp(timeoutMs, 5000, 0, 3_600_000);
+      const busy = () => entries.size || leases.size || waitQ.length || pulling || traps || drops.size;
       // the reporter's own timers are unref'd (they never keep a process alive); a drain does, until it returns
       const keep = setInterval(() => {}, 1000);
       try {
-        for (let i = 0; i < 200 && (entries.size || leases.size || waitQ.length || pulling || traps || work.size); i++) {
-          await Promise.all([...work].concat(pulling ? [pulling] : []));
+        for (;;) {
+          sweep();
+          if (!busy()) return true;
+          if (real() >= end) return false;
           await later(5);
         }
       } finally { clearInterval(keep); }

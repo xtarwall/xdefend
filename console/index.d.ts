@@ -28,7 +28,8 @@ export interface ConsoleReporter {
   event(ruleId: string, action: string, source: { ip?: string; asn?: number; country?: string; userAgent?: string; method?: string; path: string }): Promise<unknown> | undefined;
   tick(): Promise<unknown> | undefined;
   pull(): Promise<unknown> | null;
-  drain(): Promise<void>;
+  /** wait at most timeoutMs (default 5000) for queued, retrying and in-flight reports; true when idle, false at the deadline. */
+  drain(timeoutMs?: number): Promise<boolean>;
   /** a slam action the guard hands over ("rule_slammed" or "slam_blocked"), sent as a minimal signed event to
    *  <console>/api/defend/trap; any other kind is ignored */
   trap(kind: "rule_slammed" | "slam_blocked", info: { ip?: string; asn?: number; country?: string; userAgent?: string; method?: string; path?: string | null; ref?: string | null; count?: number }): Promise<number> | undefined;

@@ -1073,9 +1073,11 @@ export function createLiveGuard(opts = {}) {
   }
 
   /** apply a console answer the reporter verified (signature, time window, org). The guard still bounds it: only
-   *  "observe" or "block" as a mode, only CONSOLE_TOGGLES switched off, at most 1,000 blocks, each at most a day. */
+   *  "observe" or "block" as a mode, only CONSOLE_TOGGLES switched off, at most 1,000 blocks, each at most a day.
+   *  Returns the trap events it started (rule_slammed), so the reporter's promise (a Worker's waitUntil) holds them. */
   function applyConsole(j) {
-    if (!j || typeof j !== "object") return;
+    const work = [];
+    if (!j || typeof j !== "object") return work;
     if (j.mode === "observe" || j.mode === "block") consoleMode = j.mode;
     if (Array.isArray(j.disable)) consoleOff = new Set(j.disable.filter((id) => CONSOLE_TOGGLES.includes(id)));
     if (Array.isArray(j.block)) {
@@ -1088,10 +1090,12 @@ export function createLiveGuard(opts = {}) {
       for (const s of list) if (!slamSeen.has(s.id)) {
         if (slamSeen.size >= 1000) slamSeen.clear();
         slamSeen.add(s.id);
-        trapEvent("rule_slammed", {}, s.path, s.id);
+        const w = trapEvent("rule_slammed", {}, s.path, s.id);
+        if (w) work.push(w);
       }
       slams = list;
     }
+    return work;
   }
   let slams = [];                  // the active slam list (last verified answer carrying `slam`)
   const slamSeen = new Set();      // slam ids already reported as applied
@@ -1217,7 +1221,7 @@ export function createLiveGuard(opts = {}) {
     } catch (e) { onError(e); return null; }
   }
   // the reporter gets the only way to apply an answer, once, here; it is never exposed on the guard
-  if (reporter) reporter.attach(Object.freeze({ apply: (j) => { try { applyConsole(j); } catch (e) { onError(e); } }, onError }));
+  if (reporter) reporter.attach(Object.freeze({ apply: (j) => { try { return applyConsole(j); } catch (e) { onError(e); return []; } }, onError }));
 
   /** decide one request. info = { method, url, headers, ip, asn?, country?, body? }. Never throws.
    *  @returns {Promise<{ respond: null | { status: number, text: string, headers?: object }, tasks: Promise<unknown>[], rule: string | null }>} */

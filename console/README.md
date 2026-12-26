@@ -88,6 +88,13 @@ them from one IPv4 /24 or IPv6 /48 and 500 from one IPv4 /16 or IPv6 /32. An eve
 any failure is reported to `onError` (the guard's, unless you pass one); events dropped at a cap reach `onError` once a
 second with a count. It never contacts the source of a request or anyone else.
 
+On Cloudflare Workers, `event()`, `trap()` and `tick()` return the work they started, so `ctx.waitUntil` holds it
+(a pull or event answer that applies a slam also holds its `rule_slammed` trap events). A timer armed in a request that
+ended may never fire; the reporter keeps no promise of its own timers and keeps their due times as data, so the next
+event, trap event, `tick()` or full-table check sends what a dead timer would have sent (an entry's batch or close, a
+trap event's retry, the drop report). `drain(timeoutMs = 5000)` (tests, a graceful shutdown) resolves `true` when
+nothing is left, `false` at its deadline.
+
 ## Tests
 
 ```sh

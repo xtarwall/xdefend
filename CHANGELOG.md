@@ -38,6 +38,22 @@
     to the head of the queue and the lost send is retried with its event id. A coalescing timer overdue by more than
     that never fired (a frozen isolate): the next event of that source flushes it within its own call, and `tick()` and
     a full source table sweep such entries (at most once a second), so they cannot hold their place forever.
+  - (XD032C, console.js on Cloudflare Workers, REVIEW-XD-PR90 findings 1-4) A timer armed in a request that ended may
+    never fire; the reporter no longer leaks or stalls on one:
+    - it keeps no promise of its own timers (the old background set held one never-settling promise per closed source,
+      about 370 B each, until the isolate hit its memory limit); a dead entry timer is cleared and its promise settled,
+      and a closed entry drops its timer and promises;
+    - `drain(timeoutMs = 5000)` watches the reporter's state instead of awaiting promises, runs the sweep while it
+      waits, and resolves `true` when idle or `false` at its deadline (it could hang forever on a dead timer or a POST
+      that never settles), as Python's and Go's `drain` take a timeout;
+    - a trap event's retry is kept as data with its due time: a live timer sends it, and when that timer died the next
+      `trap()`, `tick()` or full-table sweep does, so 256 dead retries no longer hold the trap cap (every later trap
+      event was dropped); a full trap cap sweeps first;
+    - the drop report's due time is kept: when its timer died, the next drop or sweep at or past the due time reports
+      the count (drops after one dead timer never reached `onError` again);
+    - a pull or event answer that applies a slam returns the `rule_slammed` trap events it started (guard.js
+      `applyConsole`), and the call's promise holds them, so `waitUntil` keeps them;
+    - a fractional `maxInFlight` rounds down (1.5 = 1, the pull shares the one slot), as Python does.
 - **Unread bodies, REVIEW-AUTO-XD031 items 13-15.** Express: an HTTP/2 request (no Content-Length or Transfer-Encoding)
   whose stream did not end with its headers carries a body, so one no parser consumed is unread under a slammed body
   rule. Python and Go: a multipart part the scanner could not inspect (opaque binary; in Python also a body read that
