@@ -859,11 +859,13 @@ def _path_only(url):
 
 
 def _touch_path(req):
-    """the raw target (req["url"]) when there is one; else a path the caller gave, which may already be decoded (an
-    encoded '/' inside a parameter cannot be told from a boundary): everything from its first ';' on is cut"""
+    """the raw target (req["url"]) when there is one; else a path the caller gave, or a url an adapter rebuilt from the
+    decoded path (req["url_decoded"]), which may already be decoded (an encoded '/' inside a parameter cannot be told
+    from a boundary): everything from its first ';' on is cut"""
     u = req.get("url")
     if isinstance(u, str) and u:
-        return _path_only(u)
+        # an adapter that rebuilt the url from the decoded path (url_decoded): cut from its first ';' as a given path
+        return _path_only(u.split(";", 1)[0] if req.get("url_decoded") is True else u)
     p = req.get("path")
     return _path_only(str(p if p is not None else "/").split(";", 1)[0])
 

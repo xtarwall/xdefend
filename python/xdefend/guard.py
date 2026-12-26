@@ -289,11 +289,26 @@ def slam_raw_reading(url):
     return lenient_decode(cut_raw_params(raw)) if _RAW_PARAM.search(raw) else None
 
 
-def report_path(url):
+def slam_literal_reading(url):
+    """the second raw reading (REVIEW-AUTO-XD035 1, 2): each RAW segment cut ONLY at a literal ';' (an encoded %3B stays
+    part of the segment), then decoded once, so R2 resolves dots with a decoded ';' kept ('/api/x/..%3B/../../admin;%2Fx'
+    reads '/api/admin'). None when the raw path carries no literal ';' (R2 of the decoded path already covers it)."""
+    raw = _raw_path_of(url)
+    if ";" not in raw:
+        return None
+    return lenient_decode("/".join(seg.split(";", 1)[0] for seg in raw.split("/")))
+
+
+def report_path(url, decoded=False):
     """the path a reporter (events, trap events) sends to the console, built from the RAW target: absolute form resolved,
     query and fragment cut, capped at the path cap the rules read, each raw segment cut at its first raw or encoded ';',
     decoded, any decoded ';' cut too, then the event path shape. A jsessionid or other path parameter never leaves the
-    server ('/a;token=x%2FS3CR3T/.env' is '/a/.env'); the local on_event feed keeps the decoded request path."""
+    server ('/a;token=x%2FS3CR3T/.env' is '/a/.env'); the local on_event feed keeps the decoded request path.
+    decoded=True (info["url_decoded"]: an adapter rebuilt the url from the already-decoded path, WSGI without RAW_URI /
+    REQUEST_URI, ASGI without raw_path, fallback_info): an encoded '/' inside a parameter is already a '/', so
+    everything from the first ';' on is cut ('/a;token=x/S3CR3T/.env' is '/a')."""
+    if decoded and isinstance(url, str) and ";" in url:
+        url = url.split(";", 1)[0]
     d = lenient_decode(cut_raw_params(js_slice(_raw_path_of(url), SPEC["constants"]["pathMax"])))
     d = "/".join(seg.split(";", 1)[0] for seg in d.split("/"))
     return _NONPRINT.sub("", d if d.startswith("/") else "/")[:512] or "/"
@@ -301,13 +316,15 @@ def report_path(url):
 
 def slam_request_forms(p, case_sensitive=False, url=None):
     """every reading of a request under every fold, computed ONCE per request (then compared with each slam): the rules'
-    decoded path and, when the raw target carries a path parameter, the raw ';params' reading (the union is compared)"""
+    decoded path and, when the raw target carries a path parameter, the raw ';params' readings (cut at a raw or encoded
+    ';', and cut at a literal ';' only; the union is compared)"""
     rs = slam_readings(p)
-    rr = slam_raw_reading(url) if url is not None else None
-    if rr is not None:
-        for r in slam_readings(rr):
-            if r not in rs:
-                rs.append(r)
+    if url is not None:
+        for rr in (slam_raw_reading(url), slam_literal_reading(url)):
+            if rr is not None:
+                for r in slam_readings(rr):
+                    if r not in rs:
+                        rs.append(r)
     return [slam_folds(r, case_sensitive) for r in rs]
 
 
@@ -766,7 +783,7 @@ class Guard(object):
         # the path from the RAW target, ';params' cut (report_path), never the decoded path the local feed shows
         self._fire(lambda: rep.event(rule_id, action, {"ip": info.get("ip"), "asn": info.get("asn"), "country": info.get("country"),
                                                        "userAgent": (ctx.header("user-agent") or "")[:512], "method": ctx.method,
-                                                       "path": report_path(info.get("url"))}))
+                                                       "path": report_path(info.get("url"), info.get("url_decoded") is True)}))
 
     def pull(self):
         """pull the console's answer now (with a reporter); None in local-only mode."""
@@ -869,7 +886,7 @@ class Guard(object):
             def send():
                 method, _path, ua = self._ev_request(info)
                 rep.event("response.tripwire", action, {"ip": info.get("ip"), "asn": info.get("asn"), "country": info.get("country"),
-                                                        "userAgent": ua, "method": method, "path": report_path(info.get("url"))})
+                                                        "userAgent": ua, "method": method, "path": report_path(info.get("url"), info.get("url_decoded") is True)})
             self._fire(send)
 
     def _trip_not_scannable(self, info, reason, message):
@@ -1177,14 +1194,14 @@ class Guard(object):
                 if cut or sp is not None:
                     ref = sp["id"] if sp is not None else None
                     self._emit(lambda: self._ev("slam_blocked", "blocked", info, rule_id=None, ref=ref))
-                    self._trap_event("slam_blocked", info, report_path(info.get("url")), ref)
+                    self._trap_event("slam_blocked", info, report_path(info.get("url"), info.get("url_decoded") is True), ref)
                     return {"respond": dict(R["blocked"]), "rule": None}
             sr = self._slam_rules_for(ctx0, sl, forms) if sl else frozenset()
             if sr and (slam_query_long(info.get("url")) or slam_absolute_split(info.get("url"))):
                 # a slammed rule never reads a cut query: a raw query past the query cap is refused (any mode); nor an
                 # absolute-form target read two ways (empty authority, '\' in the authority, WHATWG and raw paths differ)
                 self._emit(lambda: self._ev("slam_blocked", "blocked", info, rule_id=None, ref=None))
-                self._trap_event("slam_blocked", info, report_path(info.get("url")), None)
+                self._trap_event("slam_blocked", info, report_path(info.get("url"), info.get("url_decoded") is True), None)
                 return {"respond": dict(R["blocked"]), "rule": None}
             # a slammed body-reading rule: a body cut at max_body is refused in any mode (the rule would read only its
             # head); the block-mode body refusals apply in observe mode too, even when another rule matched

@@ -7,7 +7,9 @@ import hmac
 import http.server
 import json
 import os
+import sys
 import threading
+import types
 import time
 
 import pytest
@@ -1179,3 +1181,145 @@ def test_xd035_decoy_touch_path_from_the_raw_target():
     rep.trip("d", {"ip": "203.0.113.9", "path": "/a;token=x/S3CR3T/.env"})
     assert rep.drain(5)
     assert calls == ["/a/.env"] * 5 + ["/a"]
+
+
+# ---- XD035B: rebuilt (already-decoded) targets, the literal-';' slam reading, unread plain bodies --------------------
+class _EvRep(_Sink):
+    def __init__(self):
+        super().__init__()
+        self.paths = []
+
+    def event(self, rule_id, action, info):
+        self.paths.append(info["path"])
+
+
+def test_xd035b_report_path_on_a_decoded_url_cuts_from_the_first_semicolon():
+    from xdefend.guard import report_path
+    assert report_path("/a;token=x/S3CR3T/.env", True) == "/a"
+    assert report_path("/a;token=x/S3CR3T/.env?q=1", True) == "/a"
+    assert report_path("/a/.env", True) == "/a/.env"
+    assert report_path("/a;token=x%2FS3CR3T/.env") == "/a/.env"  # a raw target keeps the per-segment cut
+
+
+def test_xd035b_wsgi_without_raw_uri_reports_no_param_tail():
+    from test_adapters import run_wsgi, wsgi_app
+    rep = _EvRep()
+    g = create_guard(reporter=rep, hints=False, rate_limit=False)
+    run_wsgi(g.wsgi(wsgi_app), path="/a;token=x/S3CR3T/.env")  # no RAW_URI / REQUEST_URI: url rebuilt from PATH_INFO
+    g.drain()
+    assert rep.paths and all("S3CR3T" not in p and p == "/a" for p in rep.paths), rep.paths
+    from xdefend.adapters import info_from_environ, fallback_info_environ
+    env = {"REQUEST_METHOD": "GET", "PATH_INFO": "/a;t=x/S3CR3T/.env", "SCRIPT_NAME": "", "QUERY_STRING": ""}
+    assert info_from_environ(g, env).get("url_decoded") is True
+    assert fallback_info_environ(env).get("url_decoded") is True
+    assert info_from_environ(g, dict(env, RAW_URI="/a;t=x%2FS3CR3T/.env")).get("url_decoded") is None
+
+
+def test_xd035b_asgi_without_raw_path_reports_no_param_tail():
+    import asyncio
+    from test_adapters import echo_app
+    rep = _EvRep()
+    g = create_guard(reporter=rep, hints=False, rate_limit=False)
+    sent = []
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(m):
+        sent.append(m)
+    scope = {"type": "http", "method": "GET", "path": "/a;token=x/S3CR3T/.env", "query_string": b"", "headers": [],
+             "client": ("203.0.113.70", 5000)}  # no raw_path
+    asyncio.run(g.asgi(echo_app)(scope, receive, send))
+    g.drain()
+    assert rep.paths and all(p == "/a" for p in rep.paths), rep.paths
+
+
+def test_xd035b_django_without_raw_uri_reports_no_param_tail():
+    class HttpResponse(dict):
+        def __init__(self, text, status=200, content_type=None):
+            super().__init__()
+            self.text, self.status_code, self.content_type = text, status, content_type
+    rep = _EvRep()
+    django, conf, http = types.ModuleType("django"), types.ModuleType("django.conf"), types.ModuleType("django.http")
+    conf.settings = types.SimpleNamespace(XDEFEND={"mode": "observe", "hints": False, "rate_limit": False, "reporter": rep})
+    http.HttpResponse = HttpResponse
+    saved = {k: sys.modules.get(k) for k in ("django", "django.conf", "django.http")}
+    sys.modules.update({"django": django, "django.conf": conf, "django.http": http})
+    try:
+        from xdefend.django import XDefendMiddleware
+        mw = XDefendMiddleware(lambda req: "view")
+        req = types.SimpleNamespace(META={"REQUEST_METHOD": "GET", "PATH_INFO": "/a;token=x/S3CR3T/.env", "QUERY_STRING": "",
+                                          "REMOTE_ADDR": "203.0.113.71"}, body=b"")
+        assert mw(req) == "view"
+        mw.guard.drain()
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
+    assert rep.paths and all(p == "/a" for p in rep.paths), rep.paths
+
+
+def test_xd035b_decoy_touch_on_a_decoded_url_cuts_from_the_first_semicolon():
+    calls = []
+
+    def ok(url, headers, body, timeout_s):
+        calls.append(json.loads(body.decode())["source"]["path"])
+        return 200, {}, b""
+    rep, _ = _decoy(ok, coalesce_ms=0)
+    rep.trip("d", {"ip": "203.0.113.9", "url": "/a;token=x/S3CR3T/.env?q=1", "url_decoded": True})
+    assert rep.drain(5)
+    rep.trip("d", {"ip": "203.0.113.9", "url": "/a;token=x%2FS3CR3T/.env"})
+    assert rep.drain(5)
+    assert calls == ["/a", "/a/.env"]
+
+
+def test_xd035b_slam_literal_semicolon_reading():
+    from xdefend.guard import slam_literal_reading
+    assert slam_literal_reading("/api/x/..%3B/../../admin;%2Fx") == "/api/x/..;/../../admin"
+    assert slam_literal_reading("/a%3Bb%2F..%2Fadmin;%2Fx?q") == "/a;b/../admin"
+    assert slam_literal_reading("/admin%3B%2Fx") is None
+    g = _slam_guard([{"path": "/api/admin", "method": "GET"}])
+    assert (g.decide({"method": "GET", "url": "/api/x/..%3B/../../admin;%2Fx", "headers": {}, "ip": "203.0.113.72"})["respond"] or {}).get("status") == 403
+    g = _slam_guard([{"path": "/admin", "method": "GET"}])
+    assert (g.decide({"method": "GET", "url": "/a%3Bb%2F..%2Fadmin;%2Fx", "headers": {}, "ip": "203.0.113.73"})["respond"] or {}).get("status") == 403
+
+
+class _Boom(object):
+    def read(self, *a):
+        raise IOError("reset by peer")
+
+
+@pytest.mark.parametrize("case", ["raises", "chunked-unterminated"])
+def test_xd035b_plain_body_read_failure_unread_under_slammed_body_rule(case):
+    from test_adapters import wsgi_app
+    import io
+    for slams, want in (([{"ruleId": "money.negative-amount", "method": "POST"}], "403"), ([], "200")):
+        g = _slam_guard(slams, on_error=lambda e: None)
+        env = {"REQUEST_METHOD": "POST", "PATH_INFO": "/pay", "QUERY_STRING": "", "REMOTE_ADDR": "203.0.113.74", "SCRIPT_NAME": "",
+               "CONTENT_TYPE": "application/json"}
+        if case == "raises":
+            env.update({"CONTENT_LENGTH": "15", "wsgi.input": _Boom()})
+        else:  # chunked, the server never says the stream ends (no wsgi.input_terminated): the body cannot be read
+            env.update({"HTTP_TRANSFER_ENCODING": "chunked", "wsgi.input": io.BytesIO(b'{"amount":-5}')})
+        out = {}
+
+        def sr(status, headers, exc_info=None):
+            out["status"] = status
+        try:
+            list(g.wsgi(wsgi_app)(env, sr))
+        except IOError:
+            pass  # the app reads the broken stream itself
+        if want == "403":
+            assert out.get("status", "").startswith("403"), (case, out)
+        else:
+            assert not out.get("status", "").startswith("403"), (case, out)
+    from xdefend.adapters import info_from_environ
+    g = _slam_guard([])
+    assert info_from_environ(g, {"REQUEST_METHOD": "POST", "PATH_INFO": "/pay", "CONTENT_TYPE": "application/json",
+                                 "CONTENT_LENGTH": "4"}, lambda cap: None).get("body_unscanned") is True
+    assert info_from_environ(g, {"REQUEST_METHOD": "POST", "PATH_INFO": "/pay", "CONTENT_TYPE": "application/json"},
+                             lambda cap: None).get("body_unscanned") is None
+    assert info_from_environ(g, {"REQUEST_METHOD": "POST", "PATH_INFO": "/pay", "CONTENT_TYPE": "multipart/form-data; boundary=x",
+                                 "CONTENT_LENGTH": "40"}, None, lambda scan: False).get("body_unscanned") is True

@@ -508,6 +508,13 @@ export function slamRawReading(url) {
   const raw = rawPathOf(url);
   return RAW_PARAM.test(raw) ? lenientDecode(cutRawParams(raw)) : null;
 }
+/** the second raw reading (REVIEW-AUTO-XD035 1): each RAW segment cut ONLY at a literal ';' (an encoded %3B stays part of
+ *  the segment), then decoded once, so R2 resolves dots with a decoded ';' kept ('/api/x/..%3B/../../admin;%2Fx' reads
+ *  '/api/admin'). null when the raw path carries no literal ';' (R2 of the decoded path already covers it). */
+export function slamLiteralReading(url) {
+  const raw = rawPathOf(url);
+  return raw.includes(";") ? lenientDecode(raw.split("/").map((seg) => seg.split(";", 1)[0]).join("/")) : null;
+}
 /** the path a reporter (events, trap events) sends to the console, built from the RAW target: absolute form resolved,
  *  query and fragment cut, capped at the path cap the rules read, each raw segment cut at its first raw or encoded ';',
  *  decoded, any decoded ';' cut too, then the event path shape (leading '/', printable ASCII, 512). A jsessionid or any
@@ -518,11 +525,11 @@ export function reportPath(url) {
   return (d.startsWith("/") ? d : "/").replace(/[^!-~]/g, "").slice(0, 512) || "/";
 }
 /** every reading of a request under every fold, computed ONCE per request (then compared with each slam): the rules'
- *  decoded path and, when the raw target carries a path parameter, the raw ';params' reading (a slam only ever denies
- *  more, so the union is compared) */
+ *  decoded path and, when the raw target carries a path parameter, the raw ';params' readings (cut at a raw or encoded
+ *  ';', and cut at a literal ';' only; a slam only ever denies more, so the union is compared) */
 function slamRequestForms(p, caseSensitive, url) {
-  const rs = slamReadings(p), rr = url === undefined ? null : slamRawReading(url);
-  if (rr !== null) for (const r of slamReadings(rr)) if (!rs.includes(r)) rs.push(r);
+  const rs = slamReadings(p);
+  if (url !== undefined) for (const rr of [slamRawReading(url), slamLiteralReading(url)]) if (rr !== null) for (const r of slamReadings(rr)) if (!rs.includes(r)) rs.push(r);
   return rs.map((r) => slamFolds(r, caseSensitive));
 }
 /** whether a request (its readings x folds) reaches a slam's path under the same fold */

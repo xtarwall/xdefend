@@ -685,6 +685,13 @@ def source_ip(guard, x, peer, xff):
     return guard.ip_from(peer, xff)
 
 
+def _body_declared(headers):
+    """whether the request declares a body: a Content-Length over 0, or any Transfer-Encoding"""
+    n = _int(headers.get("content-length"))
+    te = headers.get("transfer-encoding")
+    return (n is not None and n > 0) or bool(isinstance(te, str) and te.strip())
+
+
 def _set_body(info, views, unread, unscanned=False):
     if views is UNINSPECTABLE:
         info["body"] = UNINSPECTABLE
@@ -797,6 +804,8 @@ def asgi_middleware(guard, app):
             qs = (scope.get("query_string") or b"").decode("latin-1")
             info = {"method": scope.get("method", "GET"), "url": path + ("?" + qs if qs else ""), "headers": headers,
                     "raw_headers": _raw_headers_from_asgi(scope)}
+            if not raw:
+                info["url_decoded"] = True  # rebuilt from the decoded path: reporters cut it at its first ';'
             peer = (scope.get("client") or [None])[0]
             info["ip"] = source_ip(guard, scope, peer, headers.get("x-forwarded-for"))
             info["request"] = scope  # handed only to a contain trap's identify()
@@ -904,7 +913,9 @@ def fallback_info(method, path, ip, headers=None):
         h = dict(headers()) if headers else {}
     except Exception:
         h = {}
-    return {"method": str(method or "GET"), "url": p, "headers": h, "ip": ip if isinstance(ip, str) else None}
+    # the path is always the decoded one (PATH_INFO, scope["path"]): reporters cut it at its first ';'
+    return {"method": str(method or "GET"), "url": p, "headers": h, "ip": ip if isinstance(ip, str) else None,
+            "url_decoded": True}
 
 
 def fallback_info_environ(env):
@@ -924,11 +935,14 @@ def info_from_environ(guard, env, read_body=None, read_all=None):
     info["views"] holds the body views, info["unread"] marks a body not read whole ("too-large" / "encoding")."""
     headers = _headers_from_environ(env)
     raw = env.get("RAW_URI") or env.get("REQUEST_URI")
-    if not raw:
+    rebuilt = not raw
+    if rebuilt:
         p = (env.get("SCRIPT_NAME", "") + env.get("PATH_INFO", "")) or "/"
         qs = env.get("QUERY_STRING", "")
         raw = encode_path(p.encode("latin-1", "replace")) + ("?" + qs if qs else "")
     info = {"method": env.get("REQUEST_METHOD", "GET"), "url": raw, "headers": headers}
+    if rebuilt:
+        info["url_decoded"] = True  # rebuilt from the decoded PATH_INFO: reporters cut it at its first ';'
     peer = env.get("REMOTE_ADDR")
     info["ip"] = source_ip(guard, env, peer, headers.get("x-forwarded-for"))
     kind, enc, unread = body_plan(guard, headers)
@@ -944,6 +958,8 @@ def info_from_environ(guard, env, read_body=None, read_all=None):
     elif scan is not None:
         try:
             whole = bool(read_all and read_all(scan))
+            if not whole and _body_declared(headers):
+                unscanned = True  # the body could not be read (no length, no wsgi.input_terminated): never scanned
         except Exception as e:
             # the body read failed (a reset client, a broken stream): reported to on_error and the body left
             # uninspected (fail open), except under strict uploads, which fail an upload they could not scan closed
@@ -977,6 +993,10 @@ def info_from_environ(guard, env, read_body=None, read_all=None):
             except Exception as e:  # as above: reported, the body left uninspected (fail open), the request info kept
                 guard._on_error(e)
                 got = None
+                unscanned = True  # never scanned: unread for a slammed body rule (nothing changes with no slam)
+            if not got and _body_declared(headers):
+                unscanned = True  # None / False with a declared body (chunked without wsgi.input_terminated, POST
+                # already read by an earlier middleware): never scanned, so a slammed body rule refuses it
             if got:
                 data, whole = got
                 views, unread, unscanned = body_info_opaque(kind, enc, data, whole, headers.get("content-type"), guard._max_read)

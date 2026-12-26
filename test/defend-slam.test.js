@@ -346,6 +346,19 @@ test("XD035 1: a slam also reads the RAW path with ';params' cut before decoding
   }
 });
 
+test("XD035B: a second raw reading cuts each raw segment at a literal ';' only, then decodes once (R2 keeps a decoded ';')", async () => {
+  const { slamLiteralReading } = await import("../guard.js");
+  assert.equal(slamLiteralReading("/api/x/..%3B/../../admin;%2Fx"), "/api/x/..;/../../admin");
+  assert.equal(slamLiteralReading("/a%3Bb%2F..%2Fadmin;%2Fx?q=1"), "/a;b/../admin");
+  assert.equal(slamLiteralReading("/admin%3B%2Fx"), null);
+  for (const [path, url] of [["/api/admin", "/api/x/..%3B/../../admin;%2Fx"], ["/admin", "/a%3Bb%2F..%2Fadmin;%2Fx"]]) {
+    const f = fakeReporter();
+    const g = createLiveGuard({ reporter: f.r, trap: { slam: true } });
+    f.answer({ slam: [{ id: randomUUID(), path, method: "GET", seconds: 600 }] });
+    assert.equal((await g.decide(req("203.0.113.43", url))).respond?.status, 403, url);
+  }
+});
+
 test("XD035 2: reporter and trap paths drop ';params' (built from the raw target); the local onEvent feed is unchanged", async () => {
   const events = [], local = [];
   const f = fakeReporter();
