@@ -1129,24 +1129,23 @@ def test_xd035_decoy_coalesces_per_decoy_and_source_key():
 
 def test_xd035_decoy_network_shares_and_drops_once_a_second():
     t = 1000000.0
-    rep, errs = _decoy(lambda *a: (200, {}, b""), now=lambda: t)
+    sent = []
+    rep, errs = _decoy(lambda *a: (sent.append(1), (200, {}, b""))[1], now=lambda: t)
     for i in range(320):  # answered in tens (under the outstanding shares, tested below)
         rep.trip("d%d" % i, {"ip": "198.51.100.9", "url": "/x"})
-        if i % 10 == 9 and i < 310:
+        if i % 10 == 9:
             rep.drain(5)
-    assert errs == []  # never told on the caller's (request) thread
     assert len(rep._wins) == 312  # one /24 holds at most 312 pairs
+    assert len(sent) == 320  # past the share a touch is sent without coalescing, never dropped (XD035C)
     for c in range(1, 10):
         for i in range(100):
             rep.trip("d", {"ip": "198.51.%d.%d" % (100 + c, i), "url": "/x"})
-            if i % 10 == 9 and len(rep._wins) < 500:
+            if i % 10 == 9:
                 rep.drain(5)
     assert len(rep._wins) == 500  # one /16 holds at most 500
-    deadline = time.monotonic() + 5
-    while len(errs) < 2 and time.monotonic() < deadline:
-        time.sleep(0.02)
-    assert sorted(str(e) for e in errs) == ["decoy reporter: too many decoy sources from one network; 8 dropped",
-                                            "decoy reporter: too many decoy sources from one wide network; 712 dropped"]
+    assert len(sent) == 320 + 900
+    time.sleep(1.1)
+    assert errs == []  # sent uncoalesced, never dropped
     release = threading.Event()
 
     def stuck(*a):
@@ -1165,6 +1164,29 @@ def test_xd035_decoy_network_shares_and_drops_once_a_second():
         time.sleep(0.02)
     assert sorted(str(e) for e in oerrs) == ["decoy reporter: too many reports outstanding from one network; 4 dropped",
                                              "decoy reporter: too many reports outstanding from one wide network; 11 dropped"]
+
+
+def test_xd035c_decoy_full_window_table_sends_a_new_source_uncoalesced():
+    from xdefend_console import MAX_SOURCES
+    t = 1000000.0
+    sent = []
+    rep, errs = _decoy(lambda url, h, body, to: (sent.append(json.loads(body.decode())["source"]["ip"]), (200, {}, b""))[1], now=lambda: t)
+    n = 0
+    for w in range(10):  # 10 /16s x 500 sources (two /24s of 250), under the 312 / 500 shares: 5,000 pairs held
+        for i in range(500):
+            rep.trip("d", {"ip": "10.%d.%d.%d" % (w, 0 if i < 250 else 1, i % 250), "url": "/x"})
+            n += 1
+            if n % 10 == 0:
+                rep.drain(5)
+    assert rep.drain(5) and len(rep._wins) == MAX_SOURCES and len(sent) == MAX_SOURCES
+    for _ in range(2):  # a different real source's first touch (and the next: no window held) is sent
+        rep.trip("d", {"ip": "203.0.113.50", "url": "/x"})
+        assert rep.drain(5)
+    rep.trip("d", {"ip": "10.0.0.1", "url": "/x"})  # a pair already held still coalesces
+    assert rep.drain(5)
+    assert sent[MAX_SOURCES:] == ["203.0.113.50", "203.0.113.50"]
+    time.sleep(1.1)
+    assert errs == []
 
 
 def test_xd035_decoy_touch_path_from_the_raw_target():

@@ -677,11 +677,12 @@ export function createDecoyReporter(opts) {
     if ((openWide.get(wide) ?? 0) >= DECOY_WIDE_OPEN) { drop("too many reports outstanding from one wide network"); return 0; }
     if (k !== null) {
       if (wins.size >= MAX_SOURCES || (winNet.get(net) ?? 0) >= NET_SHARE || (winWide.get(wide) ?? 0) >= WIDE_SHARE) sweep(t);
-      if (wins.size >= MAX_SOURCES) { drop("too many decoy sources waiting"); return 0; }
-      if ((winNet.get(net) ?? 0) >= NET_SHARE) { drop("too many decoy sources from one network"); return 0; }
-      if ((winWide.get(wide) ?? 0) >= WIDE_SHARE) { drop("too many decoy sources from one wide network"); return 0; }
-      w = { until: t + coalesceMs, net, wide };
-      wins.set(k, w); inc(winNet, net); inc(winWide, wide);
+      // the window table (or this network's share of it) full: the touch is sent without coalescing, never dropped
+      // (a flood cannot hide a new source's first touch); the outstanding caps above still bound the load
+      if (wins.size < MAX_SOURCES && (winNet.get(net) ?? 0) < NET_SHARE && (winWide.get(wide) ?? 0) < WIDE_SHARE) {
+        w = { until: t + coalesceMs, net, wide };
+        wins.set(k, w); inc(winNet, net); inc(winWide, wide);
+      }
     }
     open++; inc(openNet, net); inc(openWide, wide);
     let status = 0;

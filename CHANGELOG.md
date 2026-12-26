@@ -30,9 +30,19 @@
   `Transfer-Encoding`, for example a chunked body without `wsgi.input_terminated`, or a POST an earlier Django
   middleware already read), is marked unscanned, so a slammed body-reading rule refuses it (403). Without a slam
   nothing changes.
+- **A declared multipart body that gives no bytes counts as unread under a slammed body rule (XD035C; Python, Go).**
+  When an earlier layer already consumed the stream (a Django middleware above XDefend that read `request.POST`, a WSGI
+  layer that drained `wsgi.input`, a Go handler that ran `r.ParseMultipartForm` before `g.Middleware`), the guard scans
+  zero bytes of a body the request declares (`Content-Length` over 0, any `Transfer-Encoding`, or Go's
+  `r.MultipartForm` already set); it is now marked unscanned, so a slammed body-reading rule refuses it (403) instead of
+  passing the view the cached parse. Django: when `request.POST` / `FILES` (or the raw stream) was read first the body
+  is not re-read; when `request.body` was read first, the bytes Django kept are scanned. Without a slam nothing
+  changes. The JavaScript Express guard already marks a body no parser consumed (`req.body` undefined) as unread, and
+  the front adapters read the raw request themselves.
 - **Decoy reporters coalesce and share (console.js, `xdefend-console` for Python).** Repeats of one (decoy, source key)
   within `coalesceMs` / `coalesce_ms` (default 5000, 0 = every touch) are not sent again; at most 5,000 pairs in that
-  window, 312 per IPv4 /24 or IPv6 /48 and 500 per /16 or /32; at most 16 reports outstanding per /24 | /48 and 25 per
+  window, 312 per IPv4 /24 or IPv6 /48 and 500 per /16 or /32 (XD035C: past that the touch is sent without coalescing,
+  not dropped, so a flood of sources cannot hide a new source's first touch); at most 16 reports outstanding per /24 | /48 and 25 per
   /16 | /32 within the 256 total (also with coalescing off); a non-IP source is never coalesced with another; a report
   that got no answer frees its pair. **Suppression is by design:** a repeated touch of the same decoy by the same source
   inside the window is not reported again (the console already has it, and the source is blocked locally either way).

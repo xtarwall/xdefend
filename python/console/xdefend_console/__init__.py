@@ -945,9 +945,7 @@ class DecoyReporter(object):
         self._next_sweep = t + max(self._coalesce_ms / 2.0, 100)
 
     _DROP_WHY = ("too many reports outstanding", "too many reports outstanding from one network",
-                 "too many reports outstanding from one wide network", "too many decoy sources waiting",
-                 "too many decoy sources from one network", "too many decoy sources from one wide network",
-                 "too many reports waiting to retry")
+                 "too many reports outstanding from one wide network", "too many reports waiting to retry")
 
     def _drop(self, why):
         """count one dropped touch; the first drop of a quiet spell arms one report a second later on the sender thread,
@@ -1016,19 +1014,13 @@ class DecoyReporter(object):
             if k is not None:
                 if len(self._wins) >= MAX_SOURCES or self._win_net.get(net, 0) >= _NET_SHARE or self._win_wide.get(wide, 0) >= _WIDE_SHARE:
                     self._sweep(t)
-                if len(self._wins) >= MAX_SOURCES:
-                    self._drop(self._DROP_WHY[3])
-                    return None
-                if self._win_net.get(net, 0) >= _NET_SHARE:
-                    self._drop(self._DROP_WHY[4])
-                    return None
-                if self._win_wide.get(wide, 0) >= _WIDE_SHARE:
-                    self._drop(self._DROP_WHY[5])
-                    return None
-                w = [t + self._coalesce_ms, net, wide]
-                self._wins[k] = w
-                self._inc(self._win_net, net)
-                self._inc(self._win_wide, wide)
+                # the window table (or this network's share of it) full: the touch is sent without coalescing, never
+                # dropped (a flood cannot hide a new source's first touch); the outstanding caps above bound the load
+                if len(self._wins) < MAX_SOURCES and self._win_net.get(net, 0) < _NET_SHARE and self._win_wide.get(wide, 0) < _WIDE_SHARE:
+                    w = [t + self._coalesce_ms, net, wide]
+                    self._wins[k] = w
+                    self._inc(self._win_net, net)
+                    self._inc(self._win_wide, wide)
             self._open += 1
             self._inc(self._open_net, net)
             self._inc(self._open_wide, wide)
@@ -1080,7 +1072,7 @@ class DecoyReporter(object):
                     if not full:
                         self._waiting += 1
                     else:
-                        self._drop(self._DROP_WHY[6])
+                        self._drop(self._DROP_WHY[3])
                 if not full:
                     def again():
                         with self._lock:

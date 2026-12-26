@@ -257,17 +257,19 @@ test("XD035 decoy: repeats of one (decoy, source key) inside coalesceMs are sent
 test("XD035 decoy: per-network shares of the window (312 / 500) and of the outstanding (16 / 25, coalesceMs 0 too); drops told once a second", async () => {
   const t = 1_000_000;
   const { d, trips, errs } = decoyRep({ now: () => t });
-  for (let i = 0; i < 320; i++) await d.trip(randomUUID(), { ip: "198.51.100.9", url: "/x" });
-  assert.equal(trips.length, 312, "each decoy is its own pair; one /24 holds at most 312 pairs");
+  const ds = [];
+  for (let i = 0; i < 320; i++) { ds.push(randomUUID()); await d.trip(ds[i], { ip: "198.51.100.9", url: "/x" }); }
+  assert.equal(trips.length, 320, "each decoy is its own pair; past the /24's 312 pairs a touch is sent uncoalesced (XD035C)");
+  assert.equal(await d.trip(ds[0], { ip: "198.51.100.9", url: "/x" }), 0, "a pair inside the share still coalesces");
+  assert.equal(await d.trip(ds[319], { ip: "198.51.100.9", url: "/x" }), 200, "a touch past the share holds no window: sent again");
   const n = decoyRep({ now: () => t });
   for (let i = 0; i < 320; i++) await n.d.trip("d", { ip: `198.51.100.${i % 250}`, url: "/x" });
   for (let i = 0; i < 70; i++) await n.d.trip("d", { ip: `198.51.101.${i}`, url: "/x" });
   assert.equal(n.trips.length, 250 + 70, "repeats of a source coalesce; another /24 has its own share");
   for (let c = 2; c < 10; c++) for (let i = 0; i < 100; i++) await n.d.trip("d", { ip: `198.51.${100 + c}.${i}`, url: "/x" });
-  assert.equal(n.trips.length, 500, "one /16 holds at most 500 pairs");
-  assert.equal(n.errs.length, 0);
+  assert.equal(n.trips.length, 320 + 800, "past the /16's 500 pairs every touch is still sent, uncoalesced (XD035C)");
   await sleep(1100);
-  assert.deepEqual(n.errs.map((e) => e.message), ["decoy reporter: too many decoy sources from one wide network; 620 dropped"]);
+  assert.deepEqual(n.errs.map((e) => e.message), [], "sent uncoalesced, never dropped");
   let open; const opened = new Promise((x) => { open = x; });
   const o = decoyRep({ coalesceMs: 0, fetch: async () => { await opened; return new Response("{}"); } });
   const ps = [];
@@ -277,7 +279,21 @@ test("XD035 decoy: per-network shares of the window (312 / 500) and of the outst
   assert.deepEqual(o.errs.map((e) => e.message).sort(), ["decoy reporter: too many reports outstanding from one network; 4 dropped", "decoy reporter: too many reports outstanding from one wide network; 11 dropped"]);
   open(); await Promise.all(ps);
   await sleep(1100);
-  assert.deepEqual(errs.map((e) => e.message), ["decoy reporter: too many decoy sources from one network; 8 dropped"]);
+  assert.deepEqual(errs.map((e) => e.message), []);
+});
+
+test("XD035C decoy: a full window table (5,000 pairs) sends a new source's touch without coalescing, never drops it", async () => {
+  const t = 1_000_000;
+  const { d, trips, errs } = decoyRep({ now: () => t });
+  // 10 /16s x 500 sources (two /24s of 250 each, under the 312 / 500 shares): 5,000 pairs held
+  for (let w = 0; w < 10; w++) for (let i = 0; i < 500; i++) await d.trip("d", { ip: `10.${w}.${i < 250 ? 0 : 1}.${i % 250}`, url: "/x" });
+  assert.equal(trips.length, 5000);
+  assert.equal(await d.trip("d", { ip: "203.0.113.50", url: "/x" }), 200, "a different real source's first touch is reported");
+  assert.equal(await d.trip("d", { ip: "203.0.113.50", url: "/x" }), 200, "no window held for it: each touch is sent (outstanding caps bound the load)");
+  assert.equal(await d.trip("d", { ip: "10.0.0.1", url: "/x" }), 0, "a pair already held still coalesces");
+  assert.equal(trips.length, 5002);
+  await sleep(1100);
+  assert.deepEqual(errs.map((e) => e.message), []);
 });
 
 test("XD035 decoy: the touch path is built from the raw target; ';params' (raw or encoded) never leave the server", async () => {
