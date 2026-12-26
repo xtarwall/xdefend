@@ -483,8 +483,48 @@ export function slamReadings(p) {
   const r2 = "/" + kept.map((s) => s.split(";", 1)[0]).filter((s) => s !== "").join("/");
   return r1 === r2 ? [r1] : [r1, r2];
 }
-/** every reading of a request path under every fold, computed ONCE per request (then compared with each slam) */
-const slamRequestForms = (p, caseSensitive) => slamReadings(p).map((r) => slamFolds(r, caseSensitive));
+// ---- path parameters read from the RAW target (XD035, the JVM's REVIEW-AUTO-XD034 1, 2, 4, 8) ---------------------------
+/** a ';' that starts a path parameter in a RAW segment: a raw ';', or an encoded one (%3B, any case, also nested:
+ *  %253B, %25253B, ...); only a raw '/' ends a segment */
+const RAW_PARAM = /;|%(?:25)*3b/i;
+/** each RAW path segment cut at its first raw or encoded ';' (before any percent-decoding, so an encoded '/' inside a
+ *  parameter, '/admin;%2Fx' or '/a;token=x%2FS3CR3T/.env', can never read as a segment boundary) */
+export function cutRawParams(raw) {
+  const s = String(raw);
+  if (!RAW_PARAM.test(s)) return s;
+  return s.split("/").map((seg) => { const m = RAW_PARAM.exec(seg); return m ? seg.slice(0, m.index) : seg; }).join("/");
+}
+/** the raw path of a request target: absolute form resolved, query and fragment cut, never decoded */
+function rawPathOf(url) {
+  let raw = String(url ?? "") || "/";
+  if (/^https?:\/\//i.test(raw)) raw = absolutePathSearch(raw);
+  const q = raw.search(/[?#]/);
+  return q >= 0 ? raw.slice(0, q) : raw;
+}
+/** the extra reading a servlet container (or any app that reads ';params' before decoding) routes on: the raw path with
+ *  each segment's parameters cut BEFORE percent-decoding, then decoded once ('/admin;%2Fx' reads '/admin'; decoding
+ *  first makes it '/admin;/x' -> '/admin/x'). null when the raw path carries no raw or encoded ';'. */
+export function slamRawReading(url) {
+  const raw = rawPathOf(url);
+  return RAW_PARAM.test(raw) ? lenientDecode(cutRawParams(raw)) : null;
+}
+/** the path a reporter (events, trap events) sends to the console, built from the RAW target: absolute form resolved,
+ *  query and fragment cut, capped at the path cap the rules read, each raw segment cut at its first raw or encoded ';',
+ *  decoded, any decoded ';' cut too, then the event path shape (leading '/', printable ASCII, 512). A jsessionid or any
+ *  other path parameter never leaves the server ('/a;token=x%2FS3CR3T/.env' is '/a/.env'). The local onEvent feed keeps
+ *  the decoded request path, as before. */
+export function reportPath(url) {
+  const d = lenientDecode(cutRawParams(rawPathOf(url).slice(0, CONSTANTS.pathMax))).split("/").map((seg) => seg.split(";", 1)[0]).join("/");
+  return (d.startsWith("/") ? d : "/").replace(/[^!-~]/g, "").slice(0, 512) || "/";
+}
+/** every reading of a request under every fold, computed ONCE per request (then compared with each slam): the rules'
+ *  decoded path and, when the raw target carries a path parameter, the raw ';params' reading (a slam only ever denies
+ *  more, so the union is compared) */
+function slamRequestForms(p, caseSensitive, url) {
+  const rs = slamReadings(p), rr = url === undefined ? null : slamRawReading(url);
+  if (rr !== null) for (const r of slamReadings(rr)) if (!rs.includes(r)) rs.push(r);
+  return rs.map((r) => slamFolds(r, caseSensitive));
+}
 /** whether a request (its readings x folds) reaches a slam's path under the same fold */
 function slamFoldHit(forms, s) {
   for (const f of forms) for (let i = 0; i < f.length; i++) if (f[i] === s.folds[i]) return true;
@@ -1295,7 +1335,10 @@ export function createLiveGuard(opts = {}) {
       // SLAM: a path Xtarwall proved for your org is denied (any mode); a slammed rule blocks even in observe mode
       const sl = activeSlams();
       let sf = null;
-      ctx.slamForms = () => (sf ??= slamRequestForms(ctx.path, slamCase));  // once per request, only when a slam needs it
+      // the path reporters send (raw target, ';params' cut): built at most once, only when something is reported
+      let rp;
+      const rpath = () => (rp ??= reportPath(info.url));
+      ctx.slamForms = () => (sf ??= slamRequestForms(ctx.path, slamCase, info.url));  // once per request, only when a slam needs it
       // a target a slam cannot read whole (a raw '#', or a raw path past the cap the rules read) is refused while any
       // slam is active: never matched on a cut path, by a path slam or a forced rule (ref null: no one slam proved it)
       // an absolute-form target read two ways (empty authority, '\' in the authority, WHATWG and raw paths differ) is
@@ -1304,7 +1347,7 @@ export function createLiveGuard(opts = {}) {
       const sp = cut ? null : sl.length ? slamPathHit(ctx, sl) : null;
       const slamRefuse = (ref) => {
         emitEvent(() => ({ type: "slam_blocked", action: "blocked", ruleId: null, ref, method: ctx.method, path, ip: info.ip, asn: info.asn, country: info.country, userAgent: ctx.header("user-agent").slice(0, 512), timestamp: now() }), tasks);
-        const q = trapEvent("slam_blocked", info, path, ref); if (q) tasks.push(q); return { respond: respond(R.blocked), tasks, rule: null };
+        const q = trapEvent("slam_blocked", info, rpath(), ref); if (q) tasks.push(q); return { respond: respond(R.blocked), tasks, rule: null };
       };
       if (cut || sp) return slamRefuse(sp ? sp.id : null);
       const sr = sl.length ? slamRulesFor(ctx, sl) : new Set();
@@ -1340,7 +1383,7 @@ export function createLiveGuard(opts = {}) {
           if (local && hints && !hinted) hintOnce("body.unscanned", action);
           emitEvent(() => ({ type: "rule_match", action, ruleId: "body.unscanned", ref: null, method: ctx.method, path, ip: info.ip, asn: info.asn, country: info.country, userAgent: ctx.header("user-agent").slice(0, 512), timestamp: now() }), tasks);
           if (reporter) {
-            const q = fire(() => reporter.event("body.unscanned", action, { ip: info.ip, asn: info.asn, country: info.country, userAgent: ctx.header("user-agent").slice(0, 512), method: ctx.method, path }));
+            const q = fire(() => reporter.event("body.unscanned", action, { ip: info.ip, asn: info.asn, country: info.country, userAgent: ctx.header("user-agent").slice(0, 512), method: ctx.method, path: rpath() }));
             if (q) tasks.push(q);
           }
           return { respond: action === "blocked" ? respond(R.blocked) : null, tasks, rule: "body.unscanned" };
@@ -1354,7 +1397,7 @@ export function createLiveGuard(opts = {}) {
       if (local && hints && !hinted) hintOnce(r.id, action);
       emitEvent(() => ({ type: "rule_match", action, ruleId: r.id, ref: null, method: ctx.method, path, ip: info.ip, asn: info.asn, country: info.country, userAgent: ctx.header("user-agent").slice(0, 512), timestamp: now() }), tasks);
       if (reporter) {
-        const q = fire(() => reporter.event(r.id, action, { ip: info.ip, asn: info.asn, country: info.country, userAgent: ctx.header("user-agent").slice(0, 512), method: ctx.method, path }));
+        const q = fire(() => reporter.event(r.id, action, { ip: info.ip, asn: info.asn, country: info.country, userAgent: ctx.header("user-agent").slice(0, 512), method: ctx.method, path: rpath() }));
         if (q) tasks.push(q);
       }
       if (bodyRefused) return { respond: respond(R.blocked), tasks, rule: r.id };
@@ -1391,7 +1434,7 @@ export function createLiveGuard(opts = {}) {
     if (!onEvent && !reporter) return out;
     const f = tripFields(info);
     if (onEvent) { const q = fire(() => onEvent(Object.freeze({ type: "response_tripwire", action, ruleId: null, ref: String(count), method: f.method, path: f.path, ip: info.ip, asn: info.asn, country: info.country, userAgent: f.userAgent, timestamp: now() }))); if (q) out.push(q); }
-    if (reporter) { const q = fire(() => reporter.event("response.tripwire", action, { ip: info.ip, asn: info.asn, country: info.country, userAgent: f.userAgent, method: f.method, path: f.path })); if (q) out.push(q); }
+    if (reporter) { const q = fire(() => reporter.event("response.tripwire", action, { ip: info.ip, asn: info.asn, country: info.country, userAgent: f.userAgent, method: f.method, path: reportPath(info.url) })); if (q) out.push(q); }
     return out;
   }
   /** a response the tripwire could NOT (fully) scan: a content-encoded body ("encoding"), a declared charset this runtime

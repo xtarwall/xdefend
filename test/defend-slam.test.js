@@ -332,3 +332,46 @@ test("XD031D LOW: decideViews' slamRulesOnly pass never re-runs the identity den
   assert.equal(d.respond?.status, 403, "the slammed rule matched a later view");
   assert.equal(events.filter((e) => e.type === "identity_denied").length, 1);
 });
+
+test("XD035 1: a slam also reads the RAW path with ';params' cut before decoding (raw and encoded ';')", async () => {
+  const f = fakeReporter();
+  const g = createLiveGuard({ reporter: f.r, trap: { slam: true } });
+  const id = randomUUID();
+  f.answer({ slam: [{ id, path: "/admin", method: "GET", seconds: 600 }] });
+  for (const url of ["/admin;%2Fx", "/admin%3B%2Fx", "/admin%3b%2Fx", "/admin%253B%2Fx", "/admin;jsessionid=1", "https://h.example/admin;%2Fx?q=1"]) {
+    assert.equal((await g.decide(req("203.0.113.40", url))).respond?.status, 403, url);
+  }
+  for (const url of ["/admin%2Fx", "/adminx", "/other;%2Fadmin", "/x;y/admin%2Fz"]) {
+    assert.equal((await g.decide(req("203.0.113.41", url))).respond, null, url);
+  }
+});
+
+test("XD035 2: reporter and trap paths drop ';params' (built from the raw target); the local onEvent feed is unchanged", async () => {
+  const events = [], local = [];
+  const f = fakeReporter();
+  f.r.event = (ruleId, action, info) => { events.push(info.path); return undefined; };
+  const g = createLiveGuard({ reporter: f.r, trap: { slam: true }, onEvent: (e) => { local.push(e.path); } });
+  await g.decide(req("203.0.113.42", "/a;token=x%2FS3CR3T/.env"));
+  await g.decide(req("203.0.113.43", "/a%3Btoken=x%2FS3CR3T/.env"));
+  await g.decide(req("203.0.113.44", "/a%253Btoken=S3CR3T/.env?x=1"));
+  await g.decide(req("203.0.113.45", "https://h.example/a;jsessionid=S3CR3T/.env"));
+  assert.ok(events.length >= 3, `events: ${JSON.stringify(events)}`);
+  for (const p of events) { assert.ok(!/S3CR3T|token|jsessionid|;/.test(p), p); assert.equal(p, "/a/.env"); }
+  assert.ok(local.some((p) => p.includes("S3CR3T")), "onEvent keeps the decoded request path");
+  const id = randomUUID();
+  f.answer({ slam: [{ id, path: "/admin", method: "GET", seconds: 600 }] });
+  await g.decide(req("203.0.113.46", "/admin;s=S3CR3T%2Fx"));
+  const t = f.traps.find((x) => x.kind === "slam_blocked");
+  assert.equal(t.path, "/admin");
+});
+
+test("XD035 2: reportPath cuts each raw segment at a raw or encoded ';' before decoding", async () => {
+  const { reportPath } = await import("../guard.js");
+  assert.equal(reportPath("/a;token=x%2FS3CR3T/.env"), "/a/.env");
+  assert.equal(reportPath("/a%3Btoken=x%2FS3CR3T/.env"), "/a/.env");
+  assert.equal(reportPath("/a%3btoken=x%2FS3CR3T/.env"), "/a/.env");
+  assert.equal(reportPath("/a%253Btoken=S3CR3T/.env"), "/a/.env");
+  assert.equal(reportPath("https://h.example/a;x=1/b?q=1#f"), "/a/b");
+  assert.equal(reportPath(""), "/");
+  assert.equal(reportPath("/caf%C3%A9/x"), "/caf/x", "non-ASCII dropped by the event path shape");
+});
