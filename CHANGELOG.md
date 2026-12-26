@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **JVM: console reporting and slam in the core (XD034, part 1).** `com.xtarwall:xdefend` gains the `Reporter` interface
+  (`attach` / `event` / `tick` / `pull` / `drain`, optional `TrapReporter.trap`), `Options.reporter`, `Trap.slam` and
+  `Trap.caseSensitivePaths`, and applies verified console answers exactly as guard.js / go/reporter.go do: mode (never
+  block with allowBlock false), console toggles only, at most 1,000 blocks for consoleBlockSeconds, and the slam list
+  (parse bounds, every reading and fold with JS-identical lower case incl. İ and final sigma, unreadable-target
+  refusals, a slam method limits its rule, observe-mode body refusals under a slammed body-reading rule incl. a body
+  the adapter left unread or an opaque multipart part, `slam_ineffective` once per slam, trap events coalesced with
+  drops told once a second). Still no network code: a test asserts the core never imports the console plug-in and
+  opens no sockets. `conformance/slam-cases.json` is replayed whole (116 slam paths, 104 decisions). The separate
+  `xdefend-console` artifact (the HTTP reporter) is the next part.
+
 - **Contain fixes before 0.1.10 (XDefend 0.1.10 list items 1, 9 MEDIUM and 12), in .NET, PHP and Python.** .NET:
   `XDefendMiddleware` no longer holds the inspection (the multipart body spool, a temporary file past 1 MiB, and the
   head / replay views) during a tarpit wait; it takes the tarpit flag and the source, releases the inspection, then
