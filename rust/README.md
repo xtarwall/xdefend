@@ -269,10 +269,10 @@ thread, so give a network hook its own deadline. The tower layer (axum) and the 
 answer with tokio's timer (both already run on tokio; the optional `tokio` dependency comes with those features); a
 client that hangs up drops the future, which ends the wait and frees its slot. Not on a tokio runtime = no wait (fail
 open). Other servers: hold `guard.tarpit_permit(source)` for `permit.delay` when `Decision::tarpit` is true (dropping it
-frees the slot). `guard.contain()` returns the counters. **Public API change (crate 0.4.0):** new fields
+frees the slot). `guard.contain()` returns the counters. **Public API change (crate 0.5.0):** new fields
 `Decision::tarpit`, `Options::contain` / `Options::trap` and `DecoyHit::basic`; code that builds these structs with a
-struct literal (no `..Default::default()`) or destructures them exhaustively must add the field, so the next release
-should be 0.5.0.
+struct literal (no `..Default::default()`) or destructures them exhaustively must add the field (why the crate
+moved from 0.4 to 0.5).
 
 ## Tests
 

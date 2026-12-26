@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.1.10 (26 December 2026)
+
+The JavaScript package `@xtarwall/xdefend` (npm, JSR) and the Python, JVM, .NET and Ruby packages move to 0.1.10; Go is
+tagged `go/v0.1.10` (the `go/console` package is in the same module) and the PHP split `v0.1.10`. The Rust crate moves to
+**0.5.0**: the contain hooks and tarpit added public fields (`Decision::tarpit`, `Options::contain` / `Options::trap`,
+`DecoyHit::basic`), so code that builds these structs with a struct literal or destructures them exhaustively must add
+them. New on PyPI: `xdefend-console` 0.1.0, the Python console plug-in, which needs `xdefend>=0.1.10` (published after the
+core). The JavaScript console plug-in `@xtarwall/xdefend-console` stays 0.1.2 on npm in this release: its console.js
+changes below ship with its next version.
 
 - **Console reporters: caps, pull priority and parity (XD032), in JavaScript, Python and Go.**
   - Two-tier network share in every port: at most 312 waiting sources per IPv4 /24 or IPv6 /48 AND 500 per IPv4 /16
