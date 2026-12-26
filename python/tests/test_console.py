@@ -1323,3 +1323,89 @@ def test_xd035b_plain_body_read_failure_unread_under_slammed_body_rule(case):
                              lambda cap: None).get("body_unscanned") is None
     assert info_from_environ(g, {"REQUEST_METHOD": "POST", "PATH_INFO": "/pay", "CONTENT_TYPE": "multipart/form-data; boundary=x",
                                  "CONTENT_LENGTH": "40"}, None, lambda scan: False).get("body_unscanned") is True
+
+
+# ---- XD035C: a declared multipart body that yields no bytes (stream already consumed) is unscanned ----------------
+_MP_CT = "multipart/form-data; boundary=xb"
+
+
+def _mp(amount):
+    return ('--xb\r\nContent-Disposition: form-data; name="amount"\r\n\r\n%s\r\n--xb--\r\n' % amount).encode()
+
+
+@pytest.mark.parametrize("drained", [False, True])
+def test_xd035c_wsgi_consumed_multipart_input_unread_under_slammed_body_rule(drained):
+    from test_adapters import wsgi_app
+    import io
+    for slams, amount, want in (([{"ruleId": "money.negative-amount", "method": "POST"}], "-5", "403"),
+                                ([{"ruleId": "money.negative-amount", "method": "POST"}], "5", "403" if drained else "200"),
+                                ([], "-5", "200")):
+        g = _slam_guard(slams, on_error=lambda e: None)
+        body = _mp(amount)
+        stream = io.BytesIO(body)
+        if drained:
+            stream.read()  # an earlier WSGI layer already read the whole body
+        env = {"REQUEST_METHOD": "POST", "PATH_INFO": "/pay", "QUERY_STRING": "", "REMOTE_ADDR": "203.0.113.75", "SCRIPT_NAME": "",
+               "CONTENT_TYPE": _MP_CT, "CONTENT_LENGTH": str(len(body)), "wsgi.input": stream}
+        out = {}
+
+        def sr(status, headers, exc_info=None):
+            out["status"] = status
+        list(g.wsgi(wsgi_app)(env, sr))
+        assert out.get("status", "")[:3] == want, (drained, slams, amount, out)
+    from xdefend.adapters import info_from_environ
+    g = _slam_guard([])
+    # no declared body (no length, no transfer-encoding): nothing to scan, nothing marked
+    assert info_from_environ(g, {"REQUEST_METHOD": "POST", "PATH_INFO": "/pay", "CONTENT_TYPE": _MP_CT}, None,
+                             lambda scan: True).get("body_unscanned") is None
+    assert info_from_environ(g, {"REQUEST_METHOD": "POST", "PATH_INFO": "/pay", "CONTENT_TYPE": _MP_CT, "CONTENT_LENGTH": "40"},
+                             None, lambda scan: True).get("body_unscanned") is True
+
+
+def _django_status(slams, req_attrs):
+    import io
+
+    class HttpResponse(dict):
+        def __init__(self, text="", status=200, content_type=None):
+            super().__init__()
+            self.text, self.status_code, self.content_type = text, status, content_type
+    rep = _Sink()
+    django, conf, http = types.ModuleType("django"), types.ModuleType("django.conf"), types.ModuleType("django.http")
+    conf.settings = types.SimpleNamespace(XDEFEND={"hints": False, "rate_limit": False, "reporter": rep, "trap": {"slam": True},
+                                                   "on_error": lambda e: None})
+    http.HttpResponse = HttpResponse
+    saved = {k: sys.modules.get(k) for k in ("django", "django.conf", "django.http")}
+    sys.modules.update({"django": django, "django.conf": conf, "django.http": http})
+    try:
+        from xdefend.django import XDefendMiddleware
+        mw = XDefendMiddleware(lambda req: HttpResponse("view"))
+        rep.sink["apply"]({"slam": [dict({"id": SLAM_ID, "seconds": 3600}, **s) for s in slams]})
+        body = req_attrs.pop("raw")
+        cl = req_attrs.pop("cl", len(body))
+        attrs = dict({"_stream": io.BytesIO(body), "_read_started": False}, **req_attrs)
+        req = types.SimpleNamespace(META={"REQUEST_METHOD": "POST", "PATH_INFO": "/pay", "QUERY_STRING": "", "REMOTE_ADDR": "203.0.113.76",
+                                          "CONTENT_TYPE": _MP_CT, "CONTENT_LENGTH": str(cl)}, **attrs)
+        return mw(req).status_code
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
+
+
+def test_xd035c_django_post_already_read_by_an_earlier_middleware_is_unread_under_slammed_body_rule():
+    slam = [{"ruleId": "money.negative-amount", "method": "POST"}]
+    # fresh stream: scanned, the slammed rule refuses the negative amount
+    assert _django_status(slam, {"raw": _mp("-5")}) == 403
+    # an earlier middleware read request.POST: the stream is at EOF and _post/_files are cached -> never scanned -> 403
+    b, ok = _mp("-5"), _mp("5")
+    assert _django_status(slam, {"raw": b"", "cl": len(b), "_post": {"amount": "-5"}, "_files": {}, "_read_started": True}) == 403
+    # partly read (some bytes left) with POST cached: still not scanned whole -> 403, even with a harmless tail
+    assert _django_status(slam, {"raw": ok[10:], "cl": len(ok), "_read_started": True}) == 403
+    # an earlier middleware read request.body: Django keeps the bytes (request._body) and resets the stream to them,
+    # so they are scanned, not refused blind
+    assert _django_status(slam, {"raw": ok, "_body": ok, "_read_started": True}) == 200
+    assert _django_status(slam, {"raw": b"", "cl": len(b), "_body": b, "_read_started": True}) == 403
+    # no slam: nothing changes
+    assert _django_status([], {"raw": b"", "cl": len(b), "_post": {"amount": "-5"}, "_files": {}, "_read_started": True}) == 200

@@ -958,8 +958,10 @@ def info_from_environ(guard, env, read_body=None, read_all=None):
     elif scan is not None:
         try:
             whole = bool(read_all and read_all(scan))
-            if not whole and _body_declared(headers):
-                unscanned = True  # the body could not be read (no length, no wsgi.input_terminated): never scanned
+            if (not whole or not scan.seen) and _body_declared(headers):
+                # the body could not be read (no length, no wsgi.input_terminated), or a declared body gave no bytes
+                # (an earlier layer already read the stream, e.g. Django request.POST): never scanned
+                unscanned = True
         except Exception as e:
             # the body read failed (a reset client, a broken stream): reported to on_error and the body left
             # uninspected (fail open), except under strict uploads, which fail an upload they could not scan closed

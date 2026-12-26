@@ -121,3 +121,40 @@ func TestXD035OpaquePlainBodyUnreadUnderSlam(t *testing.T) {
 		}
 	}
 }
+
+// XD035C: an outer handler that already parsed the multipart form leaves r.Body spent; a declared body that gives the
+// guard no bytes was never scanned, so a slammed body rule refuses it (no slam: unchanged).
+func TestXD035CConsumedMultipartUnreadUnderSlammedBodyRule(t *testing.T) {
+	mp := func(amount string) string {
+		return "--xb\r\nContent-Disposition: form-data; name=\"amount\"\r\n\r\n" + amount + "\r\n--xb--\r\n"
+	}
+	for _, c := range []struct {
+		slam, preParse bool
+		amount         string
+		want           int
+	}{
+		{true, false, "-5", 403}, {true, false, "5", 200}, {true, true, "-5", 403}, {true, true, "5", 403},
+		{false, true, "-5", 200}, {false, false, "-5", 200},
+	} {
+		rep := &fakeReporter{}
+		g := New(Options{Reporter: rep, Trap: &Trap{Slam: true}, Hints: Bool(false)})
+		if c.slam {
+			rep.apply(map[string]any{"slam": []any{map[string]any{"id": slamID, "seconds": 60.0, "ruleId": "money.negative-amount", "method": "POST"}}})
+		}
+		var inner http.Handler = g.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }))
+		h := inner
+		if c.preParse {
+			h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_ = r.ParseMultipartForm(1 << 20)
+				inner.ServeHTTP(w, r)
+			})
+		}
+		r := httptest.NewRequest("POST", "/pay", strings.NewReader(mp(c.amount)))
+		r.Header.Set("Content-Type", "multipart/form-data; boundary=xb")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != c.want {
+			t.Errorf("slam %v preParse %v amount %s: %d, want %d", c.slam, c.preParse, c.amount, w.Code, c.want)
+		}
+	}
+}

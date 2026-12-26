@@ -264,7 +264,10 @@ func (g *Guard) readMultipart(scan *multipartScan, r *http.Request) (bodyViews, 
 	}
 	scan.feed(nil, true)
 	if scan.seen == 0 {
-		return bodyViews{unscanned: readErr}, ""
+		// a declared body that gave no bytes (an outer handler already ran r.ParseMultipartForm / read r.Body) was
+		// never scanned: unscanned, so a slammed body rule refuses it (nothing changes with no slam)
+		declared := r.ContentLength > 0 || len(r.TransferEncoding) > 0 || r.MultipartForm != nil
+		return bodyViews{unscanned: readErr || declared}, ""
 	}
 	views, bad, tooLarge := scan.result()
 	unscanned := scan.unscanned || readErr
