@@ -9,11 +9,7 @@ use xdefend::tower::XDefendLayer;
 use xdefend::{Mode, Options, RateLimit, Report};
 
 async fn echo(req: Request) -> Response {
-    let rep = req
-        .extensions()
-        .get::<Report>()
-        .cloned()
-        .unwrap_or_default();
+    let rep = req.extensions().get::<Report>().cloned().unwrap_or_default();
     let body = axum::body::to_bytes(req.into_body(), usize::MAX).await;
     let (status, len, hash) = match &body {
         Ok(b) => (200, b.len(), common::fnv(b)),
@@ -30,25 +26,16 @@ async fn echo(req: Request) -> Response {
 }
 
 pub fn start(o: Options) -> SocketAddr {
-    let o = Options {
-        rate_limit: RateLimit::Off,
-        ..o
-    };
+    let o = Options { rate_limit: RateLimit::Off, ..o };
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap();
     l.set_nonblocking(true).unwrap();
     std::thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .unwrap();
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
         rt.block_on(async move {
             let l = tokio::net::TcpListener::from_std(l).unwrap();
             let app = XDefendLayer::new(o).layer(axum::Router::new().fallback(echo));
-            axum::serve(l, axum::ServiceExt::<Request>::into_make_service(app))
-                .await
-                .unwrap();
+            axum::serve(l, axum::ServiceExt::<Request>::into_make_service(app)).await.unwrap();
         });
     });
     addr
@@ -56,25 +43,9 @@ pub fn start(o: Options) -> SocketAddr {
 
 #[test]
 fn http_cases_through_axum() {
-    let block = start(Options {
-        mode: Mode::Block,
-        hints: false,
-        ..Default::default()
-    });
-    let observe = start(Options {
-        hints: false,
-        ..Default::default()
-    });
-    let block_strict = start(Options {
-        mode: Mode::Block,
-        hints: false,
-        strict_uploads: true,
-        ..Default::default()
-    });
-    let observe_strict = start(Options {
-        hints: false,
-        strict_uploads: true,
-        ..Default::default()
-    });
+    let block = start(Options { mode: Mode::Block, hints: false, ..Default::default() });
+    let observe = start(Options { hints: false, ..Default::default() });
+    let block_strict = start(Options { mode: Mode::Block, hints: false, strict_uploads: true, ..Default::default() });
+    let observe_strict = start(Options { hints: false, strict_uploads: true, ..Default::default() });
     common::run_cases("tower", block, observe, block_strict, observe_strict);
 }

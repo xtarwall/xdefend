@@ -91,11 +91,7 @@ pub struct Trap {
 
 impl Trap {
     pub(crate) fn wants(&self) -> bool {
-        self.identify.is_some()
-            || self.on_evict.is_some()
-            || self.on_rotate.is_some()
-            || self.on_isolate.is_some()
-            || self.tarpit.is_some()
+        self.identify.is_some() || self.on_evict.is_some() || self.on_rotate.is_some() || self.on_isolate.is_some() || self.tarpit.is_some()
     }
 }
 
@@ -132,10 +128,7 @@ pub fn identity_key(id: &Identity) -> String {
 }
 
 fn h(info: &Info, n: &str) -> String {
-    info.header_values(n)
-        .first()
-        .map(|v| v.trim().to_ascii_lowercase())
-        .unwrap_or_default()
+    info.header_values(n).first().map(|v| v.trim().to_ascii_lowercase()).unwrap_or_default()
 }
 
 fn present(info: &Info, n: &str) -> bool {
@@ -169,9 +162,7 @@ pub(crate) fn same_origin_script(info: &Info) -> bool {
     let site = h(info, "sec-fetch-site");
     if !site.is_empty() {
         let m = h(info, "sec-fetch-mode");
-        return site == "same-origin"
-            && (m == "cors" || m == "same-origin")
-            && h(info, "sec-fetch-dest") == "empty";
+        return site == "same-origin" && (m == "cors" || m == "same-origin") && h(info, "sec-fetch-dest") == "empty";
     }
     let (origin, host) = (h(info, "origin"), h(info, "host"));
     if origin.is_empty() || host.is_empty() || origin == "null" {
@@ -184,14 +175,7 @@ pub(crate) fn same_origin_script(info: &Info) -> bool {
 /// The request looks like a browser's: any Sec-Fetch-*, an Origin (also "null"), Upgrade-Insecure-Requests, or a
 /// Referer that is not this origin (unreadable, or no host to compare with, counts as a mark).
 pub(crate) fn browser_marked(info: &Info) -> bool {
-    for n in [
-        "sec-fetch-site",
-        "sec-fetch-mode",
-        "sec-fetch-dest",
-        "sec-fetch-user",
-        "origin",
-        "upgrade-insecure-requests",
-    ] {
+    for n in ["sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest", "sec-fetch-user", "origin", "upgrade-insecure-requests"] {
         if present(info, n) {
             return true;
         }
@@ -209,11 +193,7 @@ pub(crate) fn has_cookie(info: &Info) -> bool {
 
 /// The path of a request target: no query or fragment, printable ASCII only, at most 512 characters.
 pub(crate) fn path_of(s: &str) -> String {
-    let mut s = if s.is_empty() {
-        "/".to_string()
-    } else {
-        s.to_string()
-    };
+    let mut s = if s.is_empty() { "/".to_string() } else { s.to_string() };
     let l = s.to_ascii_lowercase();
     if l.starts_with("http://") || l.starts_with("https://") {
         let rest = &s[if l.starts_with("https://") { 8 } else { 7 }..];
@@ -228,12 +208,7 @@ pub(crate) fn path_of(s: &str) -> String {
     if !s.starts_with('/') {
         s = "/".to_string();
     }
-    let out: String = s
-        .bytes()
-        .filter(|b| (b'!'..=b'~').contains(b))
-        .take(512)
-        .map(|b| b as char)
-        .collect();
+    let out: String = s.bytes().filter(|b| (b'!'..=b'~').contains(b)).take(512).map(|b| b as char).collect();
     if out.is_empty() {
         "/".to_string()
     } else {
@@ -332,17 +307,10 @@ impl Hooks {
     pub(crate) fn new(t: &Trap, on_err: &dyn Fn(&str)) -> Hooks {
         let mut st = St::default();
         for k in ["evict", "rotate", "isolate"] {
-            st.per.insert(
-                k,
-                HookState {
-                    win_at: f64::NEG_INFINITY,
-                    ..Default::default()
-                },
-            );
+            st.per.insert(k, HookState { win_at: f64::NEG_INFINITY, ..Default::default() });
             st.live.insert(k, 0);
         }
-        let route_isolate: HashSet<String> =
-            t.isolate_on_route.iter().take(1000).cloned().collect();
+        let route_isolate: HashSet<String> = t.isolate_on_route.iter().take(1000).cloned().collect();
         if !route_isolate.is_empty() && t.identify.is_none() {
             on_err("live guard: trap.isolate_on_route needs trap.identify (a route isolates only for a verified identity); no route will isolate");
         }
@@ -373,13 +341,7 @@ impl Hooks {
 
     /// Dedupe and the per-minute cap for one call; true = it goes ahead (counted as called). A rotate is marked in
     /// flight here, BEFORE identify runs app code; `run` always starts or releases it.
-    pub(crate) fn take(
-        &self,
-        kind: &'static str,
-        key: &str,
-        now: f64,
-        on_err: &dyn Fn(&str),
-    ) -> bool {
+    pub(crate) fn take(&self, kind: &'static str, key: &str, now: f64, on_err: &dyn Fn(&str)) -> bool {
         if !self.has(kind) {
             return false;
         }
@@ -434,10 +396,7 @@ impl Hooks {
             on_err(&format!("live guard: contain rotate for {} still in flight after {}s; its mark expired, so a new canary may rotate it again", key, (ROTATING_TTL_MS / 1000.0) as i64));
         }
         if capped {
-            on_err(&format!(
-                "live guard: contain {} cap ({} a minute) reached; hook not called",
-                kind, self.per_minute as i64
-            ));
+            on_err(&format!("live guard: contain {} cap ({} a minute) reached; hook not called", kind, self.per_minute as i64));
             return false;
         }
         true
@@ -470,16 +429,11 @@ impl Hooks {
             }
         }?;
         let norm = |v: Option<String>| v.filter(|s| !s.is_empty());
-        let id = Identity {
-            user_id: norm(r.user_id),
-            session_id: norm(r.session_id),
-        };
+        let id = Identity { user_id: norm(r.user_id), session_id: norm(r.session_id) };
         if id.user_id.is_none() && id.session_id.is_none() {
             return None;
         }
-        if id.user_id.as_ref().map_or(0, |s| s.len()) > IDENTITY_MAX_BYTES
-            || id.session_id.as_ref().map_or(0, |s| s.len()) > IDENTITY_MAX_BYTES
-        {
+        if id.user_id.as_ref().map_or(0, |s| s.len()) > IDENTITY_MAX_BYTES || id.session_id.as_ref().map_or(0, |s| s.len()) > IDENTITY_MAX_BYTES {
             on_err(&format!("live guard: trap.identify returned a user_id / session_id over {} bytes; refused (no identity used, nothing evicted or isolated)", IDENTITY_MAX_BYTES));
             return None;
         }
@@ -487,22 +441,13 @@ impl Hooks {
     }
 
     /// Starts each call on its own thread: a stalled hook never holds back a later one. Never panics.
-    pub(crate) fn run(
-        &self,
-        calls: Vec<Call>,
-        now: &(dyn Fn() -> f64 + Sync),
-        on_err: Arc<dyn Fn(&str) + Send + Sync>,
-    ) {
+    pub(crate) fn run(&self, calls: Vec<Call>, now: &(dyn Fn() -> f64 + Sync), on_err: Arc<dyn Fn(&str) + Send + Sync>) {
         for c in calls {
             let (kind, key) = (c.kind, c.key.clone());
             let (full, fly) = {
                 let mut st = self.lock();
                 let live = st.live.get(kind).copied().unwrap_or(0);
-                let fly = if kind == "rotate" {
-                    st.rotating.get(&key).map(|f| f.1)
-                } else {
-                    None
-                };
+                let fly = if kind == "rotate" { st.rotating.get(&key).map(|f| f.1) } else { None };
                 if live >= self.live_max {
                     (true, fly)
                 } else {
@@ -523,10 +468,7 @@ impl Hooks {
                 on_err(&why);
             };
             if full {
-                not_started(format!(
-                    "live guard: {} contain {} hooks still running; {} hook not started",
-                    self.live_max, kind, kind
-                ));
+                not_started(format!("live guard: {} contain {} hooks still running; {} hook not started", self.live_max, kind, kind));
                 continue;
             }
             // a panicking clock never unwinds out of contain_for: the take-time stamp stays
@@ -535,37 +477,35 @@ impl Hooks {
             let err = on_err.clone();
             let k2 = key.clone();
             let run = c.run;
-            let spawned = std::thread::Builder::new()
-                .name("xdefend-contain".into())
-                .spawn(move || {
-                    {
-                        let mut st = shared.0.lock().unwrap_or_else(|p| p.into_inner());
-                        if let Some(hs) = st.per.get_mut(kind) {
-                            if let (Some(v), Some(at)) = (hs.seen.get_mut(&k2), started_at) {
-                                *v = at; // the dedupe time is stamped when the hook starts
-                            }
+            let spawned = std::thread::Builder::new().name("xdefend-contain".into()).spawn(move || {
+                {
+                    let mut st = shared.0.lock().unwrap_or_else(|p| p.into_inner());
+                    if let Some(hs) = st.per.get_mut(kind) {
+                        if let (Some(v), Some(at)) = (hs.seen.get_mut(&k2), started_at) {
+                            *v = at; // the dedupe time is stamped when the hook starts
                         }
                     }
-                    let ok = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
-                        Ok(Ok(())) => true,
-                        Ok(Err(e)) => {
-                            err(&e);
-                            false
-                        }
-                        Err(_) => {
-                            err(&format!("live guard: contain {} hook panicked", kind));
-                            false
-                        }
-                    };
-                    let (m, cv) = &*shared;
-                    let mut st = m.lock().unwrap_or_else(|p| p.into_inner());
-                    Hooks::done(&mut st, kind, &k2, fly, ok);
-                    if let Some(n) = st.live.get_mut(kind) {
-                        *n -= 1;
+                }
+                let ok = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+                    Ok(Ok(())) => true,
+                    Ok(Err(e)) => {
+                        err(&e);
+                        false
                     }
-                    st.running -= 1;
-                    cv.notify_all();
-                });
+                    Err(_) => {
+                        err(&format!("live guard: contain {} hook panicked", kind));
+                        false
+                    }
+                };
+                let (m, cv) = &*shared;
+                let mut st = m.lock().unwrap_or_else(|p| p.into_inner());
+                Hooks::done(&mut st, kind, &k2, fly, ok);
+                if let Some(n) = st.live.get_mut(kind) {
+                    *n -= 1;
+                }
+                st.running -= 1;
+                cv.notify_all();
+            });
             if let Err(e) = spawned {
                 {
                     let mut st = self.lock();
@@ -574,10 +514,7 @@ impl Hooks {
                     }
                     st.running -= 1;
                 }
-                not_started(format!(
-                    "live guard: contain {} hook not started: {}",
-                    kind, e
-                ));
+                not_started(format!("live guard: contain {} hook not started: {}", kind, e));
             }
         }
     }
@@ -592,10 +529,7 @@ impl Hooks {
             if now >= end {
                 return false;
             }
-            st = cv
-                .wait_timeout(st, end - now)
-                .unwrap_or_else(|p| p.into_inner())
-                .0;
+            st = cv.wait_timeout(st, end - now).unwrap_or_else(|p| p.into_inner()).0;
         }
         true
     }
@@ -647,19 +581,8 @@ impl TarpitGate {
     pub(crate) fn new(t: &Tarpit) -> TarpitGate {
         let delay_ms = clampf(t.delay_ms, 5000.0, 0.0, 30000.0);
         let max_concurrent = clampf(t.max_concurrent, 32.0, 1.0, 1024.0) as u64;
-        let st = TpState {
-            stats: TarpitStats {
-                delay_ms,
-                max_concurrent,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        TarpitGate {
-            delay_ms,
-            max_concurrent,
-            st: Arc::new(Mutex::new(st)),
-        }
+        let st = TpState { stats: TarpitStats { delay_ms, max_concurrent, ..Default::default() }, ..Default::default() };
+        TarpitGate { delay_ms, max_concurrent, st: Arc::new(Mutex::new(st)) }
     }
 
     /// Takes one wait slot for `source` (keyed by its /64 / IPv4-mapped key; raw value when unparsable): None = no wait.
@@ -675,10 +598,7 @@ impl TarpitGate {
             }
         };
         let mut st = self.st.lock().unwrap_or_else(|p| p.into_inner());
-        if self.delay_ms <= 0.0
-            || st.stats.active >= self.max_concurrent
-            || (!key.is_empty() && st.sources.contains(&key))
-        {
+        if self.delay_ms <= 0.0 || st.stats.active >= self.max_concurrent || (!key.is_empty() && st.sources.contains(&key)) {
             st.stats.skipped += 1;
             return None;
         }
@@ -690,11 +610,7 @@ impl TarpitGate {
         if st.stats.active > st.stats.peak {
             st.stats.peak = st.stats.active;
         }
-        Some(TarpitPermit {
-            st: self.st.clone(),
-            key,
-            delay: std::time::Duration::from_secs_f64(self.delay_ms / 1000.0),
-        })
+        Some(TarpitPermit { st: self.st.clone(), key, delay: std::time::Duration::from_secs_f64(self.delay_ms / 1000.0) })
     }
 
     pub(crate) fn stats(&self) -> TarpitStats {

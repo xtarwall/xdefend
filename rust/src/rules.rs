@@ -2,10 +2,7 @@
 //! from the embedded rules.json; this file implements the named procedures of rules.js and gives the same answers as
 //! the JavaScript guard on conformance/cases.json.
 
-use crate::host::{
-    bare_hit, embedded_hit, has_prefix_fold, host_hit, split_any, strip_host_ignored,
-    whatwg_authority_host, whatwg_path_search,
-};
+use crate::host::{bare_hit, embedded_hit, has_prefix_fold, host_hit, split_any, strip_host_ignored, whatwg_authority_host, whatwg_path_search};
 use crate::json::{json_parse, json_stringify, walk_strings, JsValue};
 use crate::jsutil::{atob, js_len, js_slice, lenient_decode, utf8_text};
 use crate::spec::{pat, spec};
@@ -30,25 +27,13 @@ fn rule_test(id: &str) -> Option<fn(&Ctx) -> bool> {
         "sqli.time-delay" => |c| pat().sqli_time_delay.is_match(&c.pq()),
         "traversal.parent-dir" => |c| {
             let t = &pat().traversal;
-            t.is_match(&travel_view(&c.path))
-                || c.params
-                    .iter()
-                    .any(|p| t.is_match(&travel_view(p.v.as_deref().unwrap_or(&p.k))))
+            t.is_match(&travel_view(&c.path)) || c.params.iter().any(|p| t.is_match(&travel_view(p.v.as_deref().unwrap_or(&p.k))))
         },
         "ssrf.metadata-host" => |c| bare_hit(&format!("{} {}", c.pq(), c.body)) || ssrf_hit(c),
-        "xss.script-tag" => |c| {
-            pat().xss_script_or_js_url.is_match(&c.query)
-                || c.parts.iter().any(|x| xss_unit(x))
-                || c.params
-                    .iter()
-                    .any(|p| xss_unit(&p.k) || p.v.as_deref().is_some_and(xss_unit))
-        },
+        "xss.script-tag" => |c| pat().xss_script_or_js_url.is_match(&c.query) || c.parts.iter().any(|x| xss_unit(x)) || c.params.iter().any(|p| xss_unit(&p.k) || p.v.as_deref().is_some_and(xss_unit)),
         "authz.jwt-alg-none" => jwt_alg_none,
         "encoding.overlong" => |c| c.malformed,
-        "money.negative-amount" => |c| {
-            pat().money_negative_body.is_match(&c.body)
-                || pat().money_negative_query.is_match(&c.query)
-        },
+        "money.negative-amount" => |c| pat().money_negative_body.is_match(&c.body) || pat().money_negative_query.is_match(&c.query),
         "probe.scanner-ua" => |c| pat().scanner_ua.is_match(c.header("user-agent")),
         _ => return None,
     };
@@ -63,20 +48,12 @@ pub(crate) fn all_rules() -> &'static [Rule] {
         let mut missing = Vec::new();
         for r in &spec().rules {
             match rule_test(&r.id) {
-                Some(t) => out.push(Rule {
-                    id: r.id.clone(),
-                    family: r.family.clone(),
-                    title: r.title.clone(),
-                    test: t,
-                }),
+                Some(t) => out.push(Rule { id: r.id.clone(), family: r.family.clone(), title: r.title.clone(), test: t }),
                 None => missing.push(r.id.clone()),
             }
         }
         if !missing.is_empty() {
-            panic!(
-                "xdefend: rules.json names rules this version does not implement: {}",
-                missing.join(", ")
-            );
+            panic!("xdefend: rules.json names rules this version does not implement: {}", missing.join(", "));
         }
         out
     })
@@ -96,12 +73,7 @@ pub(crate) fn sqli_tautology(s: &str) -> bool {
             let g = |k: usize| m.get(k).map(|x| x.as_str()).unwrap_or("");
             let end = i + m.get(5).map(|x| x.end()).unwrap_or(0);
             let (g2, g5) = (g(2), g(5));
-            if g(1) == g(3)
-                && g2.is_ascii()
-                && g5.is_ascii()
-                && g5.eq_ignore_ascii_case(g2)
-                && (end >= b.len() || !is_word_byte(b[end]))
-            {
+            if g(1) == g(3) && g2.is_ascii() && g5.is_ascii() && g5.eq_ignore_ascii_case(g2) && (end >= b.len() || !is_word_byte(b[end])) {
                 return true;
             }
         }
@@ -132,12 +104,7 @@ fn undo_escapes(body: &str) -> String {
         .captures_iter(body)
         .filter_map(|c| {
             let m0 = c.get(0)?;
-            Some(M {
-                s: m0.start(),
-                e: m0.end(),
-                hex: c.get(1).map(|x| (x.start(), x.end())),
-                simple: c.get(2).map(|x| x.start()),
-            })
+            Some(M { s: m0.start(), e: m0.end(), hex: c.get(1).map(|x| (x.start(), x.end())), simple: c.get(2).map(|x| x.start()) })
         })
         .collect();
     if ms.is_empty() {
@@ -156,10 +123,7 @@ fn undo_escapes(body: &str) -> String {
                 if let Some((ls, le)) = ms[k + 1].hex {
                     let lo = hex16(&body[ls..le]);
                     if (0xDC00..0xE000).contains(&lo) {
-                        b.push(
-                            char::from_u32(0x10000 + ((v - 0xD800) << 10) + (lo - 0xDC00))
-                                .unwrap_or('\u{FFFD}'),
-                        );
+                        b.push(char::from_u32(0x10000 + ((v - 0xD800) << 10) + (lo - 0xDC00)).unwrap_or('\u{FFFD}'));
                         k += 1;
                         last = ms[k].e;
                         k += 1;
@@ -214,11 +178,7 @@ fn ssrf_units(c: &Ctx) -> Vec<String> {
     }
     let t = undo_escapes(&c.body);
     for raw in t.split('"') {
-        let piece = if raw.contains(QUOTE) {
-            raw.replace(QUOTE, "\"")
-        } else {
-            raw.to_string()
-        };
+        let piece = if raw.contains(QUOTE) { raw.replace(QUOTE, "\"") } else { raw.to_string() };
         units.push(piece.clone());
         if piece.contains('%') {
             units.push(lenient_decode(&piece));
@@ -243,9 +203,7 @@ fn mark_in_url(u: &str) -> bool {
 }
 
 fn drop_crlf_tab(s: &str) -> String {
-    s.chars()
-        .filter(|&c| !matches!(c, '\t' | '\n' | '\r'))
-        .collect()
+    s.chars().filter(|&c| !matches!(c, '\t' | '\n' | '\r')).collect()
 }
 
 fn ssrf_hit(c: &Ctx) -> bool {
@@ -342,12 +300,7 @@ fn secret_path(p: &str) -> bool {
 fn travel_view(v: &str) -> String {
     let d = lenient_decode(v).replace('\\', "/");
     let segs: Vec<&str> = d.split('/').collect();
-    let out: Vec<&str> = segs
-        .iter()
-        .enumerate()
-        .filter(|(i, x)| (!x.is_empty() && **x != ".") || *i == 0)
-        .map(|(_, x)| *x)
-        .collect();
+    let out: Vec<&str> = segs.iter().enumerate().filter(|(i, x)| (!x.is_empty() && **x != ".") || *i == 0).map(|(_, x)| *x).collect();
     out.join("/")
 }
 
@@ -490,10 +443,7 @@ fn has_event_handler(s: &str) -> bool {
 }
 
 fn find_byte(b: &[u8], from: usize, c: u8) -> Option<usize> {
-    b.get(from..)?
-        .iter()
-        .position(|&x| x == c)
-        .map(|p| p + from)
+    b.get(from..)?.iter().position(|&x| x == c).map(|p| p + from)
 }
 
 fn handler_backstop(s: &str) -> bool {
@@ -570,10 +520,7 @@ fn jwt_alg_none(c: &Ctx) -> bool {
         return true;
     }
     match json_parse(&text) {
-        Some(h @ JsValue::Obj(_)) => h
-            .get("alg")
-            .and_then(|x| x.as_str())
-            .is_some_and(|s| s.to_lowercase() == "none"),
+        Some(h @ JsValue::Obj(_)) => h.get("alg").and_then(|x| x.as_str()).is_some_and(|s| s.to_lowercase() == "none"),
         _ => false,
     }
 }
@@ -607,10 +554,7 @@ impl<'a> Ctx<'a> {
 
 /// headers[name] (names in lower case): the first value; "" when missing.
 pub(crate) fn header_of<'h>(h: &'h [(String, String)], name: &str) -> &'h str {
-    h.iter()
-        .find(|(k, _)| k == name)
-        .map(|(_, v)| v.as_str())
-        .unwrap_or("")
+    h.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str()).unwrap_or("")
 }
 
 fn parsed_body(v: JsValue, max_body: usize) -> (String, Option<JsValue>) {
@@ -730,11 +674,7 @@ pub(crate) fn path_only(url: &str) -> String {
 pub(crate) fn new_ctx<'a>(info: &'a Info, inspect_body: bool, max_body: usize) -> Ctx<'a> {
     let max_body = clamp_max_body(max_body);
     let sp = spec();
-    let mut raw = if info.url.is_empty() {
-        "/".to_string()
-    } else {
-        info.url.clone()
-    };
+    let mut raw = if info.url.is_empty() { "/".to_string() } else { info.url.clone() };
     if is_absolute_target(&raw) {
         raw = absolute_path_search(&raw);
     }
@@ -747,21 +687,8 @@ pub(crate) fn new_ctx<'a>(info: &'a Info, inspect_body: bool, max_body: usize) -
     };
     let raw_path = js_slice(&raw_path, sp.path_max);
     let raw_query = js_slice(&raw_query, sp.query_max);
-    let (body, body_obj) = if inspect_body {
-        normalize_body(&info.body, max_body)
-    } else {
-        (String::new(), None)
-    };
-    let mut c = Ctx {
-        path: String::new(),
-        query: String::new(),
-        params: Vec::new(),
-        parts: Vec::new(),
-        malformed: false,
-        headers: &info.headers,
-        body,
-        body_obj,
-    };
+    let (body, body_obj) = if inspect_body { normalize_body(&info.body, max_body) } else { (String::new(), None) };
+    let mut c = Ctx { path: String::new(), query: String::new(), params: Vec::new(), parts: Vec::new(), malformed: false, headers: &info.headers, body, body_obj };
     let mut q: Vec<String> = Vec::new();
     if !raw_query.is_empty() {
         for p in raw_query.split('&') {

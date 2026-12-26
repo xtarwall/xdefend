@@ -84,46 +84,26 @@ fn at<'a>(v: &'a JsValue, path: &str) -> &'a JsValue {
 }
 
 fn num(v: &JsValue, path: &str) -> f64 {
-    at(v, path)
-        .as_f64()
-        .unwrap_or_else(|| panic!("xdefend: rules.json {} is not a number", path))
+    at(v, path).as_f64().unwrap_or_else(|| panic!("xdefend: rules.json {} is not a number", path))
 }
 
 fn text(v: &JsValue, path: &str) -> String {
-    at(v, path)
-        .as_str()
-        .unwrap_or_else(|| panic!("xdefend: rules.json {} is not a string", path))
-        .to_string()
+    at(v, path).as_str().unwrap_or_else(|| panic!("xdefend: rules.json {} is not a string", path)).to_string()
 }
 
 fn strings(v: &JsValue, path: &str) -> Vec<String> {
-    at(v, path)
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|x| x.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default()
+    at(v, path).as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
 }
 
 fn clamp(v: &JsValue, path: &str) -> Clamp {
-    Clamp {
-        default: num(v, &format!("{}.default", path)),
-        min: num(v, &format!("{}.min", path)),
-        max: num(v, &format!("{}.max", path)),
-    }
+    Clamp { default: num(v, &format!("{}.default", path)), min: num(v, &format!("{}.min", path)), max: num(v, &format!("{}.max", path)) }
 }
 
 fn resp(v: &JsValue, path: &str) -> RespSpec {
     RespSpec {
         status: num(v, &format!("{}.status", path)) as u16,
         text: text(v, &format!("{}.text", path)),
-        retry_after_header: at(v, path)
-            .get("retryAfterHeader")
-            .and_then(|x| x.as_str())
-            .unwrap_or("")
-            .to_string(),
+        retry_after_header: at(v, path).get("retryAfterHeader").and_then(|x| x.as_str()).unwrap_or("").to_string(),
     }
 }
 
@@ -132,33 +112,13 @@ fn load() -> Spec {
     if text(&v, "format") != "xdefend-rules" || num(&v, "formatVersion") != 1.0 {
         panic!("xdefend: rules.json has a format this version does not read");
     }
-    let mut rules: Vec<(f64, RuleSpec)> = at(&v, "rules")
-        .as_array()
-        .expect("xdefend: rules.json rules")
-        .iter()
-        .map(|r| {
-            (
-                num(r, "order"),
-                RuleSpec {
-                    id: text(r, "id"),
-                    family: text(r, "family"),
-                    title: text(r, "title"),
-                },
-            )
-        })
-        .collect();
+    let mut rules: Vec<(f64, RuleSpec)> =
+        at(&v, "rules").as_array().expect("xdefend: rules.json rules").iter().map(|r| (num(r, "order"), RuleSpec { id: text(r, "id"), family: text(r, "family"), title: text(r, "title") })).collect();
     rules.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut patterns = HashMap::new();
-    for (name, p) in at(&v, "patterns")
-        .as_object()
-        .expect("xdefend: rules.json patterns")
-    {
+    for (name, p) in at(&v, "patterns").as_object().expect("xdefend: rules.json patterns") {
         let re2 = matches!(p.get("re2"), Some(JsValue::Bool(true)));
-        let src = if re2 {
-            p.get("portable")
-        } else {
-            p.get("re2Portable")
-        };
+        let src = if re2 { p.get("portable") } else { p.get("re2Portable") };
         if let Some(JsValue::Str(s)) = src {
             patterns.insert(name.clone(), s.clone());
         } else {
@@ -255,15 +215,11 @@ pub(crate) fn rust_regex(src: &str) -> String {
 }
 
 pub(crate) fn compile(src: &str) -> Regex {
-    Regex::new(&rust_regex(src))
-        .unwrap_or_else(|e| panic!("xdefend: pattern does not compile: {}", e))
+    Regex::new(&rust_regex(src)).unwrap_or_else(|e| panic!("xdefend: pattern does not compile: {}", e))
 }
 
 fn pattern(name: &str, anchored: bool) -> Regex {
-    let src = spec()
-        .patterns
-        .get(name)
-        .unwrap_or_else(|| panic!("xdefend: rules.json has no pattern {}", name));
+    let src = spec().patterns.get(name).unwrap_or_else(|| panic!("xdefend: rules.json has no pattern {}", name));
     if src.is_empty() {
         panic!("xdefend: pattern {} has no regex route", name);
     }

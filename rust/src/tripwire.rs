@@ -46,11 +46,7 @@ pub struct ResponseTripwire {
 pub(crate) const MARKER_MIN: usize = 8;
 pub(crate) const MARKER_MAX: usize = 512;
 pub(crate) const MARKER_COUNT: usize = 256;
-const MAX_SCAN: crate::spec::Clamp = crate::spec::Clamp {
-    default: 65536.0,
-    min: 256.0,
-    max: 262144.0,
-};
+const MAX_SCAN: crate::spec::Clamp = crate::spec::Clamp { default: 65536.0, min: 256.0, max: 262144.0 };
 
 pub(crate) struct TripConfig {
     pub markers: Vec<String>,
@@ -62,10 +58,7 @@ pub(crate) fn parse(rt: Option<&ResponseTripwire>) -> Option<TripConfig> {
     let rt = rt?;
     match rt.on_timeout.as_deref() {
         None | Some("open") | Some("closed") => {}
-        Some(t) => panic!(
-            "live guard: responseTripwire.onTimeout must be \"open\" or \"closed\" (got {:?})",
-            t.chars().take(30).collect::<String>()
-        ),
+        Some(t) => panic!("live guard: responseTripwire.onTimeout must be \"open\" or \"closed\" (got {:?})", t.chars().take(30).collect::<String>()),
     }
     if rt.markers.is_empty() {
         return None;
@@ -83,10 +76,7 @@ pub(crate) fn parse(rt: Option<&ResponseTripwire>) -> Option<TripConfig> {
     if keep.is_empty() {
         panic!("live guard: responseTripwire.markers had no usable marker (each must be a string of 8-512 characters)");
     }
-    Some(TripConfig {
-        markers: keep,
-        max_scan: crate::clamp_opt(rt.max_scan, MAX_SCAN).floor() as usize,
-    })
+    Some(TripConfig { markers: keep, max_scan: crate::clamp_opt(rt.max_scan, MAX_SCAN).floor() as usize })
 }
 
 /// The charset a response body is scanned in, besides UTF-8.
@@ -115,16 +105,11 @@ pub(crate) fn charset_of(ct: &str) -> Result<Charset, String> {
         let v = v.trim().trim_matches('"').trim().to_ascii_lowercase();
         return match v.as_str() {
             "" | "utf-8" | "utf8" | "unicode-1-1-utf-8" | "us-ascii" | "ascii" => Ok(Charset::Utf8),
-            "windows-1252" | "cp1252" | "x-cp1252" | "iso-8859-1" | "iso8859-1" | "iso_8859-1"
-            | "iso-ir-100" | "latin1" | "latin-1" | "l1" | "cp819" | "ibm819" => {
-                Ok(Charset::Win1252)
-            }
+            "windows-1252" | "cp1252" | "x-cp1252" | "iso-8859-1" | "iso8859-1" | "iso_8859-1" | "iso-ir-100" | "latin1" | "latin-1" | "l1" | "cp819" | "ibm819" => Ok(Charset::Win1252),
             // an explicit utf-16le is read little-endian only; every other UTF-16LE label both ways (guard.js); a
             // byte-order mark overrides either
             "utf-16le" => Ok(Charset::Utf16Le),
-            "utf-16" | "unicode" | "ucs-2" | "csunicode" | "iso-10646-ucs-2" | "unicodefeff" => {
-                Ok(Charset::Utf16Both)
-            }
+            "utf-16" | "unicode" | "ucs-2" | "csunicode" | "iso-10646-ucs-2" | "unicodefeff" => Ok(Charset::Utf16Both),
             "utf-16be" | "unicodefffe" => Ok(Charset::Utf16Be),
             _ => Err(v.chars().take(40).collect()),
         };
@@ -133,8 +118,7 @@ pub(crate) fn charset_of(ct: &str) -> Result<Charset, String> {
 }
 
 const W1252: [u16; 32] = [
-    0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039,
-    0x0152, 0x008D, 0x017D, 0x008F, 0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+    0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F, 0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
     0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178,
 ];
 
@@ -149,16 +133,7 @@ fn decode(b: &[u8], cs: Charset) -> Vec<String> {
 fn decode1(b: &[u8], cs: Charset) -> String {
     match cs {
         Charset::Utf8 | Charset::Utf16Both => String::from_utf8_lossy(b).into_owned(),
-        Charset::Win1252 => b
-            .iter()
-            .map(|&c| {
-                if (0x80..0xA0).contains(&c) {
-                    char::from_u32(W1252[(c - 0x80) as usize] as u32).unwrap_or('\u{FFFD}')
-                } else {
-                    c as char
-                }
-            })
-            .collect(),
+        Charset::Win1252 => b.iter().map(|&c| if (0x80..0xA0).contains(&c) { char::from_u32(W1252[(c - 0x80) as usize] as u32).unwrap_or('\u{FFFD}') } else { c as char }).collect(),
         Charset::Utf16Le | Charset::Utf16Be => {
             let (mut le, mut b) = (cs == Charset::Utf16Le, b);
             if b.len() >= 2 && (b[..2] == [0xFF, 0xFE] || b[..2] == [0xFE, 0xFF]) {
@@ -196,11 +171,7 @@ fn bom_reading(b: &[u8]) -> Option<String> {
                     if p.len() < 4 {
                         return '\u{FFFD}';
                     }
-                    let u = if le {
-                        u32::from_le_bytes([p[0], p[1], p[2], p[3]])
-                    } else {
-                        u32::from_be_bytes([p[0], p[1], p[2], p[3]])
-                    };
+                    let u = if le { u32::from_le_bytes([p[0], p[1], p[2], p[3]]) } else { u32::from_be_bytes([p[0], p[1], p[2], p[3]]) };
                     char::from_u32(u).unwrap_or('\u{FFFD}')
                 })
                 .collect(),
@@ -225,20 +196,12 @@ fn count(buf: &[u8], cap: usize, markers: &[String], cs: Charset) -> usize {
     if let Some(b) = bom_reading(head) {
         alt.push(b);
     }
-    markers
-        .iter()
-        .filter(|m| text.contains(m.as_str()) || alt.iter().any(|a| a.contains(m.as_str())))
-        .count()
+    markers.iter().filter(|m| text.contains(m.as_str()) || alt.iter().any(|a| a.contains(m.as_str()))).count()
 }
 
 /// The response headers that hand the body to the front server (nginx, Apache, LiteSpeed, lighttpd).
 #[cfg_attr(not(any(feature = "tower", feature = "actix")), allow(dead_code))]
-pub(crate) const OFFLOAD: [&str; 4] = [
-    "x-accel-redirect",
-    "x-sendfile",
-    "x-litespeed-location",
-    "x-lighttpd-send-file",
-];
+pub(crate) const OFFLOAD: [&str; 4] = ["x-accel-redirect", "x-sendfile", "x-litespeed-location", "x-lighttpd-send-file"];
 
 /// An Accept header without any charset parameter (guard.js tripStripAcceptCharset): media ranges and their parameters
 /// parsed quoted-string aware, every parameter NAMED charset dropped, the rest re-serialised; if "charset" still appears
@@ -246,23 +209,13 @@ pub(crate) const OFFLOAD: [&str; 4] = [
 pub fn strip_accept_charset(acc: &str) -> String {
     let mut ranges: Vec<String> = Vec::new();
     for r in split_unquoted(acc, ',') {
-        let mut parts = split_unquoted(&r, ';')
-            .into_iter()
-            .map(|p| p.trim().to_string());
+        let mut parts = split_unquoted(&r, ';').into_iter().map(|p| p.trim().to_string());
         let media = match parts.next() {
             Some(m) if !m.is_empty() => m,
             _ => continue,
         };
         let mut out = vec![media];
-        out.extend(parts.filter(|p| {
-            !p.is_empty()
-                && !p
-                    .split('=')
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .eq_ignore_ascii_case("charset")
-        }));
+        out.extend(parts.filter(|p| !p.is_empty() && !p.split('=').next().unwrap_or("").trim().eq_ignore_ascii_case("charset")));
         ranges.push(out.join(";"));
     }
     let out = ranges.join(", ");
@@ -321,9 +274,7 @@ pub(crate) fn encoded_as<'a>(values: impl Iterator<Item = &'a [u8]>) -> Option<S
 /// text/event-stream (a block-mode stream that goes live, still counted)
 pub(crate) fn event_stream(ct: &str) -> bool {
     let t = ct.trim_start();
-    t.len() >= 17
-        && t[..17].eq_ignore_ascii_case("text/event-stream")
-        && !t[17..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+    t.len() >= 17 && t[..17].eq_ignore_ascii_case("text/event-stream") && !t[17..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
 }
 
 impl XDefend {
@@ -340,9 +291,7 @@ impl XDefend {
         match catch_unwind(AssertUnwindSafe(|| count(buf, t.max_scan, &t.markers, cs))) {
             Ok(n) => n,
             Err(_) => {
-                self.on_error(
-                    "xdefend: response tripwire: panic while scanning (the response was delivered)",
-                );
+                self.on_error("xdefend: response tripwire: panic while scanning (the response was delivered)");
                 0
             }
         }
@@ -350,15 +299,7 @@ impl XDefend {
 
     /// a response_tripwire event: action "blocked" or "observed", ref = the count of distinct markers found
     pub(crate) fn trip_event(&self, info: &Info, action: &str, n: usize) {
-        self.emit(|| {
-            self.build_event(
-                "response_tripwire",
-                action,
-                None,
-                Some(&n.to_string()),
-                info,
-            )
-        });
+        self.emit(|| self.build_event("response_tripwire", action, None, Some(&n.to_string()), info));
         // as guard.js emitTripTasks: the reporter gets it too, with the minimal rule-match fields (never a marker or
         // body); not_scannable stays local
         self.report("response.tripwire", action, info);
@@ -388,7 +329,8 @@ pub(crate) fn charset_warning(name: &str) -> String {
 }
 
 pub(crate) fn partial_warning() -> String {
-    "response tripwire: a 206 / Content-Range partial response was delivered with only the part seen scanned (a marker may be split across ranges; each such response gets a not_scannable event)".to_string()
+    "response tripwire: a 206 / Content-Range partial response was delivered with only the part seen scanned (a marker may be split across ranges; each such response gets a not_scannable event)"
+        .to_string()
 }
 
 #[cfg_attr(not(any(feature = "tower", feature = "actix")), allow(dead_code))]
@@ -414,20 +356,8 @@ pub(crate) struct Counter {
 }
 
 impl Counter {
-    pub(crate) fn new(
-        g: Arc<XDefend>,
-        info: Info,
-        cs: Charset,
-        flag: Option<(&'static str, String)>,
-    ) -> Counter {
-        Counter {
-            g,
-            info,
-            cs,
-            buf: Vec::new(),
-            reported: false,
-            flag,
-        }
+    pub(crate) fn new(g: Arc<XDefend>, info: Info, cs: Charset, flag: Option<(&'static str, String)>) -> Counter {
+        Counter { g, info, cs, buf: Vec::new(), reported: false, flag }
     }
 
     pub(crate) fn note(&mut self, d: &[u8]) {
@@ -472,10 +402,7 @@ pub(crate) use tower_body::respond;
 
 #[cfg(feature = "tower")]
 mod tower_body {
-    use super::{
-        charset_of, charset_warning, encoded_as, event_stream, not_scannable_warning,
-        offload_warning, partial_warning, Counter, OFFLOAD,
-    };
+    use super::{charset_of, charset_warning, encoded_as, event_stream, not_scannable_warning, offload_warning, partial_warning, Counter, OFFLOAD};
     use crate::{Info, XDefend};
     use bytes::Bytes;
     use http::{HeaderValue, Response, StatusCode};
@@ -508,26 +435,18 @@ mod tower_body {
         }
     }
 
-    impl<E: Into<BoxError> + Send + Sync + 'static> ResponseBody
-        for http_body_util::combinators::BoxBody<Bytes, E>
-    {
+    impl<E: Into<BoxError> + Send + Sync + 'static> ResponseBody for http_body_util::combinators::BoxBody<Bytes, E> {
         fn from_text(text: String) -> Self {
-            http_body_util::Full::new(Bytes::from(text))
-                .map_err(|e: std::convert::Infallible| match e {})
-                .boxed()
+            http_body_util::Full::new(Bytes::from(text)).map_err(|e: std::convert::Infallible| match e {}).boxed()
         }
         fn from_trip(body: TripBody<Self>) -> Self {
             http_body_util::combinators::BoxBody::new(body)
         }
     }
 
-    impl<E: Into<BoxError> + Send + 'static> ResponseBody
-        for http_body_util::combinators::UnsyncBoxBody<Bytes, E>
-    {
+    impl<E: Into<BoxError> + Send + 'static> ResponseBody for http_body_util::combinators::UnsyncBoxBody<Bytes, E> {
         fn from_text(text: String) -> Self {
-            http_body_util::Full::new(Bytes::from(text))
-                .map_err(|e: std::convert::Infallible| match e {})
-                .boxed_unsync()
+            http_body_util::Full::new(Bytes::from(text)).map_err(|e: std::convert::Infallible| match e {}).boxed_unsync()
         }
         fn from_trip(body: TripBody<Self>) -> Self {
             http_body_util::combinators::UnsyncBoxBody::new(body)
@@ -561,10 +480,7 @@ mod tower_body {
         type Data = Bytes;
         type Error = B::Error;
 
-        fn poll_frame(
-            self: Pin<&mut Self>,
-            cx: &mut Context<'_>,
-        ) -> Poll<Option<Result<Frame<Bytes>, B::Error>>> {
+        fn poll_frame(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, B::Error>>> {
             let this = self.get_mut();
             if let Some(f) = this.held.pop_front() {
                 this.sent += f.data_ref().map(|d| d.len() as u64).unwrap_or(0);
@@ -605,9 +521,7 @@ mod tower_body {
         }
 
         fn is_end_stream(&self) -> bool {
-            self.held.is_empty()
-                && self.err.is_none()
-                && self.rest.as_ref().map_or(true, |r| r.is_end_stream())
+            self.held.is_empty() && self.err.is_none() && self.rest.as_ref().map_or(true, |r| r.is_end_stream())
         }
 
         fn size_hint(&self) -> SizeHint {
@@ -624,50 +538,24 @@ mod tower_body {
                         out
                     }
                 },
-                None => self
-                    .rest
-                    .as_ref()
-                    .map(|r| r.size_hint())
-                    .unwrap_or_else(|| SizeHint::with_exact(0)),
+                None => self.rest.as_ref().map(|r| r.size_hint()).unwrap_or_else(|| SizeHint::with_exact(0)),
             }
         }
     }
 
     fn header_text(h: &http::HeaderMap, name: http::header::HeaderName) -> String {
-        h.get_all(name)
-            .iter()
-            .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
-            .collect::<Vec<_>>()
-            .join(", ")
+        h.get_all(name).iter().map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned()).collect::<Vec<_>>().join(", ")
     }
 
     /// The tripwire over one response of the inner service (`info` = the request, for the event).
-    pub(crate) async fn respond<R: ResponseBody>(
-        g: Arc<XDefend>,
-        info: Info,
-        block: bool,
-        res: Response<R>,
-    ) -> Response<R> {
+    pub(crate) async fn respond<R: ResponseBody>(g: Arc<XDefend>, info: Info, block: bool, res: Response<R>) -> Response<R> {
         if res.status() == StatusCode::SWITCHING_PROTOCOLS {
             // an upgrade (WebSocket): what follows is the upgraded connection, never this body
-            g.trip_not_scannable(
-                &info,
-                "upgrade",
-                &not_scannable_warning("an upgraded connection"),
-            );
+            g.trip_not_scannable(&info, "upgrade", &not_scannable_warning("an upgraded connection"));
             return res;
         }
-        if let Some(enc) = encoded_as(
-            res.headers()
-                .get_all(http::header::CONTENT_ENCODING)
-                .iter()
-                .map(|v| v.as_bytes()),
-        ) {
-            g.trip_not_scannable(
-                &info,
-                "encoding",
-                &not_scannable_warning(&format!("{}-encoded", enc)),
-            );
+        if let Some(enc) = encoded_as(res.headers().get_all(http::header::CONTENT_ENCODING).iter().map(|v| v.as_bytes())) {
+            g.trip_not_scannable(&info, "encoding", &not_scannable_warning(&format!("{}-encoded", enc)));
             return res;
         }
         let ct = header_text(res.headers(), http::header::CONTENT_TYPE);
@@ -675,22 +563,13 @@ mod tower_body {
         // gets a not_scannable event, as does a clean 206 / Content-Range partial body (guard.js)
         let (cs, flag) = match charset_of(&ct) {
             Ok(cs) => (cs, None),
-            Err(name) => (
-                super::Charset::Utf8,
-                Some(("charset", charset_warning(&name))),
-            ),
+            Err(name) => (super::Charset::Utf8, Some(("charset", charset_warning(&name)))),
         };
-        let partial = res.status() == StatusCode::PARTIAL_CONTENT
-            || res.headers().contains_key(http::header::CONTENT_RANGE);
+        let partial = res.status() == StatusCode::PARTIAL_CONTENT || res.headers().contains_key(http::header::CONTENT_RANGE);
         let flag = flag.or_else(|| partial.then(|| ("partial", partial_warning())));
         // an offload header (non-empty): the file the front server sends is never seen, so one not_scannable "offload"
         // event (instead of a charset / partial one) unless a marker in the body the guard holds gets it refused
-        let offload = OFFLOAD.iter().any(|h| {
-            res.headers()
-                .get_all(*h)
-                .iter()
-                .any(|v| !String::from_utf8_lossy(v.as_bytes()).trim().is_empty())
-        });
+        let offload = OFFLOAD.iter().any(|h| res.headers().get_all(*h).iter().any(|v| !String::from_utf8_lossy(v.as_bytes()).trim().is_empty()));
         let (parts, body) = res.into_parts();
         let mut body = Box::pin(body);
         if !block || event_stream(&ct) {
@@ -701,14 +580,7 @@ mod tower_body {
             } else {
                 flag
             };
-            let t = TripBody {
-                held: VecDeque::new(),
-                err: None,
-                rest: Some(body),
-                hint: None,
-                sent: 0,
-                counter: Some(Counter::new(g, info, cs, flag)),
-            };
+            let t = TripBody { held: VecDeque::new(), err: None, rest: Some(body), hint: None, sent: 0, counter: Some(Counter::new(g, info, cs, flag)) };
             return Response::from_parts(parts, R::from_trip(t));
         }
         // block mode: hold the frames until max_scan body bytes or the end (a trailer frame is held, never counted), then
@@ -747,8 +619,7 @@ mod tower_body {
             g.trip_event(&info, "blocked", n);
             let sp = crate::spec::spec();
             let mut r = Response::new(R::from_text(sp.blocked.text.clone()));
-            *r.status_mut() =
-                StatusCode::from_u16(sp.blocked.status).unwrap_or(StatusCode::FORBIDDEN);
+            *r.status_mut() = StatusCode::from_u16(sp.blocked.status).unwrap_or(StatusCode::FORBIDDEN);
             *r.version_mut() = parts.version;
             if let Ok(v) = HeaderValue::from_str(&sp.content_type) {
                 r.headers_mut().insert(http::header::CONTENT_TYPE, v);
@@ -763,16 +634,6 @@ mod tower_body {
             }
         }
         let rest = if ended { None } else { Some(body) };
-        Response::from_parts(
-            parts,
-            R::from_trip(TripBody {
-                held,
-                err,
-                rest,
-                hint: Some(hint),
-                sent: 0,
-                counter: None,
-            }),
-        )
+        Response::from_parts(parts, R::from_trip(TripBody { held, err, rest, hint: Some(hint), sent: 0, counter: None }))
     }
 }

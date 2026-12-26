@@ -34,8 +34,8 @@
 
 use crate::inspect::{Inspection, Replay, Report, RequestHead};
 use crate::multipart::multer_reader;
-pub use crate::tripwire::{ResponseBody, TripBody};
 use crate::{Info, Mode, Options, XDefend};
+pub use crate::tripwire::{ResponseBody, TripBody};
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, Request, Response, StatusCode};
 use http_body::{Body as HttpBody, Frame, SizeHint};
@@ -64,10 +64,7 @@ pub struct XDefendLayer {
 
 impl XDefendLayer {
     pub fn new(o: Options) -> XDefendLayer {
-        XDefendLayer {
-            guard: Arc::new(XDefend::new(o)),
-            ip_of: None,
-        }
+        XDefendLayer { guard: Arc::new(XDefend::new(o)), ip_of: None }
     }
     /// A layer around a guard you already hold (to read `sources()` or `is_blocked()` too).
     pub fn from_guard(guard: Arc<XDefend>) -> XDefendLayer {
@@ -76,10 +73,7 @@ impl XDefendLayer {
     /// Your own source-IP function. By default the peer is a `core::net::SocketAddr` in the request extensions, or
     /// (feature `axum`) axum's `ConnectInfo<SocketAddr>` from `into_make_service_with_connect_info`; X-Forwarded-For
     /// is read only with `proxy_hops`.
-    pub fn ip_of(
-        mut self,
-        f: impl Fn(&http::request::Parts) -> Option<String> + Send + Sync + 'static,
-    ) -> XDefendLayer {
+    pub fn ip_of(mut self, f: impl Fn(&http::request::Parts) -> Option<String> + Send + Sync + 'static) -> XDefendLayer {
         self.ip_of = Some(Arc::new(f));
         self
     }
@@ -91,11 +85,7 @@ impl XDefendLayer {
 impl<S> tower_layer::Layer<S> for XDefendLayer {
     type Service = XDefendService<S>;
     fn layer(&self, inner: S) -> XDefendService<S> {
-        XDefendService {
-            inner,
-            guard: self.guard.clone(),
-            ip_of: self.ip_of.clone(),
-        }
+        XDefendService { inner, guard: self.guard.clone(), ip_of: self.ip_of.clone() }
     }
 }
 
@@ -123,16 +113,10 @@ where
     type Data = Bytes;
     type Error = BoxError;
 
-    fn poll_frame(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+    fn poll_frame(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
         let this = self.get_mut();
         if let Some(c) = this.replay.next_chunk() {
-            return Poll::Ready(Some(
-                c.map(|v| Frame::data(Bytes::from(v)))
-                    .map_err(|e| Box::new(e) as BoxError),
-            ));
+            return Poll::Ready(Some(c.map(|v| Frame::data(Bytes::from(v))).map_err(|e| Box::new(e) as BoxError)));
         }
         if let Some(e) = this.err.take() {
             this.rest = None;
@@ -153,11 +137,7 @@ where
     }
 
     fn is_end_stream(&self) -> bool {
-        self.replay.chunks.is_empty()
-            && self.replay.spool.is_none()
-            && self.err.is_none()
-            && self.rest.is_none()
-            && self.trailers.is_none()
+        self.replay.chunks.is_empty() && self.replay.spool.is_none() && self.err.is_none() && self.rest.is_none() && self.trailers.is_none()
     }
 
     fn size_hint(&self) -> SizeHint {
@@ -182,10 +162,7 @@ fn router_target(_: &http::request::Parts, _: &XDefend) -> Option<String> {
 /// axum's peer address from `into_make_service_with_connect_info::<SocketAddr>()`.
 #[cfg(feature = "axum")]
 fn connect_info(parts: &http::request::Parts) -> Option<String> {
-    parts
-        .extensions
-        .get::<axum::extract::ConnectInfo<core::net::SocketAddr>>()
-        .map(|c| c.0.ip().to_string())
+    parts.extensions.get::<axum::extract::ConnectInfo<core::net::SocketAddr>>().map(|c| c.0.ip().to_string())
 }
 
 #[cfg(not(feature = "axum"))]
@@ -194,30 +171,10 @@ fn connect_info(_: &http::request::Parts) -> Option<String> {
 }
 
 /// The head of a request as the guard reads it.
-pub(crate) fn head_of(
-    parts: &http::request::Parts,
-    has_body: bool,
-    ip_of: &Option<IpOf>,
-    guard: &XDefend,
-) -> RequestHead {
-    let target = router_target(parts, guard).unwrap_or_else(|| {
-        parts
-            .uri
-            .path_and_query()
-            .map(|p| p.as_str().to_string())
-            .unwrap_or_else(|| "/".into())
-    });
-    let headers = parts
-        .headers
-        .iter()
-        .map(|(k, v)| (k.as_str().to_string(), v.as_bytes().to_vec()))
-        .collect();
-    let peer = parts
-        .extensions
-        .get::<core::net::SocketAddr>()
-        .map(|a| a.ip().to_string())
-        .or_else(|| connect_info(parts))
-        .unwrap_or_default();
+pub(crate) fn head_of(parts: &http::request::Parts, has_body: bool, ip_of: &Option<IpOf>, guard: &XDefend) -> RequestHead {
+    let target = router_target(parts, guard).unwrap_or_else(|| parts.uri.path_and_query().map(|p| p.as_str().to_string()).unwrap_or_else(|| "/".into()));
+    let headers = parts.headers.iter().map(|(k, v)| (k.as_str().to_string(), v.as_bytes().to_vec())).collect();
+    let peer = parts.extensions.get::<core::net::SocketAddr>().map(|a| a.ip().to_string()).or_else(|| connect_info(parts)).unwrap_or_default();
     let ip = ip_of.as_ref().map(|f| {
         catch_unwind(AssertUnwindSafe(|| f(parts))).unwrap_or_else(|_| {
             guard.on_error("xdefend: ip_of: panic");
@@ -226,34 +183,20 @@ pub(crate) fn head_of(
     });
     // a panicking or empty ip_of: the request is still checked, without an IP (guard.js)
     let ip = ip.map(|x| x.unwrap_or_default());
-    RequestHead {
-        method: parts.method.as_str().to_string(),
-        target,
-        headers,
-        peer,
-        ip,
-        has_body,
-    }
+    RequestHead { method: parts.method.as_str().to_string(), target, headers, peer, ip, has_body }
 }
 
 fn answer<R>(r: crate::Response, make: impl FnOnce(String) -> R, close: bool) -> Response<R> {
     let mut res = Response::new(make(r.text));
     *res.status_mut() = StatusCode::from_u16(r.status).unwrap_or(StatusCode::FORBIDDEN);
-    res.headers_mut().insert(
-        http::header::CONTENT_TYPE,
-        HeaderValue::from_static("text/plain"),
-    );
+    res.headers_mut().insert(http::header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
     for (k, v) in r.headers {
-        if let (Ok(k), Ok(v)) = (
-            http::header::HeaderName::from_bytes(k.as_bytes()),
-            HeaderValue::from_str(&v),
-        ) {
+        if let (Ok(k), Ok(v)) = (http::header::HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_str(&v)) {
             res.headers_mut().insert(k, v);
         }
     }
     if close {
-        res.headers_mut()
-            .insert(http::header::CONNECTION, HeaderValue::from_static("close"));
+        res.headers_mut().insert(http::header::CONNECTION, HeaderValue::from_static("close"));
     }
     res
 }
@@ -278,8 +221,7 @@ where
     let has_body = !body.is_end_stream();
     let head = head_of(&parts, has_body, ip_of, guard);
     let mut ins = Inspection::new(guard.clone(), head, Some(multer_reader));
-    let (mut ended, mut err, mut trailers): (bool, Option<BoxError>, Option<HeaderMap>) =
-        (!has_body, None, None);
+    let (mut ended, mut err, mut trailers): (bool, Option<BoxError>, Option<HeaderMap>) = (!has_body, None, None);
     if ins.wants_body() {
         loop {
             match body.frame().await {
@@ -307,11 +249,7 @@ where
         }
     }
     let (decision, report) = ins.finish(ended, err.is_some());
-    let tarpit = if decision.tarpit {
-        Some(ins.tarpit_wait())
-    } else {
-        None
-    };
+    let tarpit = if decision.tarpit { Some(ins.tarpit_wait()) } else { None };
     if let Some(r) = decision.respond {
         drop(ins);
         // TARPIT (contain on): a decoy route's 404 / an already-blocked source's 403 goes out after one bounded wait; a
@@ -353,43 +291,18 @@ where
         parts.headers.remove(http::header::RANGE);
         parts.headers.remove(http::header::IF_RANGE);
         parts.headers.remove(http::header::ACCEPT_CHARSET);
-        parts.headers.insert(
-            http::header::ACCEPT_ENCODING,
-            HeaderValue::from_static("identity"),
-        );
+        parts.headers.insert(http::header::ACCEPT_ENCODING, HeaderValue::from_static("identity"));
         // no charset parameter in Accept (a body in an odd charset could hide a marker)
-        let acc: Vec<String> = parts
-            .headers
-            .get_all(http::header::ACCEPT)
-            .iter()
-            .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
-            .collect();
-        if acc
-            .iter()
-            .any(|a| a.to_ascii_lowercase().contains("charset"))
-        {
-            if let Ok(v) =
-                HeaderValue::from_str(&crate::tripwire::strip_accept_charset(&acc.join(", ")))
-            {
+        let acc: Vec<String> = parts.headers.get_all(http::header::ACCEPT).iter().map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned()).collect();
+        if acc.iter().any(|a| a.to_ascii_lowercase().contains("charset")) {
+            if let Ok(v) = HeaderValue::from_str(&crate::tripwire::strip_accept_charset(&acc.join(", "))) {
                 parts.headers.insert(http::header::ACCEPT, v);
             }
         }
     }
     let replay = ins.into_replay();
-    let rest = if ended || err.is_some() {
-        None
-    } else {
-        Some(body)
-    };
-    let mut req = Request::from_parts(
-        parts,
-        ReplayBody {
-            replay,
-            err,
-            rest,
-            trailers,
-        },
-    );
+    let rest = if ended || err.is_some() { None } else { Some(body) };
+    let mut req = Request::from_parts(parts, ReplayBody { replay, err, rest, trailers });
     req.extensions_mut().insert::<Report>(report);
     Pre::Pass(Box::new(req), trip)
 }
@@ -401,10 +314,7 @@ const PLAIN_TRIP_WARNING: &str = "response tripwire: this layer was built with X
 /// `XDefendLayer::tripwire` for the scan).
 impl<S, B, R> tower_service::Service<Request<B>> for XDefendService<S>
 where
-    S: tower_service::Service<Request<ReplayBody<B>>, Response = Response<R>>
-        + Clone
-        + Send
-        + 'static,
+    S: tower_service::Service<Request<ReplayBody<B>>, Response = Response<R>> + Clone + Send + 'static,
     S::Future: Send + 'static,
     S::Error: Send + 'static,
     B: HttpBody<Data = Bytes> + Send + 'static,
@@ -456,10 +366,7 @@ impl XDefendTripLayer {
         XDefendLayer::from_guard(guard).tripwire()
     }
     /// Your own source-IP function (see `XDefendLayer::ip_of`).
-    pub fn ip_of(
-        mut self,
-        f: impl Fn(&http::request::Parts) -> Option<String> + Send + Sync + 'static,
-    ) -> XDefendTripLayer {
+    pub fn ip_of(mut self, f: impl Fn(&http::request::Parts) -> Option<String> + Send + Sync + 'static) -> XDefendTripLayer {
         self.ip_of = Some(Arc::new(f));
         self
     }
@@ -473,21 +380,14 @@ impl XDefendLayer {
     /// response body type must be a `ResponseBody`: axum's `Body` (feature `axum`), or http-body-util's `BoxBody` /
     /// `UnsyncBoxBody` with `Bytes` data.
     pub fn tripwire(self) -> XDefendTripLayer {
-        XDefendTripLayer {
-            guard: self.guard,
-            ip_of: self.ip_of,
-        }
+        XDefendTripLayer { guard: self.guard, ip_of: self.ip_of }
     }
 }
 
 impl<S> tower_layer::Layer<S> for XDefendTripLayer {
     type Service = XDefendTripService<S>;
     fn layer(&self, inner: S) -> XDefendTripService<S> {
-        XDefendTripService {
-            inner,
-            guard: self.guard.clone(),
-            ip_of: self.ip_of.clone(),
-        }
+        XDefendTripService { inner, guard: self.guard.clone(), ip_of: self.ip_of.clone() }
     }
 }
 
@@ -501,10 +401,7 @@ pub struct XDefendTripService<S> {
 
 impl<S, B, R> tower_service::Service<Request<B>> for XDefendTripService<S>
 where
-    S: tower_service::Service<Request<ReplayBody<B>>, Response = Response<R>>
-        + Clone
-        + Send
-        + 'static,
+    S: tower_service::Service<Request<ReplayBody<B>>, Response = Response<R>> + Clone + Send + 'static,
     S::Future: Send + 'static,
     S::Error: Send + 'static,
     B: HttpBody<Data = Bytes> + Send + 'static,

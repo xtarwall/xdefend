@@ -183,27 +183,16 @@ impl ConsoleShared {
             slam_on,
             slam_case,
             toggles: spec().console_toggles.iter().cloned().collect(),
-            known: crate::rules::all_rules()
-                .iter()
-                .map(|r| r.id.clone())
-                .collect(),
+            known: crate::rules::all_rules().iter().map(|r| r.id.clone()).collect(),
             state: Mutex::new(Arc::new(ConsoleState::default())),
             apply_mu: Mutex::new(()),
-            seen: Mutex::new(Seen {
-                slam_seen: HashSet::new(),
-                slam_warned: HashSet::new(),
-                trap: OMap::new(),
-                trap_drops: 0,
-                trap_drop_at: 0.0,
-            }),
+            seen: Mutex::new(Seen { slam_seen: HashSet::new(), slam_warned: HashSet::new(), trap: OMap::new(), trap_drops: 0, trap_drop_at: 0.0 }),
             reporter,
         }
     }
 
     pub(crate) fn sink(self: &Arc<Self>) -> Sink {
-        Sink {
-            shared: Arc::downgrade(self),
-        }
+        Sink { shared: Arc::downgrade(self) }
     }
 
     pub(crate) fn on_error(&self, e: &str) {
@@ -239,12 +228,7 @@ impl ConsoleShared {
             }
         }
         if let Some(JsValue::Arr(d)) = j.get("disable") {
-            off = d
-                .iter()
-                .filter_map(|x| x.as_str())
-                .filter(|s| self.toggles.contains(*s))
-                .map(String::from)
-                .collect();
+            off = d.iter().filter_map(|x| x.as_str()).filter(|s| self.toggles.contains(*s)).map(String::from).collect();
         }
         if let Some(JsValue::Arr(b)) = j.get("block") {
             let ms = js_clamp(j.get("blockSeconds"), spec().console_block_seconds) * 1000.0;
@@ -261,10 +245,7 @@ impl ConsoleShared {
             }
             if refused > 0 {
                 // reported once, after the lock: a slow or re-entrant on_error never stalls requests
-                self.on_error(&format!(
-                    "live guard: block table full of longer blocks; {} console blocks not added",
-                    refused
-                ));
+                self.on_error(&format!("live guard: block table full of longer blocks; {} console blocks not added", refused));
             }
         }
         let mut fresh: Vec<SlamEntry> = Vec::new();
@@ -290,12 +271,7 @@ impl ConsoleShared {
         *lock(&self.state) = Arc::new(ConsoleState { mode, off, slams });
         drop(_one);
         for s in fresh {
-            self.trap_event(
-                "rule_slammed",
-                &Info::default(),
-                s.path.clone(),
-                Some(s.id.clone()),
-            );
+            self.trap_event("rule_slammed", &Info::default(), s.path.clone(), Some(s.id.clone()));
         }
     }
 
@@ -333,11 +309,7 @@ impl ConsoleShared {
             }
             if prev.is_none() && seen.trap.len() >= TRAP_SOURCES {
                 let first = seen.trap.first_key();
-                let first_at = first
-                    .as_ref()
-                    .and_then(|f| seen.trap.get(f))
-                    .map(|s| s.at)
-                    .unwrap_or(f64::NEG_INFINITY);
+                let first_at = first.as_ref().and_then(|f| seen.trap.get(f)).map(|s| s.at).unwrap_or(f64::NEG_INFINITY);
                 if t - first_at < TRAP_COALESCE_MS {
                     // counted, and told at most once a second: never one on_error per dropped event on the request path
                     seen.trap_drops += 1;
@@ -349,10 +321,7 @@ impl ConsoleShared {
                     }
                     drop(seen);
                     if n > 0 {
-                        self.on_error(&format!(
-                            "live guard: too many trap sources this minute; {} trap events dropped",
-                            n
-                        ));
+                        self.on_error(&format!("live guard: too many trap sources this minute; {} trap events dropped", n));
                     }
                     return;
                 }
@@ -465,11 +434,7 @@ pub fn slam_path(p: &str, case_sensitive: bool) -> Option<String> {
     if js_len(p) < 2 || js_len(p) > 256 || !p.starts_with('/') || p.chars().any(bad) {
         return None;
     }
-    let info = Info {
-        method: "GET".into(),
-        url: p.to_string(),
-        ..Default::default()
-    };
+    let info = Info { method: "GET".into(), url: p.to_string(), ..Default::default() };
     let n = new_ctx(&info, false, 0).path;
     let c = canon_path(&n, case_sensitive);
     if js_len(&c) >= 2 && c.starts_with('/') && !c.chars().any(|ch| ch == '*' || is_js_space(ch)) {
@@ -495,12 +460,7 @@ fn is_slam_method(m: &str) -> bool {
 /// parseSlams: the slam list of a verified answer bounded again: at most 100, uuid ids, a known rule id and/or a
 /// refused-if-broad path, the one method proven (HEAD read as GET), 1 s .. a day. An entry with anything wrong is
 /// dropped whole.
-pub(crate) fn parse_slams(
-    list: &[JsValue],
-    t: f64,
-    case_sensitive: bool,
-    known: &HashSet<String>,
-) -> Vec<SlamEntry> {
+pub(crate) fn parse_slams(list: &[JsValue], t: f64, case_sensitive: bool, known: &HashSet<String>) -> Vec<SlamEntry> {
     let mut out = Vec::new();
     for x in list.iter().take(SLAM_MAX) {
         if !matches!(x, JsValue::Obj(_)) {
@@ -510,14 +470,7 @@ pub(crate) fn parse_slams(
             Some(JsValue::Str(s)) if is_uuid(s) => s.clone(),
             _ => continue,
         };
-        let ms = js_clamp(
-            x.get("seconds"),
-            crate::spec::Clamp {
-                default: 0.0,
-                min: 0.0,
-                max: 86400.0,
-            },
-        ) * 1000.0;
+        let ms = js_clamp(x.get("seconds"), crate::spec::Clamp { default: 0.0, min: 0.0, max: 86400.0 }) * 1000.0;
         if ms.is_nan() || ms <= 0.0 {
             continue;
         }
@@ -528,16 +481,10 @@ pub(crate) fn parse_slams(
             _ => String::new(),
         };
         let (path, raw_path) = match pv {
-            Some(JsValue::Str(p)) => (
-                slam_path(p, case_sensitive).unwrap_or_default(),
-                Some(p.as_str()),
-            ),
+            Some(JsValue::Str(p)) => (slam_path(p, case_sensitive).unwrap_or_default(), Some(p.as_str())),
             _ => (String::new(), None),
         };
-        if (rv.is_some() && rule_id.is_empty())
-            || (pv.is_some() && path.is_empty())
-            || (rule_id.is_empty() && path.is_empty())
-        {
+        if (rv.is_some() && rule_id.is_empty()) || (pv.is_some() && path.is_empty()) || (rule_id.is_empty() && path.is_empty()) {
             continue;
         }
         let mut m = match x.get("method") {
@@ -548,19 +495,10 @@ pub(crate) fn parse_slams(
             m = "GET".into();
         }
         let folds = match raw_path {
-            Some(p) if !path.is_empty() => {
-                slam_folds(&slam_path(p, true).unwrap_or_default(), case_sensitive)
-            }
+            Some(p) if !path.is_empty() => slam_folds(&slam_path(p, true).unwrap_or_default(), case_sensitive),
             _ => Vec::new(),
         };
-        out.push(SlamEntry {
-            id,
-            path,
-            method: m,
-            rule_id,
-            until: t + ms,
-            folds,
-        });
+        out.push(SlamEntry { id, path, method: m, rule_id, until: t + ms, folds });
     }
     out
 }
@@ -621,11 +559,7 @@ pub(crate) fn slam_folds(p: &str, case_sensitive: bool) -> Vec<String> {
         let l = p.to_ascii_lowercase();
         return vec![l.clone(), l.clone(), l];
     }
-    vec![
-        js_lower(p),
-        p.chars().map(simple_lower).collect(),
-        p.chars().map(|c| simple_lower(simple_upper(c))).collect(),
-    ]
+    vec![js_lower(p), p.chars().map(simple_lower).collect(), p.chars().map(|c| simple_lower(simple_upper(c))).collect()]
 }
 
 /// The case-preserved readings (R1, R2) of an already percent-decoded request path.
@@ -698,11 +632,7 @@ pub(crate) fn cut_raw_params(raw: &str) -> String {
 
 /// The raw path of a request target: absolute form resolved, query and fragment cut, never decoded.
 pub(crate) fn raw_path_of(url: &str) -> String {
-    let mut raw = if url.is_empty() {
-        "/".to_string()
-    } else {
-        url.to_string()
-    };
+    let mut raw = if url.is_empty() { "/".to_string() } else { url.to_string() };
     if is_absolute_target(&raw) {
         raw = absolute_path_search(&raw);
     }
@@ -757,10 +687,7 @@ pub(crate) fn event_path(p: &str) -> String {
 /// encoded ';', decoded, any decoded ';' cut too, then event_path. A jsessionid or other path parameter never leaves
 /// the server ("/a;token=x%2FS3CR3T/.env" is "/a/.env"); the local on_event feed keeps the decoded request path.
 pub(crate) fn report_path(url: &str) -> String {
-    let dec = lenient_decode(&cut_raw_params(&js_slice(
-        &raw_path_of(url),
-        spec().path_max,
-    )));
+    let dec = lenient_decode(&cut_raw_params(&js_slice(&raw_path_of(url), spec().path_max)));
     let cut: Vec<&str> = dec
         .split('/')
         .map(|s| match s.find(';') {
@@ -775,10 +702,7 @@ pub(crate) fn report_path(url: &str) -> String {
 /// target carries a path parameter, the raw `;params` readings (a slam only ever denies more, so the union is compared).
 pub(crate) fn slam_request_forms(p: &str, url: &str, case_sensitive: bool) -> Vec<Vec<String>> {
     let mut rd = slam_readings(p);
-    for rr in [slam_raw_reading(url), slam_literal_reading(url)]
-        .into_iter()
-        .flatten()
-    {
+    for rr in [slam_raw_reading(url), slam_literal_reading(url)].into_iter().flatten() {
         for r in slam_readings(&rr) {
             if !rd.contains(&r) {
                 rd.push(r);
@@ -790,9 +714,7 @@ pub(crate) fn slam_request_forms(p: &str, url: &str, case_sensitive: bool) -> Ve
 
 /// Whether a request (its readings x folds) reaches a slam's path under the same fold.
 pub(crate) fn slam_fold_hit(forms: &[Vec<String>], s: &SlamEntry) -> bool {
-    forms
-        .iter()
-        .any(|f| f.iter().enumerate().any(|(i, x)| s.folds.get(i) == Some(x)))
+    forms.iter().any(|f| f.iter().enumerate().any(|(i, x)| s.folds.get(i) == Some(x)))
 }
 
 pub(crate) fn slam_method_hit(s: &SlamEntry, m: &str) -> bool {
@@ -817,11 +739,7 @@ pub(crate) fn slam_unreadable(url: &str) -> bool {
 
 /// A raw query (absolute form handled, before decoding) longer than the query cap the rules read.
 pub(crate) fn slam_query_long(url: &str) -> bool {
-    let mut raw = if url.is_empty() {
-        "/".to_string()
-    } else {
-        url.to_string()
-    };
+    let mut raw = if url.is_empty() { "/".to_string() } else { url.to_string() };
     if is_absolute_target(&raw) {
         raw = absolute_path_search(&raw);
     }
@@ -874,11 +792,7 @@ pub(crate) fn slam_absolute_split(url: &str) -> bool {
 
 /// The rule ids slammed for THIS request: a rule-only entry for its one method; an entry with a path and a rule only
 /// when the path and the method match too.
-pub(crate) fn slam_rules_for(
-    method: &str,
-    lst: &[SlamEntry],
-    forms: &dyn Fn() -> Vec<Vec<String>>,
-) -> HashSet<String> {
+pub(crate) fn slam_rules_for(method: &str, lst: &[SlamEntry], forms: &dyn Fn() -> Vec<Vec<String>>) -> HashSet<String> {
     let m = method.to_uppercase();
     let mut out = HashSet::new();
     let mut f: Option<Vec<Vec<String>>> = None;
@@ -896,26 +810,13 @@ pub(crate) fn slam_rules_for(
 
 /// A PATH-ONLY slam whose path the request reaches under any reading and fold, with the slam's one method (HEAD hits
 /// a GET slam); EXACT, never the paths below it.
-pub(crate) fn slam_path_hit<'a>(
-    method: &str,
-    lst: &'a [SlamEntry],
-    forms: &dyn Fn() -> Vec<Vec<String>>,
-) -> Option<&'a SlamEntry> {
+pub(crate) fn slam_path_hit<'a>(method: &str, lst: &'a [SlamEntry], forms: &dyn Fn() -> Vec<Vec<String>>) -> Option<&'a SlamEntry> {
     let m = method.to_uppercase();
     let mut f: Option<Vec<Vec<String>>> = None;
-    lst.iter().find(|s| {
-        !s.path.is_empty()
-            && s.rule_id.is_empty()
-            && slam_method_hit(s, &m)
-            && slam_fold_hit(f.get_or_insert_with(forms), s)
-    })
+    lst.iter().find(|s| !s.path.is_empty() && s.rule_id.is_empty() && slam_method_hit(s, &m) && slam_fold_hit(f.get_or_insert_with(forms), s))
 }
 
 /// The rules the console switched off, in rule order.
 pub(crate) fn ordered_off(st: &ConsoleState) -> Vec<String> {
-    crate::rules::all_rules()
-        .iter()
-        .filter(|r| st.off.contains(&r.id))
-        .map(|r| r.id.clone())
-        .collect()
+    crate::rules::all_rules().iter().filter(|r| st.off.contains(&r.id)).map(|r| r.id.clone()).collect()
 }

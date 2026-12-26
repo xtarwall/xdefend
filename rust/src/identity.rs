@@ -75,9 +75,7 @@ impl IdentityKey {
         if secret.is_empty() {
             return Err(IdentityError::EmptySecret);
         }
-        Ok(IdentityKey {
-            secret: secret.as_bytes().to_vec(),
-        })
+        Ok(IdentityKey { secret: secret.as_bytes().to_vec() })
     }
 
     /// HMAC-SHA-256(secret, value) as lower-case hex. `value` must be non-empty.
@@ -85,10 +83,7 @@ impl IdentityKey {
         if value.is_empty() {
             return Err(IdentityError::EmptyValue);
         }
-        Ok(hmac_sha256(&self.secret, value.as_bytes())
-            .iter()
-            .map(|b| format!("{:02x}", b))
-            .collect())
+        Ok(hmac_sha256(&self.secret, value.as_bytes()).iter().map(|b| format!("{:02x}", b)).collect())
     }
 }
 
@@ -136,8 +131,5 @@ fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
 /// true when any token among the first IDENTITY_SCAN_CAP values is on the deny-set (guard.js identityHit): tested
 /// during the scan, stopping at the first hit; "" is skipped but counts toward the cap.
 pub(crate) fn identity_hit(tokens: &[String], deny: &HashSet<String>) -> bool {
-    tokens
-        .iter()
-        .take(IDENTITY_SCAN_CAP)
-        .any(|t| !t.is_empty() && deny.contains(t))
+    tokens.iter().take(IDENTITY_SCAN_CAP).any(|t| !t.is_empty() && deny.contains(t))
 }

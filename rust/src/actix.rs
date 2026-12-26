@@ -26,10 +26,7 @@
 //! (`.wrap(xdefend)` first, then `.wrap(Compress::default())`: actix runs the last wrap first).
 
 use crate::inspect::{Inspection, Replay, Report, RequestHead};
-use crate::tripwire::{
-    charset_of, charset_warning, encoded_as, event_stream, not_scannable_warning, offload_warning,
-    partial_warning, Counter, OFFLOAD,
-};
+use crate::tripwire::{charset_of, charset_warning, encoded_as, event_stream, not_scannable_warning, offload_warning, partial_warning, Counter, OFFLOAD};
 use crate::Info;
 use actix_web::body::{BodySize, BoxBody, EitherBody, MessageBody};
 use actix_web::dev::{forward_ready, Payload, Service, ServiceRequest, ServiceResponse, Transform};
@@ -42,8 +39,8 @@ use futures_util::stream::{self, StreamExt};
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::sync::Arc;
 
 const DRAIN_MAX: usize = 4 << 20;
 const DRAIN_FRAMES: usize = 1024;
@@ -66,9 +63,7 @@ pub struct XDefend {
 
 impl XDefend {
     pub fn new(o: crate::Options) -> XDefend {
-        XDefend {
-            guard: Arc::new(crate::XDefend::new(o)),
-        }
+        XDefend { guard: Arc::new(crate::XDefend::new(o)) }
     }
     pub fn from_guard(guard: Arc<crate::XDefend>) -> XDefend {
         XDefend { guard }
@@ -87,10 +82,7 @@ where
     type Future = Ready<Result<Self::Transform, Self::InitError>>;
 
     fn new_transform(&self, service: S) -> Self::Future {
-        ready(Ok(XDefendMiddleware {
-            service: Rc::new(service),
-            guard: self.guard.clone(),
-        }))
+        ready(Ok(XDefendMiddleware { service: Rc::new(service), guard: self.guard.clone() }))
     }
 }
 
@@ -100,14 +92,8 @@ pub struct XDefendMiddleware<S> {
     guard: Arc<crate::XDefend>,
 }
 
-fn replay_stream(
-    mut replay: Replay,
-) -> impl futures_util::Stream<Item = Result<Bytes, PayloadError>> {
-    stream::iter(std::iter::from_fn(move || {
-        replay
-            .next_chunk()
-            .map(|r| r.map(Bytes::from).map_err(PayloadError::Io))
-    }))
+fn replay_stream(mut replay: Replay) -> impl futures_util::Stream<Item = Result<Bytes, PayloadError>> {
+    stream::iter(std::iter::from_fn(move || replay.next_chunk().map(|r| r.map(Bytes::from).map_err(PayloadError::Io))))
 }
 
 impl<S, B> Service<ServiceRequest> for XDefendMiddleware<S>
@@ -125,29 +111,15 @@ where
         let service = self.service.clone();
         let guard = self.guard.clone();
         Box::pin(async move {
-            let headers: Vec<(String, Vec<u8>)> = req
-                .headers()
-                .iter()
-                .map(|(k, v)| (k.as_str().to_string(), v.as_bytes().to_vec()))
-                .collect();
+            let headers: Vec<(String, Vec<u8>)> = req.headers().iter().map(|(k, v)| (k.as_str().to_string(), v.as_bytes().to_vec())).collect();
             let mut payload = req.take_payload();
             // from the payload: an HTTP/2 body has no Content-Length and no Transfer-Encoding
-            let has_body = !matches!(payload, Payload::None)
-                && !headers
-                    .iter()
-                    .any(|(k, v)| k == "content-length" && v.as_slice() == b"0");
+            let has_body = !matches!(payload, Payload::None) && !headers.iter().any(|(k, v)| k == "content-length" && v.as_slice() == b"0");
             let head = RequestHead {
                 method: req.method().as_str().to_string(),
-                target: req
-                    .uri()
-                    .path_and_query()
-                    .map(|p| p.as_str().to_string())
-                    .unwrap_or_else(|| "/".into()),
+                target: req.uri().path_and_query().map(|p| p.as_str().to_string()).unwrap_or_else(|| "/".into()),
                 headers,
-                peer: req
-                    .peer_addr()
-                    .map(|a| a.ip().to_string())
-                    .unwrap_or_default(),
+                peer: req.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default(),
                 ip: None,
                 has_body,
             };
@@ -173,11 +145,7 @@ where
                 }
             }
             let (decision, report) = ins.finish(ended, err.is_some());
-            let tarpit = if decision.tarpit {
-                Some(ins.tarpit_wait())
-            } else {
-                None
-            };
+            let tarpit = if decision.tarpit { Some(ins.tarpit_wait()) } else { None };
             if let Some(r) = decision.respond {
                 drop(ins);
                 // TARPIT (contain on): a decoy route's 404 / an already-blocked source's 403 goes out after one bounded wait; a
@@ -203,10 +171,7 @@ where
                         }
                     }
                 }
-                let mut res = HttpResponse::build(
-                    actix_web::http::StatusCode::from_u16(r.status)
-                        .unwrap_or(actix_web::http::StatusCode::FORBIDDEN),
-                );
+                let mut res = HttpResponse::build(actix_web::http::StatusCode::from_u16(r.status).unwrap_or(actix_web::http::StatusCode::FORBIDDEN));
                 if !drained {
                     res.force_close();
                 }
@@ -220,14 +185,12 @@ where
             let trip = guard.trip.as_ref().map(|_| ins.event_info());
             let block = trip.is_some() && guard.mode() == crate::Mode::Block;
             let replayed = replay_stream(ins.into_replay());
-            let tail: futures_util::stream::LocalBoxStream<'static, Result<Bytes, PayloadError>> =
-                match err {
-                    Some(e) => Box::pin(stream::once(async move { Err(e) })),
-                    None if ended => Box::pin(stream::empty()),
-                    None => Box::pin(payload),
-                };
-            let all: futures_util::stream::LocalBoxStream<'static, Result<Bytes, PayloadError>> =
-                Box::pin(replayed.chain(tail));
+            let tail: futures_util::stream::LocalBoxStream<'static, Result<Bytes, PayloadError>> = match err {
+                Some(e) => Box::pin(stream::once(async move { Err(e) })),
+                None if ended => Box::pin(stream::empty()),
+                None => Box::pin(payload),
+            };
+            let all: futures_util::stream::LocalBoxStream<'static, Result<Bytes, PayloadError>> = Box::pin(replayed.chain(tail));
             req.set_payload(Payload::from(all));
             req.extensions_mut().insert::<Report>(report);
             if block {
@@ -258,34 +221,17 @@ fn hide_for_scan(h: &mut actix_web::http::header::HeaderMap) {
     h.remove(header::RANGE);
     h.remove(header::IF_RANGE);
     h.remove(header::ACCEPT_CHARSET);
-    h.insert(
-        header::ACCEPT_ENCODING,
-        HeaderValue::from_static("identity"),
-    );
-    let acc: Vec<String> = h
-        .get_all(header::ACCEPT)
-        .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
-        .collect();
-    if acc
-        .iter()
-        .any(|a| a.to_ascii_lowercase().contains("charset"))
-    {
-        if let Ok(v) =
-            HeaderValue::from_str(&crate::tripwire::strip_accept_charset(&acc.join(", ")))
-        {
+    h.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("identity"));
+    let acc: Vec<String> = h.get_all(header::ACCEPT).map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned()).collect();
+    if acc.iter().any(|a| a.to_ascii_lowercase().contains("charset")) {
+        if let Ok(v) = HeaderValue::from_str(&crate::tripwire::strip_accept_charset(&acc.join(", "))) {
             h.insert(header::ACCEPT, v);
         }
     }
 }
 
-fn header_text(
-    h: &actix_web::http::header::HeaderMap,
-    name: actix_web::http::header::HeaderName,
-) -> String {
-    h.get_all(name)
-        .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
-        .collect::<Vec<_>>()
-        .join(", ")
+fn header_text(h: &actix_web::http::header::HeaderMap, name: actix_web::http::header::HeaderName) -> String {
+    h.get_all(name).map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned()).collect::<Vec<_>>().join(", ")
 }
 
 type BoxErr = Box<dyn std::error::Error>;
@@ -314,10 +260,7 @@ impl<B: MessageBody> MessageBody for TripBody<B> {
         }
     }
 
-    fn poll_next(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<Bytes, BoxErr>>> {
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Bytes, BoxErr>>> {
         let this = self.get_mut();
         if let Some(b) = this.held.pop_front() {
             this.sent += b.len() as u64;
@@ -364,38 +307,17 @@ impl<B: MessageBody> MessageBody for TripBody<B> {
 
 /// The tripwire over one response of the inner service (`info` = the request, for the event). FAIL OPEN: scanning
 /// panics count 0 (trip_count); a body error while holding still scans what is held first.
-async fn respond<B: MessageBody + 'static>(
-    g: Arc<crate::XDefend>,
-    info: Info,
-    block: bool,
-    res: ServiceResponse<B>,
-) -> ServiceResponse<EitherBody<B>> {
+async fn respond<B: MessageBody + 'static>(g: Arc<crate::XDefend>, info: Info, block: bool, res: ServiceResponse<B>) -> ServiceResponse<EitherBody<B>> {
     use actix_web::http::{header, StatusCode};
     if res.status() == StatusCode::SWITCHING_PROTOCOLS {
-        g.trip_not_scannable(
-            &info,
-            "upgrade",
-            &not_scannable_warning("an upgraded connection"),
-        );
+        g.trip_not_scannable(&info, "upgrade", &not_scannable_warning("an upgraded connection"));
         return res.map_into_left_body();
     }
-    if let Some(enc) = encoded_as(
-        res.headers()
-            .get_all(header::CONTENT_ENCODING)
-            .map(|v| v.as_bytes()),
-    ) {
-        g.trip_not_scannable(
-            &info,
-            "encoding",
-            &not_scannable_warning(&format!("{}-encoded", enc)),
-        );
+    if let Some(enc) = encoded_as(res.headers().get_all(header::CONTENT_ENCODING).map(|v| v.as_bytes())) {
+        g.trip_not_scannable(&info, "encoding", &not_scannable_warning(&format!("{}-encoded", enc)));
         return res.map_into_left_body();
     }
-    let offload = OFFLOAD.iter().any(|h| {
-        res.headers()
-            .get_all(*h)
-            .any(|v| !String::from_utf8_lossy(v.as_bytes()).trim().is_empty())
-    });
+    let offload = OFFLOAD.iter().any(|h| res.headers().get_all(*h).any(|v| !String::from_utf8_lossy(v.as_bytes()).trim().is_empty()));
     let size = res.response().body().size();
     if matches!(size, BodySize::None) || size == BodySize::Sized(0) {
         // no body of its own (204 / 304 / HEAD / empty): nothing the guard sees can leave, but an offloaded file can
@@ -407,13 +329,9 @@ async fn respond<B: MessageBody + 'static>(
     let ct = header_text(res.headers(), header::CONTENT_TYPE);
     let (cs, flag) = match charset_of(&ct) {
         Ok(cs) => (cs, None),
-        Err(name) => (
-            crate::tripwire::Charset::Utf8,
-            Some(("charset", charset_warning(&name))),
-        ),
+        Err(name) => (crate::tripwire::Charset::Utf8, Some(("charset", charset_warning(&name)))),
     };
-    let partial = res.status() == StatusCode::PARTIAL_CONTENT
-        || res.headers().contains_key(header::CONTENT_RANGE);
+    let partial = res.status() == StatusCode::PARTIAL_CONTENT || res.headers().contains_key(header::CONTENT_RANGE);
     let flag = flag.or_else(|| partial.then(|| ("partial", partial_warning())));
     let (req, res) = res.into_parts();
     let (head, body) = res.into_parts();
@@ -425,20 +343,12 @@ async fn respond<B: MessageBody + 'static>(
         } else {
             flag
         };
-        let t = TripBody {
-            held: VecDeque::new(),
-            err: None,
-            rest: Some(body),
-            size,
-            sent: 0,
-            counter: Some(Counter::new(g, info, cs, flag)),
-        };
+        let t = TripBody { held: VecDeque::new(), err: None, rest: Some(body), size, sent: 0, counter: Some(Counter::new(g, info, cs, flag)) };
         return ServiceResponse::new(req, head.set_body(BoxBody::new(t))).map_into_right_body();
     }
     // block mode: hold the chunks until max_scan bytes or the end, then refuse or release them
     let cap = g.trip_cap();
-    let (mut held, mut buf, mut err): (VecDeque<Bytes>, Vec<u8>, Option<BoxErr>) =
-        (VecDeque::new(), Vec::new(), None);
+    let (mut held, mut buf, mut err): (VecDeque<Bytes>, Vec<u8>, Option<BoxErr>) = (VecDeque::new(), Vec::new(), None);
     let mut ended = false;
     while buf.len() < cap {
         match futures_util::future::poll_fn(|cx| body.as_mut().poll_next(cx)).await {
@@ -464,11 +374,7 @@ async fn respond<B: MessageBody + 'static>(
         drop(held);
         g.trip_event(&info, "blocked", n);
         let sp = crate::spec::spec();
-        let r = HttpResponse::build(
-            StatusCode::from_u16(sp.blocked.status).unwrap_or(StatusCode::FORBIDDEN),
-        )
-        .insert_header((header::CONTENT_TYPE, sp.content_type.clone()))
-        .body(sp.blocked.text.clone());
+        let r = HttpResponse::build(StatusCode::from_u16(sp.blocked.status).unwrap_or(StatusCode::FORBIDDEN)).insert_header((header::CONTENT_TYPE, sp.content_type.clone())).body(sp.blocked.text.clone());
         return ServiceResponse::new(req, r).map_into_right_body();
     }
     if offload {
@@ -479,14 +385,7 @@ async fn respond<B: MessageBody + 'static>(
         }
     }
     let rest = if ended { None } else { Some(body) };
-    let t = TripBody {
-        held,
-        err,
-        rest,
-        size,
-        sent: 0,
-        counter: None,
-    };
+    let t = TripBody { held, err, rest, size, sent: 0, counter: None };
     ServiceResponse::new(req, head.set_body(BoxBody::new(t))).map_into_right_body()
 }
 
@@ -513,17 +412,11 @@ impl std::fmt::Display for Blocked {
 
 impl actix_web::ResponseError for Blocked {
     fn status_code(&self) -> actix_web::http::StatusCode {
-        actix_web::http::StatusCode::from_u16(crate::spec::spec().blocked.status)
-            .unwrap_or(actix_web::http::StatusCode::FORBIDDEN)
+        actix_web::http::StatusCode::from_u16(crate::spec::spec().blocked.status).unwrap_or(actix_web::http::StatusCode::FORBIDDEN)
     }
     fn error_response(&self) -> HttpResponse {
         let sp = crate::spec::spec();
-        HttpResponse::build(self.status_code())
-            .insert_header((
-                actix_web::http::header::CONTENT_TYPE,
-                sp.content_type.clone(),
-            ))
-            .body(sp.blocked.text.clone())
+        HttpResponse::build(self.status_code()).insert_header((actix_web::http::header::CONTENT_TYPE, sp.content_type.clone())).body(sp.blocked.text.clone())
     }
 }
 
@@ -555,10 +448,7 @@ impl actix_web::ResponseError for Replayed {
         self.status
     }
     fn error_response(&self) -> HttpResponse {
-        self.res
-            .borrow_mut()
-            .take()
-            .unwrap_or_else(|| HttpResponse::new(self.status))
+        self.res.borrow_mut().take().unwrap_or_else(|| HttpResponse::new(self.status))
     }
 }
 
@@ -583,12 +473,7 @@ pub fn original_error(e: &actix_web::Error) -> &actix_web::Error {
 }
 
 fn replayed(cause: actix_web::Error, res: HttpResponse) -> actix_web::Error {
-    Replayed {
-        status: res.status(),
-        res: std::cell::RefCell::new(Some(res)),
-        cause,
-    }
-    .into()
+    Replayed { status: res.status(), res: std::cell::RefCell::new(Some(res)), cause }.into()
 }
 
 /// The tripwire over an inner service's Err (a middleware's `ErrorInternalServerError(..)`): actix renders it with
@@ -596,31 +481,14 @@ fn replayed(cause: actix_web::Error, res: HttpResponse) -> actix_web::Error {
 /// 403 + a blocked event; observe mode: recorded; the not_scannable reasons as for a response). The error is rendered
 /// ONCE and exactly that rendering is delivered (a rendering may differ per call: a counter, a timestamp, a single-use
 /// InternalError::from_response), the original error kept only as its cause.
-async fn scan_error(
-    g: Arc<crate::XDefend>,
-    info: Info,
-    block: bool,
-    e: actix_web::Error,
-) -> actix_web::Error {
+async fn scan_error(g: Arc<crate::XDefend>, info: Info, block: bool, e: actix_web::Error) -> actix_web::Error {
     use actix_web::http::{header, StatusCode};
     let res = e.error_response();
-    if let Some(enc) = encoded_as(
-        res.headers()
-            .get_all(header::CONTENT_ENCODING)
-            .map(|v| v.as_bytes()),
-    ) {
-        g.trip_not_scannable(
-            &info,
-            "encoding",
-            &not_scannable_warning(&format!("{}-encoded", enc)),
-        );
+    if let Some(enc) = encoded_as(res.headers().get_all(header::CONTENT_ENCODING).map(|v| v.as_bytes())) {
+        g.trip_not_scannable(&info, "encoding", &not_scannable_warning(&format!("{}-encoded", enc)));
         return replayed(e, res);
     }
-    let offload = OFFLOAD.iter().any(|h| {
-        res.headers()
-            .get_all(*h)
-            .any(|v| !String::from_utf8_lossy(v.as_bytes()).trim().is_empty())
-    });
+    let offload = OFFLOAD.iter().any(|h| res.headers().get_all(*h).any(|v| !String::from_utf8_lossy(v.as_bytes()).trim().is_empty()));
     let size = res.body().size();
     if matches!(size, BodySize::None) || size == BodySize::Sized(0) {
         if offload {
@@ -631,19 +499,14 @@ async fn scan_error(
     let ct = header_text(res.headers(), header::CONTENT_TYPE);
     let (cs, flag) = match charset_of(&ct) {
         Ok(cs) => (cs, None),
-        Err(name) => (
-            crate::tripwire::Charset::Utf8,
-            Some(("charset", charset_warning(&name))),
-        ),
+        Err(name) => (crate::tripwire::Charset::Utf8, Some(("charset", charset_warning(&name)))),
     };
-    let partial = res.status() == StatusCode::PARTIAL_CONTENT
-        || res.headers().contains_key(header::CONTENT_RANGE);
+    let partial = res.status() == StatusCode::PARTIAL_CONTENT || res.headers().contains_key(header::CONTENT_RANGE);
     let flag = flag.or_else(|| partial.then(|| ("partial", partial_warning())));
     let (head, body) = res.into_parts();
     let mut body = Box::pin(body);
     let cap = g.trip_cap();
-    let (mut held, mut buf, mut err): (VecDeque<Bytes>, Vec<u8>, Option<BoxErr>) =
-        (VecDeque::new(), Vec::new(), None);
+    let (mut held, mut buf, mut err): (VecDeque<Bytes>, Vec<u8>, Option<BoxErr>) = (VecDeque::new(), Vec::new(), None);
     let mut ended = false;
     while buf.len() < cap {
         match futures_util::future::poll_fn(|cx| body.as_mut().poll_next(cx)).await {
@@ -678,13 +541,6 @@ async fn scan_error(
         }
     }
     let rest = if ended { None } else { Some(body) };
-    let t = TripBody {
-        held,
-        err,
-        rest,
-        size,
-        sent: 0,
-        counter: None,
-    };
+    let t = TripBody { held, err, rest, size, sent: 0, counter: None };
     replayed(e, head.set_body(BoxBody::new(t)))
 }

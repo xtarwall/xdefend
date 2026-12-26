@@ -77,11 +77,7 @@ pub(crate) fn node_headers(raw: &[(String, String)]) -> Vec<(String, String)> {
     }
     let mut out = Vec::new();
     for n in names {
-        let vs: Vec<&str> = raw
-            .iter()
-            .filter(|(k, _)| k == n)
-            .map(|(_, v)| v.as_str())
-            .collect();
+        let vs: Vec<&str> = raw.iter().filter(|(k, _)| k == n).map(|(_, v)| v.as_str()).collect();
         if vs.len() <= 1 || n == "set-cookie" {
             for v in vs {
                 out.push((n.to_string(), v.to_string()));
@@ -99,16 +95,8 @@ pub(crate) fn node_headers(raw: &[(String, String)]) -> Vec<(String, String)> {
 
 enum Reading {
     None,
-    Plain {
-        kind: Kind,
-        enc: String,
-        ct: String,
-        buf: Vec<u8>,
-    },
-    Multipart {
-        scan: Box<Scan>,
-        over: bool,
-    },
+    Plain { kind: Kind, enc: String, ct: String, buf: Vec<u8> },
+    Multipart { scan: Box<Scan>, over: bool },
 }
 
 /// The bytes an adapter hands the app before the rest of the stream: the spooled multipart copy, or the chunks read.
@@ -147,11 +135,7 @@ pub struct Inspection {
 
 fn ip_from(g: &XDefend, peer: &str, xff: &str) -> String {
     if g.proxy_hops > 0 {
-        let parts: Vec<&str> = xff
-            .split(',')
-            .map(|x| x.trim())
-            .filter(|x| !x.is_empty())
-            .collect();
+        let parts: Vec<&str> = xff.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
         if parts.len() >= g.proxy_hops {
             let ip = parts[parts.len() - g.proxy_hops];
             if pat().ip_re.is_match(ip) {
@@ -175,10 +159,7 @@ impl Inspection {
             failed: false,
             content_length: None,
             declared: false,
-            replay: Replay {
-                chunks: VecDeque::new(),
-                spool: None,
-            },
+            replay: Replay { chunks: VecDeque::new(), spool: None },
         };
         let r = catch_unwind(AssertUnwindSafe(|| ins.plan(head, reader)));
         if r.is_err() {
@@ -194,25 +175,12 @@ impl Inspection {
 
     fn plan(&mut self, head: RequestHead, reader: Option<PartReader>) {
         let g = self.guard.clone();
-        let raw: Vec<(String, String)> = head
-            .headers
-            .iter()
-            .map(|(k, v)| (k.to_lowercase(), latin1(v)))
-            .collect();
-        let values = |n: &str| {
-            raw.iter()
-                .filter(|(k, _)| k == n)
-                .map(|(_, v)| v.clone())
-                .collect::<Vec<_>>()
-        };
+        let raw: Vec<(String, String)> = head.headers.iter().map(|(k, v)| (k.to_lowercase(), latin1(v))).collect();
+        let values = |n: &str| raw.iter().filter(|(k, _)| k == n).map(|(_, v)| v.clone()).collect::<Vec<_>>();
         let xff = values("x-forwarded-for").join(", ");
         self.info = Info {
             method: head.method.clone(),
-            url: if head.target.is_empty() {
-                "/".into()
-            } else {
-                head.target.clone()
-            },
+            url: if head.target.is_empty() { "/".into() } else { head.target.clone() },
             headers: node_headers(&raw),
             raw_headers: raw.clone(),
             ip: match &head.ip {
@@ -226,9 +194,7 @@ impl Inspection {
         if self.info.ip.is_empty() {
             g.no_ip();
         }
-        let content_length: Option<u64> = values("content-length")
-            .first()
-            .and_then(|v| v.trim().parse().ok());
+        let content_length: Option<u64> = values("content-length").first().and_then(|v| v.trim().parse().ok());
         self.content_length = content_length;
         if !g.inspect_body || !head.has_body || content_length == Some(0) {
             return;
@@ -247,22 +213,11 @@ impl Inspection {
         if kind == Kind::Multipart {
             match start(&ct, g.max_read, g.max_upload, reader) {
                 Start::Bad => self.uninspectable = true,
-                Start::None => {
-                    self.reading = Reading::Plain {
-                        kind: Kind::Any,
-                        enc: String::new(),
-                        ct,
-                        buf: Vec::new(),
-                    }
-                }
+                Start::None => self.reading = Reading::Plain { kind: Kind::Any, enc: String::new(), ct, buf: Vec::new() },
                 Start::Scan(_) if content_length.is_some_and(|n| n > g.max_upload as u64) => {
                     // never read or spooled; hard size cap. Strict + body.too-large off still fails closed so an
                     // un-scanned over-cap body is not released (F5 sibling).
-                    self.unread = if g.strict_uploads && !g.too_large_on && g.unscanned_on {
-                        "unscanned"
-                    } else {
-                        "too-large"
-                    };
+                    self.unread = if g.strict_uploads && !g.too_large_on && g.unscanned_on { "unscanned" } else { "too-large" };
                 }
                 Start::Scan(scan) => {
                     self.replay.spool = Some(Spool::new());
@@ -271,20 +226,11 @@ impl Inspection {
             }
             return;
         }
-        if kind != Kind::Binary
-            && content_length.is_some_and(|n| n > g.max_read as u64)
-            && g.too_large_on
-            && g.mode() == Mode::Block
-        {
+        if kind != Kind::Binary && content_length.is_some_and(|n| n > g.max_read as u64) && g.too_large_on && g.mode() == Mode::Block {
             self.unread = "too-large"; // answered without reading it
             return;
         }
-        self.reading = Reading::Plain {
-            kind,
-            enc,
-            ct,
-            buf: Vec::new(),
-        };
+        self.reading = Reading::Plain { kind, enc, ct, buf: Vec::new() };
     }
 
     /// Whether the guard wants to read the body.
@@ -351,27 +297,13 @@ impl Inspection {
         let mode = self.guard.mode();
         let ip_unknown = self.info.ip.is_empty();
         if self.failed {
-            return (
-                Decision::default(),
-                Report {
-                    mode,
-                    ip_unknown,
-                    ..Default::default()
-                },
-            );
+            return (Decision::default(), Report { mode, ip_unknown, ..Default::default() });
         }
         match catch_unwind(AssertUnwindSafe(|| self.decide(ended, read_error))) {
             Ok(x) => x,
             Err(_) => {
                 self.guard.on_error("xdefend: middleware: panic");
-                (
-                    Decision::default(),
-                    Report {
-                        mode,
-                        ip_unknown,
-                        ..Default::default()
-                    },
-                )
+                (Decision::default(), Report { mode, ip_unknown, ..Default::default() })
             }
         }
     }
@@ -381,11 +313,7 @@ impl Inspection {
         if read_error {
             g.on_error("xdefend: the request body failed while the guard read it");
         }
-        let mut views = BodyViews {
-            views: Vec::new(),
-            uninspectable: self.uninspectable,
-            unread: false,
-        };
+        let mut views = BodyViews { views: Vec::new(), uninspectable: self.uninspectable, unread: false };
         let mut unread = self.unread;
         // a body shorter than its known Content-Length was never fully scanned (XD035C/D)
         let short = |n: u64| ended && !read_error && self.content_length.is_some_and(|cl| n < cl);
@@ -402,10 +330,7 @@ impl Inspection {
                 // an opaque binary body, a read error, a declared body that gave no bytes, or one shorter than its
                 // Content-Length: unscanned, so a slammed body-reading rule refuses it (never a strict-uploads refusal)
                 let n = buf.len() as u64;
-                views.unread = opaque
-                    || read_error
-                    || (buf.is_empty() && self.declared)
-                    || (whole && short(n));
+                views.unread = opaque || read_error || (buf.is_empty() && self.declared) || (whole && short(n));
             }
             Reading::Multipart { scan, over } => {
                 if *over {
@@ -414,16 +339,13 @@ impl Inspection {
                                           // mark, which an operator may turn off)
                     views.uninspectable |= scan.is_bad();
                     // strict + body.too-large off: the un-scanned remainder still fails closed as body.unscanned (F5 sibling)
-                    if g.strict_uploads && !views.uninspectable && !g.too_large_on && g.unscanned_on
-                    {
+                    if g.strict_uploads && !views.uninspectable && !g.too_large_on && g.unscanned_on {
                         unread = "unscanned";
                     }
                 } else {
                     scan.feed(&[], true);
                     // a failed read, or a body shorter than its Content-Length: unscanned for a slammed body rule
-                    views.unread = read_error
-                        || (scan.seen as u64) == 0 && self.declared
-                        || short(scan.seen as u64);
+                    views.unread = read_error || (scan.seen as u64) == 0 && self.declared || short(scan.seen as u64);
                     if scan.seen > 0 {
                         let unscanned = scan.unscanned();
                         views.unread |= unscanned;
@@ -448,10 +370,7 @@ impl Inspection {
                 }
             }
         }
-        if unread == "too-large" && !g.too_large_on
-            || unread == "encoding" && !g.encoding_on
-            || unread == "unscanned" && !g.unscanned_on
-        {
+        if unread == "too-large" && !g.too_large_on || unread == "encoding" && !g.encoding_on || unread == "unscanned" && !g.unscanned_on {
             unread = "";
             views.unread = true; // a slammed body-reading rule still refuses it (decide)
         }
@@ -466,11 +385,7 @@ impl Inspection {
         // body.unscanned reaches on_event only when the guard itself answered nothing earlier (no decoy, blocked or held
         // source, identity deny or rule): one request = one event
         if d.respond.is_none() && d.rule.is_none() && unread == "unscanned" {
-            let action = if g.mode() == Mode::Block || forced_body {
-                "blocked"
-            } else {
-                "observed"
-            };
+            let action = if g.mode() == Mode::Block || forced_body { "blocked" } else { "observed" };
             g.emit(|| g.build_event("rule_match", action, Some(UNSCANNED_ID), None, &self.info));
             g.report(UNSCANNED_ID, action, &self.info);
         }
@@ -479,36 +394,15 @@ impl Inspection {
         if d.respond.is_none() && !unread.is_empty() && (g.mode() == Mode::Block || forced_body) {
             // after every rule and view
             d.respond = Some(if unread == "encoding" {
-                Response {
-                    status: 415,
-                    text: "Unsupported Media Type".into(),
-                    headers: Vec::new(),
-                }
+                Response { status: 415, text: "Unsupported Media Type".into(), headers: Vec::new() }
             } else if unread == "unscanned" {
                 // 403 Forbidden, matching body.uninspectable (an un-inspectable part)
-                Response {
-                    status: 403,
-                    text: "Forbidden".into(),
-                    headers: Vec::new(),
-                }
+                Response { status: 403, text: "Forbidden".into(), headers: Vec::new() }
             } else {
-                Response {
-                    status: 413,
-                    text: "Payload Too Large".into(),
-                    headers: Vec::new(),
-                }
+                Response { status: 413, text: "Payload Too Large".into(), headers: Vec::new() }
             });
         }
-        let report = Report {
-            rule: d.rule.clone(),
-            unread: if unread.is_empty() {
-                None
-            } else {
-                Some(unread.to_string())
-            },
-            mode: g.mode(),
-            ip_unknown: self.info.ip.is_empty(),
-        };
+        let report = Report { rule: d.rule.clone(), unread: if unread.is_empty() { None } else { Some(unread.to_string()) }, mode: g.mode(), ip_unknown: self.info.ip.is_empty() };
         (d, report)
     }
 
@@ -529,13 +423,7 @@ impl Inspection {
     }
 
     pub fn into_replay(mut self) -> Replay {
-        std::mem::replace(
-            &mut self.replay,
-            Replay {
-                chunks: VecDeque::new(),
-                spool: None,
-            },
-        )
+        std::mem::replace(&mut self.replay, Replay { chunks: VecDeque::new(), spool: None })
     }
 
     /// The content type of the guard's own answers.

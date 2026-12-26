@@ -72,11 +72,7 @@ fn decode(b: &mut Bits, h: &Huff) -> Result<u16, Err> {
         code |= b.need(1)? as i32;
         let count = h.count[len] as i32;
         if code - count < first {
-            return h
-                .symbol
-                .get((index + (code - first)) as usize)
-                .copied()
-                .ok_or(Err::Corrupt);
+            return h.symbol.get((index + (code - first)) as usize).copied().ok_or(Err::Corrupt);
         }
         index += count;
         first += count;
@@ -86,21 +82,10 @@ fn decode(b: &mut Bits, h: &Huff) -> Result<u16, Err> {
     Err(Err::Corrupt)
 }
 
-const LBASE: [u16; 29] = [
-    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
-    163, 195, 227, 258,
-];
-const LEXT: [u8; 29] = [
-    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
-];
-const DBASE: [u16; 30] = [
-    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
-    2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
-];
-const DEXT: [u8; 30] = [
-    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13,
-    13,
-];
+const LBASE: [u16; 29] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+const LEXT: [u8; 29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+const DBASE: [u16; 30] = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
+const DEXT: [u8; 30] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
 
 /// Inflates a raw DEFLATE stream into out until it ends (Ok(true)) or out holds more than cap bytes (Ok(false)).
 fn inflate_raw(b: &mut Bits, out: &mut Vec<u8>, cap: usize) -> Result<bool, Err> {
@@ -148,9 +133,7 @@ fn inflate_raw(b: &mut Bits, out: &mut Vec<u8>, cap: usize) -> Result<bool, Err>
                     if nlen > 286 || ndist > 30 {
                         return Err(Err::Corrupt);
                     }
-                    const ORDER: [usize; 19] = [
-                        16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
-                    ];
+                    const ORDER: [usize; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
                     let mut cl = [0u8; 19];
                     for &o in ORDER.iter().take(ncode) {
                         cl[o] = b.need(3)? as u8;
@@ -232,11 +215,7 @@ fn crc32(data: &[u8]) -> u32 {
     for &x in data {
         c ^= x as u32;
         for _ in 0..8 {
-            c = if c & 1 != 0 {
-                0xEDB8_8320 ^ (c >> 1)
-            } else {
-                c >> 1
-            };
+            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
         }
     }
     !c
@@ -259,11 +238,7 @@ enum Head {
 
 fn gzip_head(d: &[u8]) -> Head {
     if d.len() < 10 {
-        return if d.len() >= 2 && (d[0] != 0x1f || d[1] != 0x8b) || (d.len() == 1 && d[0] != 0x1f) {
-            Head::Bad
-        } else {
-            Head::Cut
-        };
+        return if d.len() >= 2 && (d[0] != 0x1f || d[1] != 0x8b) || (d.len() == 1 && d[0] != 0x1f) { Head::Bad } else { Head::Cut };
     }
     if d[0] != 0x1f || d[1] != 0x8b || d[2] != 8 || d[3] & 0xE0 != 0 {
         return Head::Bad;
@@ -324,12 +299,7 @@ pub(crate) fn inflate(raw: &[u8], enc: &str, max: usize, complete: bool) -> (Vec
         }
         2
     };
-    let mut b = Bits {
-        d: raw,
-        pos: start,
-        bit: 0,
-        n: 0,
-    };
+    let mut b = Bits { d: raw, pos: start, bit: 0, n: 0 };
     let mut out = Vec::new();
     let res = inflate_raw(&mut b, &mut out, max);
     match res {
@@ -349,17 +319,10 @@ pub(crate) fn inflate(raw: &[u8], enc: &str, max: usize, complete: bool) -> (Vec
             let tail = if gz { 8 } else { 4 };
             let t = match raw.get(b.pos..b.pos + tail) {
                 Some(t) => t,
-                None => {
-                    return if complete {
-                        (Vec::new(), false, false)
-                    } else {
-                        (out, false, true)
-                    }
-                }
+                None => return if complete { (Vec::new(), false, false) } else { (out, false, true) },
             };
             let good = if gz {
-                u32::from_le_bytes([t[0], t[1], t[2], t[3]]) == crc32(&out)
-                    && u32::from_le_bytes([t[4], t[5], t[6], t[7]]) == out.len() as u32
+                u32::from_le_bytes([t[0], t[1], t[2], t[3]]) == crc32(&out) && u32::from_le_bytes([t[4], t[5], t[6], t[7]]) == out.len() as u32
             } else {
                 u32::from_be_bytes([t[0], t[1], t[2], t[3]]) == adler32(&out)
             };

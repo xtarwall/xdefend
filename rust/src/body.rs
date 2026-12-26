@@ -96,10 +96,7 @@ pub(crate) fn body_kind(content_type: &str) -> Kind {
 
 /// The body's kind, the encoding to inflate ("" for none) and "encoding" when it is in a Content-Encoding the guard
 /// cannot undo (any but gzip / x-gzip / deflate, and any on a multipart body).
-pub(crate) fn body_plan(
-    content_type: &str,
-    content_encoding: &str,
-) -> (Kind, String, &'static str) {
+pub(crate) fn body_plan(content_type: &str, content_encoding: &str) -> (Kind, String, &'static str) {
     let kind = body_kind(content_type);
     let e = content_encoding.trim().to_lowercase();
     if e.is_empty() || e == "identity" {
@@ -173,11 +170,8 @@ fn form_views(d: JsValue) -> Vec<JsValue> {
 fn py_codec(n: &str) -> Option<&'static str> {
     Some(match n {
         "1252" | "cp1252" | "windows_1252" => "cp1252",
-        "646" | "ansi_x3.4_1968" | "ansi_x3.4_1986" | "ansi_x3_4_1968" | "ascii" | "cp367"
-        | "csascii" | "ibm367" | "iso646_us" | "iso_646.irv_1991" | "iso_ir_6" | "us"
-        | "us_ascii" => "ascii",
-        "8859" | "cp819" | "csisolatin1" | "ibm819" | "iso8859" | "iso8859_1" | "iso_8859_1"
-        | "iso_8859_1_1987" | "iso_ir_100" | "l1" | "latin" | "latin1" | "latin_1" => "iso8859-1",
+        "646" | "ansi_x3.4_1968" | "ansi_x3.4_1986" | "ansi_x3_4_1968" | "ascii" | "cp367" | "csascii" | "ibm367" | "iso646_us" | "iso_646.irv_1991" | "iso_ir_6" | "us" | "us_ascii" => "ascii",
+        "8859" | "cp819" | "csisolatin1" | "ibm819" | "iso8859" | "iso8859_1" | "iso_8859_1" | "iso_8859_1_1987" | "iso_ir_100" | "l1" | "latin" | "latin1" | "latin_1" => "iso8859-1",
         "cp65001" | "u8" | "utf" | "utf8" | "utf8_ucs2" | "utf8_ucs4" | "utf_8" => "utf-8",
         "u16" | "utf16" | "utf_16" => "utf-16",
         "u32" | "utf32" | "utf_32" => "utf-32",
@@ -219,15 +213,8 @@ pub(crate) fn declared_charsets(content_type: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for m in res().charset.captures_iter(content_type) {
-        let e = m
-            .get(1)
-            .map(|x| x.as_str())
-            .unwrap_or("")
-            .trim_matches(py_space)
-            .to_lowercase();
-        let k = codec_name(&e)
-            .map(String::from)
-            .unwrap_or_else(|| e.clone());
+        let e = m.get(1).map(|x| x.as_str()).unwrap_or("").trim_matches(py_space).to_lowercase();
+        let k = codec_name(&e).map(String::from).unwrap_or_else(|| e.clone());
         if seen.insert(k) {
             out.push(e);
         }
@@ -254,11 +241,7 @@ fn detect_encoding(b: &[u8]) -> &'static str {
             return if b[1] != 0 { "utf-16-be" } else { "utf-32-be" };
         }
         if b[1] == 0 {
-            return if b[2] != 0 || b[3] != 0 {
-                "utf-16-le"
-            } else {
-                "utf-32-le"
-            };
+            return if b[2] != 0 || b[3] != 0 { "utf-16-le" } else { "utf-32-le" };
         }
     } else if b.len() == 2 {
         if b[0] == 0 {
@@ -272,9 +255,8 @@ fn detect_encoding(b: &[u8]) -> &'static str {
 }
 
 const CP1252_HIGH: [u32; 32] = [
-    0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039,
-    0x0152, 0, 0x017D, 0, 0, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC,
-    0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178,
+    0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017D, 0, 0, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161,
+    0x203A, 0x0153, 0, 0x017E, 0x0178,
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -323,25 +305,14 @@ fn decode_as(name: &str, data: &[u8], mode: Dec, fin: bool) -> Option<String> {
             if data.len() % 2 != 0 && fin && mode != Dec::Replace {
                 return None;
             }
-            let mut u: Vec<u16> = (0..n)
-                .map(|i| {
-                    if be {
-                        u16::from_be_bytes([data[2 * i], data[2 * i + 1]])
-                    } else {
-                        u16::from_le_bytes([data[2 * i], data[2 * i + 1]])
-                    }
-                })
-                .collect();
+            let mut u: Vec<u16> = (0..n).map(|i| if be { u16::from_be_bytes([data[2 * i], data[2 * i + 1]]) } else { u16::from_le_bytes([data[2 * i], data[2 * i + 1]]) }).collect();
             if !fin && n > 0 && (0xd800..0xdc00).contains(&u[n - 1]) {
                 u.pop();
             }
             if mode == Dec::Strict {
                 let mut i = 0;
                 while i < u.len() {
-                    if (0xd800..0xdc00).contains(&u[i])
-                        && i + 1 < u.len()
-                        && (0xdc00..0xe000).contains(&u[i + 1])
-                    {
+                    if (0xd800..0xdc00).contains(&u[i]) && i + 1 < u.len() && (0xdc00..0xe000).contains(&u[i + 1]) {
                         i += 1;
                     } else if (0xd800..0xe000).contains(&u[i]) {
                         return None;
@@ -349,11 +320,7 @@ fn decode_as(name: &str, data: &[u8], mode: Dec, fin: bool) -> Option<String> {
                     i += 1;
                 }
             }
-            Some(
-                char::decode_utf16(u)
-                    .map(|r| r.unwrap_or('\u{FFFD}'))
-                    .collect(),
-            )
+            Some(char::decode_utf16(u).map(|r| r.unwrap_or('\u{FFFD}')).collect())
         }
         "utf-32" | "utf-32-le" | "utf-32-be" => {
             let mut be = name == "utf-32-be";
@@ -373,11 +340,7 @@ fn decode_as(name: &str, data: &[u8], mode: Dec, fin: bool) -> Option<String> {
             }
             let mut b = String::new();
             for c in data.chunks_exact(4) {
-                let cp = if be {
-                    u32::from_be_bytes([c[0], c[1], c[2], c[3]])
-                } else {
-                    u32::from_le_bytes([c[0], c[1], c[2], c[3]])
-                };
+                let cp = if be { u32::from_be_bytes([c[0], c[1], c[2], c[3]]) } else { u32::from_le_bytes([c[0], c[1], c[2], c[3]]) };
                 let surrogate = (0xd800..0xe000).contains(&cp);
                 let ch = if cp > 0x10ffff || (surrogate && mode == Dec::Strict) {
                     if mode != Dec::Replace {
@@ -410,10 +373,7 @@ fn decode_text(label: &str, data: &[u8], complete: bool) -> Option<String> {
 
 /// The text every label reads from data; None when two read differently or one cannot (multipart fields).
 pub(crate) fn one_text(data: &[u8], labels: &[String], complete: bool) -> Option<String> {
-    if labels
-        .iter()
-        .all(|l| matches!(codec_name(l), Some("utf-8") | Some("utf-8-sig")))
-    {
+    if labels.iter().all(|l| matches!(codec_name(l), Some("utf-8") | Some("utf-8-sig"))) {
         return Some(utf8_text(data));
     }
     let mut first: Option<String> = None;
@@ -455,22 +415,12 @@ fn text_views(kind: Kind, data: &[u8], complete: bool, content_type: &str) -> Op
         }
         vs.add_text(t);
     }
-    Some(
-        vs.list
-            .into_iter()
-            .filter_map(|v| if let View::Text(s) = v { Some(s) } else { None })
-            .collect(),
-    )
+    Some(vs.list.into_iter().filter_map(|v| if let View::Text(s) = v { Some(s) } else { None }).collect())
 }
 
 /// Every raw text, then (when the body is whole) each text parsed as JSON (or its first JSON value, as a streaming
 /// decoder reads it) and as a form. None = uninspectable.
-pub(crate) fn body_views_of(
-    kind: Kind,
-    data: &[u8],
-    complete: bool,
-    content_type: &str,
-) -> Option<Vec<View>> {
+pub(crate) fn body_views_of(kind: Kind, data: &[u8], complete: bool, content_type: &str) -> Option<Vec<View>> {
     let texts = text_views(kind, data, complete, content_type)?;
     let mut vs = ViewSet::default();
     for t in &texts {
@@ -514,10 +464,7 @@ pub(crate) fn sniff(data: &[u8]) -> &'static str {
     }
     let d = data.strip_prefix(&[0xef, 0xbb, 0xbf][..]).unwrap_or(data);
     let s: &[u8] = {
-        let k = d
-            .iter()
-            .position(|c| !matches!(c, b' ' | b'\t' | b'\r' | b'\n'))
-            .unwrap_or(d.len());
+        let k = d.iter().position(|c| !matches!(c, b' ' | b'\t' | b'\r' | b'\n')).unwrap_or(d.len());
         &d[k..]
     };
     if s.is_empty() {
@@ -529,9 +476,7 @@ pub(crate) fn sniff(data: &[u8]) -> &'static str {
     // strict UTF-8, an incomplete sequence at the end allowed (an incremental decoder's buffer)
     let t = match std::str::from_utf8(d) {
         Ok(t) => t,
-        Err(e) if e.error_len().is_none() => {
-            std::str::from_utf8(&d[..e.valid_up_to()]).unwrap_or("")
-        }
+        Err(e) if e.error_len().is_none() => std::str::from_utf8(&d[..e.valid_up_to()]).unwrap_or(""),
         Err(_) => return "",
     };
     if res().ctl.is_match(t) {
@@ -544,26 +489,12 @@ pub(crate) fn sniff(data: &[u8]) -> &'static str {
 /// is not multipart (at most max + 1 of them), and whether they are opaque: real binary bytes (not UTF-8) of a
 /// declared binary type, never inspected, so a slammed body-reading rule counts the body unread (as the Go and JVM
 /// ports do).
-pub(crate) fn body_info(
-    kind: Kind,
-    enc: &str,
-    data: &[u8],
-    complete: bool,
-    content_type: &str,
-    max: usize,
-) -> (Option<Vec<View>>, &'static str, bool) {
+pub(crate) fn body_info(kind: Kind, enc: &str, data: &[u8], complete: bool, content_type: &str, max: usize) -> (Option<Vec<View>>, &'static str, bool) {
     let (v, un, opaque) = body_info_inner(kind, enc, data, complete, content_type, max);
     (v, un, opaque)
 }
 
-fn body_info_inner(
-    kind: Kind,
-    enc: &str,
-    data: &[u8],
-    complete: bool,
-    content_type: &str,
-    max: usize,
-) -> (Option<Vec<View>>, &'static str, bool) {
+fn body_info_inner(kind: Kind, enc: &str, data: &[u8], complete: bool, content_type: &str, max: usize) -> (Option<Vec<View>>, &'static str, bool) {
     let mut data = data.to_vec();
     let mut complete = complete;
     if !enc.is_empty() {
@@ -591,9 +522,7 @@ fn body_info_inner(
             let text = match std::str::from_utf8(&data) {
                 Ok(t) => t,
                 // an incomplete sequence only at the end (the buffer cut at max): the valid prefix is read
-                Err(e) if e.error_len().is_none() => {
-                    std::str::from_utf8(&data[..e.valid_up_to()]).unwrap_or("")
-                }
+                Err(e) if e.error_len().is_none() => std::str::from_utf8(&data[..e.valid_up_to()]).unwrap_or(""),
                 Err(_) => return (Some(Vec::new()), "", true),
             };
             if text.is_empty() {
@@ -606,11 +535,7 @@ fn body_info_inner(
     if kind == Kind::Multipart {
         kind = Kind::Any; // no boundary: read like any body
     }
-    (
-        body_views_of(kind, &data, complete, content_type),
-        unread,
-        false,
-    )
+    (body_views_of(kind, &data, complete, content_type), unread, false)
 }
 
 /// Every text an app could make of bytes the sniff calls binary: lossy UTF-8 (what multer's field.text() and
@@ -648,10 +573,7 @@ pub(crate) fn binary_texts(data: &[u8], content_type: &str, max: usize) -> Vec<S
             }
         }
     }
-    vs.list
-        .into_iter()
-        .filter_map(|v| if let View::Text(s) = v { Some(s) } else { None })
-        .collect()
+    vs.list.into_iter().filter_map(|v| if let View::Text(s) = v { Some(s) } else { None }).collect()
 }
 
 /// Python's binascii.a2b_qp (quopri.decodestring): lenient, a bad '=' is kept.
