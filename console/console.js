@@ -247,11 +247,13 @@ export function createConsoleReporter(opts) {
     return defer(() => f(n));
   };
   // events dropped at a cap: counted, and told to onError at most once a second with the count, never on the request
-  // path. The first drop of a quiet spell arms the report 1 s later; its due time is kept, so when that timer died with
-  // its request the next drop or sweep at or past the due time reports instead (a timer firing late does nothing)
+  // path. The first drop of a quiet spell sets the report's due time 1 s later; each drop (re-)arms the timer for it
+  // from its own call (one armed by an ended request may have died), and a drop or sweep at or past the due time
+  // reports at once (a timer of an earlier spell does nothing)
   const drops = new Map();
-  let dropDue = null, dropGen = 0;
+  let dropDue = null, dropGen = 0, dropTh = null;
   const reportDrops = () => {
+    disarm(dropTh); dropTh = null;
     dropDue = null; dropGen++;
     const d = [...drops]; drops.clear();
     if (d.length) defer(() => { for (const [w, n] of d) onError(new Error(`console reporter: ${w}; ${n} events dropped`)); });
@@ -260,8 +262,12 @@ export function createConsoleReporter(opts) {
   const drop = (why) => {
     drops.set(why, (drops.get(why) ?? 0) + 1);
     const t = real();
-    if (dropDue === null) { dropDue = t + 1000; const g = ++dropGen; arm(1000, () => { if (g === dropGen) reportDrops(); }); }
-    else dropsDue(t);
+    if (dropDue === null) dropDue = t + 1000;
+    else if (t >= dropDue) { reportDrops(); return; }
+    // (re-)arm the report for its due time from this call: the timer an earlier request armed may have died with it
+    disarm(dropTh);
+    const g = dropGen;
+    dropTh = arm(Math.max(0, dropDue - t), () => { if (g === dropGen) reportDrops(); });
   };
 
   // ---- events (coalesced per rule, action and the guard's source key) -------------------------------------------------

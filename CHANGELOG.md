@@ -49,8 +49,8 @@
     - a trap event's retry is kept as data with its due time: a live timer sends it, and when that timer died the next
       `trap()`, `tick()` or full-table sweep does, so 256 dead retries no longer hold the trap cap (every later trap
       event was dropped); a full trap cap sweeps first;
-    - the drop report's due time is kept: when its timer died, the next drop or sweep at or past the due time reports
-      the count (drops after one dead timer never reached `onError` again);
+    - the drop report's due time is kept and each drop re-arms its timer for that time from its own call; a drop or
+      sweep at or past the due time reports the count (drops after one dead timer never reached `onError` again);
     - a pull or event answer that applies a slam returns the `rule_slammed` trap events it started (guard.js
       `applyConsole`), and the call's promise holds them, so `waitUntil` keeps them;
     - a fractional `maxInFlight` rounds down (1.5 = 1, the pull shares the one slot), as Python does.

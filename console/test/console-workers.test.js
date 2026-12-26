@@ -104,6 +104,20 @@ test("Workers (M3): drops after the drop report's timer died still reach onError
   } finally { kill = false; g.open(); }
 });
 
+test("Workers (M3, the reviewer's probe): a drop soon after the report's timer died re-arms it from its own call", async () => {
+  const g = gate(); const errs = [];
+  const r = rep({ fetch: g.f, coalesceMs: 60000, onError: (e) => errs.push(String(e.message)) });
+  kill = true;
+  try {
+    for (let i = 0; i < 400; i++) ev(r, `2001:db8:2:${i.toString(16)}::1`);  // one /48: 312, then 88 drops
+    await sleep(50);
+    kill = false;  // a later, live request context, before the dead report's due time; the clock is not moved
+    for (let i = 400; i < 410; i++) ev(r, `2001:db8:2:${i.toString(16)}::1`);  // 10 more drops
+    for (let i = 0; i < 200 && !errs.length; i++) await sleep(10);
+    assert.deepEqual(errs, ["console reporter: too many sources waiting from one network; 98 events dropped"]);
+  } finally { kill = false; g.open(); }
+});
+
 test("(L4) a fractional maxInFlight rounds down: 1.5 = one POST in flight, the pull shares it", async () => {
   const g = gate();
   const r = rep({ fetch: g.f, maxInFlight: 1.5, pullSeconds: 30 });
