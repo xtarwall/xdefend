@@ -729,3 +729,160 @@ func TestTrapsAndPullsShareInFlightCap(t *testing.T) {
 		t.Fatalf("posts %v", got)
 	}
 }
+
+// review XD030 item 7 (XD032 C): the one pull never waits behind events / trap events an attacker can queue. With
+// MaxInFlight > 1 it has its own slot; on a console that holds every POST, it is still sent at once.
+func TestPullNotStarvedByQueuedEvents(t *testing.T) {
+	srv, gate, peak, paths := gatedConsole(t)
+	rep := newRep(t, srv.URL, func(o *Options) {
+		o.MaxInFlight = 4
+		o.PullSeconds = num(30)
+		o.TimeoutMs = num(30000)
+		o.CoalesceMs = num(0)
+	})
+	for i := 0; i < 200; i++ {
+		rep.Event("probe.secret-file", "observed", xdefend.ReportInfo{IP: "10." + strconv.Itoa(i) + ".0.1", Path: "/.env"})
+	}
+	for i := 0; i < 20; i++ {
+		rep.Trap("slam_blocked", xdefend.TrapInfo{IP: "203.0.113." + strconv.Itoa(i)})
+	}
+	time.Sleep(200 * time.Millisecond)
+	rep.mu.Lock()
+	queued := len(rep.waitQ)
+	rep.mu.Unlock()
+	if queued < 100 {
+		t.Fatalf("wait queue %d, want it full of events", queued)
+	}
+	rep.Pull()
+	deadline := time.Now().Add(2 * time.Second)
+	for paths()["/api/defend/pull"] != 1 {
+		if time.Now().After(deadline) {
+			t.Fatalf("pull not sent while events wait: %v", paths())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if p := peak.Load(); p > 4 {
+		t.Fatalf("in flight %d > MaxInFlight 4", p)
+	}
+	close(gate)
+	if !rep.Drain(20 * time.Second) {
+		t.Fatal("drain")
+	}
+}
+
+// XD032 C with MaxInFlight 1: the pull takes the head of the FIFO, so it is the next POST after the one in flight.
+func TestPullHeadOfQueueWithOneSlot(t *testing.T) {
+	var mu sync.Mutex
+	var order []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		mu.Lock()
+		order = append(order, r.URL.Path)
+		mu.Unlock()
+		time.Sleep(100 * time.Millisecond)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(srv.Close)
+	rep := newRep(t, srv.URL, func(o *Options) {
+		o.MaxInFlight = 1
+		o.PullSeconds = num(30)
+		o.CoalesceMs = num(0)
+	})
+	for i := 0; i < 10; i++ {
+		rep.Event("probe.secret-file", "observed", xdefend.ReportInfo{IP: "10." + strconv.Itoa(i) + ".0.1", Path: "/.env"})
+	}
+	time.Sleep(50 * time.Millisecond)
+	rep.Pull()
+	if !rep.Drain(10 * time.Second) {
+		t.Fatal("drain")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(order) != 11 || order[1] != "/api/defend/pull" {
+		t.Fatalf("order %v, want the pull second", order)
+	}
+}
+
+// review XD030 item 4 (XD032 A): two tiers. 18 /48s of one IPv6 /32 (30 sources each) stay under the per-/48 share
+// (312) but the /32 stops at 500.
+func TestWideNetworkTier(t *testing.T) {
+	release := make(chan struct{})
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-time.After(5 * time.Second):
+		}
+	}))
+	defer slow.Close()
+	rep := newRep(t, slow.URL, func(o *Options) {
+		o.TimeoutMs = num(3000)
+		o.CoalesceMs = num(60000)
+		o.OnError = func(error) {}
+	})
+	for j := 0; j < 18; j++ {
+		for i := 0; i < 30; i++ {
+			rep.Event("probe.secret-file", "observed", xdefend.ReportInfo{IP: "2001:db8:" + strconv.FormatInt(int64(j), 16) + ":" + strconv.FormatInt(int64(i), 16) + "::1", Path: "/.env"})
+		}
+	}
+	// IPv4: 2 /24s of one /16 are each under 312 but the /16 has its own 500
+	for j := 0; j < 2; j++ {
+		for i := 0; i < 300; i++ {
+			rep.Event("probe.secret-file", "observed", xdefend.ReportInfo{IP: "198.18." + strconv.Itoa(j) + "." + strconv.Itoa(i%256), Path: "/" + strconv.Itoa(i)})
+		}
+	}
+	rep.mu.Lock()
+	n, wide, net := len(rep.entries), rep.drops[dropWide], rep.drops[dropNetwork]
+	w32 := rep.perWide["2001:db8::/32"]
+	rep.mu.Unlock()
+	if w32 != maxPerWide || net != 0 {
+		t.Fatalf("/32 holds %d (want %d), per-/48 drops %d (want 0)", w32, maxPerWide, net)
+	}
+	// IPv4 keys repeat (i%256): 2 x 256 distinct sources of one /16 -> 500 kept, 12 dropped at the wide tier
+	if n != 2*maxPerWide || wide != 40+12 {
+		t.Fatalf("entries %d, wide drops %d", n, wide)
+	}
+	close(release)
+}
+
+// CONSOLE-PORTS-DESIGN JS follow-up 5 (XD032 B5): an event retry carries the SAME event id and count (a send that
+// timed out but landed is counted once), and a success resets the retries for the next batch.
+func TestEventRetrySameIDAndRetriesReset(t *testing.T) {
+	var mu sync.Mutex
+	statuses := []int{503, 200, 503, 503, 503, 200}
+	var got []map[string]any
+	fc := newConsole(t, func(p string) (int, string, []byte) {
+		mu.Lock()
+		defer mu.Unlock()
+		st := 200
+		if len(statuses) > 0 {
+			st, statuses = statuses[0], statuses[1:]
+		}
+		return st, "", []byte(`{}`)
+	})
+	var errs atomic.Int32
+	rep := newRep(t, fc.srv.URL, func(o *Options) { o.CoalesceMs = num(0); o.OnError = func(error) { errs.Add(1) } })
+	rep.delayScale = 0.01
+	info := xdefend.ReportInfo{IP: "203.0.113.9", Path: "/.env"}
+	rep.Event("probe.secret-file", "observed", info)
+	if !rep.Drain(5 * time.Second) {
+		t.Fatal("drain")
+	}
+	rep.Event("probe.secret-file", "observed", info)
+	if !rep.Drain(5 * time.Second) {
+		t.Fatal("drain")
+	}
+	for _, h := range fc.calls("/api/defend/event") {
+		var j map[string]any
+		_ = json.Unmarshal(h.body, &j)
+		got = append(got, j)
+	}
+	if len(got) != 6 {
+		t.Fatalf("posts %d, want 6 (the second batch's 3 retries need the reset)", len(got))
+	}
+	if got[0]["eventId"] != got[1]["eventId"] || got[2]["eventId"] != got[5]["eventId"] || got[1]["eventId"] == got[2]["eventId"] {
+		t.Fatalf("event ids %v %v %v %v", got[0]["eventId"], got[1]["eventId"], got[2]["eventId"], got[5]["eventId"])
+	}
+	if errs.Load() != 0 {
+		t.Fatalf("%d OnError calls, want none (nothing dropped)", errs.Load())
+	}
+}
