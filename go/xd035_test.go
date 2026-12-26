@@ -193,3 +193,111 @@ func TestXD035CConsumedMultipartUnreadUnderSlammedBodyRule(t *testing.T) {
 		}
 	}
 }
+
+// XD035D 6: an outer ParseMultipartForm read the first form (the app reads r.MultipartForm), but a trailing second
+// multipart past the parser's buffer still reaches the guard: the guard would scan only the trailing (benign) bytes, so
+// a pre-parsed form is unscanned under a slammed body rule (403); with no slam nothing changes, strict or not.
+func TestXD035DPreParsedMultipartWithTrailingBytesUnreadUnderSlam(t *testing.T) {
+	mp := func(amount string) string {
+		return "--xb\r\nContent-Disposition: form-data; name=\"amount\"\r\n\r\n" + amount + "\r\n--xb--\r\n"
+	}
+	// the first form padded to the multipart reader's 4096-byte buffer: after ParseMultipartForm the guard's read starts
+	// exactly at the trailing (benign) form, which it scans whole (asserted below, so the test cannot pass vacuously)
+	first := mp("-5")
+	body := first + strings.Repeat("z", 4096-len(first)) + mp("5")
+	for _, cl := range []int64{int64(len(body)), -1} {
+		for _, c := range []struct {
+			slam, strict, preParse bool
+			want                   int
+		}{
+			{true, false, true, 403}, {true, true, true, 403}, {false, false, true, 200}, {false, true, true, 200},
+			{true, false, false, 403}, // not pre-parsed: the guard reads the first form itself (amount -5)
+		} {
+			rep := &fakeReporter{}
+			g := New(Options{Reporter: rep, Trap: &Trap{Slam: true}, Hints: Bool(false), StrictUploads: c.strict})
+			if c.slam {
+				rep.apply(map[string]any{"slam": []any{map[string]any{"id": slamID, "seconds": 60.0, "ruleId": "money.negative-amount", "method": "POST"}}})
+			}
+			var seen string
+			inner := g.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.MultipartForm != nil {
+					seen = r.MultipartForm.Value["amount"][0]
+				}
+				w.WriteHeader(200)
+			}))
+			h := inner
+			if c.preParse {
+				h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if err := r.ParseMultipartForm(1 << 20); err != nil {
+						t.Fatal(err)
+					}
+					rest, _ := io.ReadAll(r.Body)
+					if !strings.HasPrefix(string(rest), "--xb\r\n") {
+						t.Fatalf("premise: the trailing form should reach the guard, got %d bytes %.20q", len(rest), rest)
+					}
+					r.Body = io.NopCloser(strings.NewReader(string(rest)))
+					inner.ServeHTTP(w, r)
+				})
+			}
+			r := httptest.NewRequest("POST", "/pay", strings.NewReader(body))
+			r.Header.Set("Content-Type", "multipart/form-data; boundary=xb")
+			r.ContentLength = cl
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != c.want {
+				t.Errorf("cl %d slam %v strict %v preParse %v: %d, want %d", cl, c.slam, c.strict, c.preParse, w.Code, c.want)
+			}
+			if c.preParse && w.Code == 200 && seen != "-5" {
+				t.Errorf("the app reads the pre-parsed form: %q", seen)
+			}
+		}
+	}
+}
+
+// XD035D 7: plain bodies. An outer handler that read part of a body of known length (a prefix) leaves the guard fewer
+// bytes than ContentLength: unscanned under a slam. An outer ParseForm of an urlencoded body read it (PostForm set):
+// unscanned. An outer ParseForm / FormValue on a JSON or multipart body reads nothing (PostForm is set to an empty map
+// anyway): the intact body is scanned as before, a benign one passes under the slam.
+func TestXD035DConsumedPlainBodyUnreadUnderSlam(t *testing.T) {
+	type tc struct {
+		name, ct, body string
+		outer          func(r *http.Request)
+		slamWant       int
+	}
+	pad := strings.Repeat(" ", 8<<10)
+	cases := []tc{
+		{"prefix read", "application/json", `{"amount":-5}` + pad + `{"amount":5}`, func(r *http.Request) { _, _ = io.ReadFull(r.Body, make([]byte, 13)) }, 403},
+		{"ParseForm urlencoded", "application/x-www-form-urlencoded", "amount=-5", func(r *http.Request) { _ = r.ParseForm() }, 403},
+		{"ParseForm urlencoded benign", "application/x-www-form-urlencoded", "amount=5", func(r *http.Request) { _ = r.ParseForm() }, 403},
+		{"FormValue json benign", "application/json", `{"amount":5}`, func(r *http.Request) { _ = r.FormValue("x") }, 200},
+		{"FormValue json bad", "application/json", `{"amount":-5}`, func(r *http.Request) { _ = r.FormValue("x") }, 403},
+		{"ParseForm multipart benign", "multipart/form-data; boundary=xb", "--xb\r\nContent-Disposition: form-data; name=\"amount\"\r\n\r\n5\r\n--xb--\r\n", func(r *http.Request) { _ = r.ParseForm() }, 200},
+		{"none json benign", "application/json", `{"amount":5}`, nil, 200},
+	}
+	for _, c := range cases {
+		for _, slam := range []bool{true, false} {
+			rep := &fakeReporter{}
+			g := New(Options{Reporter: rep, Trap: &Trap{Slam: true}, Hints: Bool(false)})
+			if slam {
+				rep.apply(map[string]any{"slam": []any{map[string]any{"id": slamID, "seconds": 60.0, "ruleId": "money.negative-amount", "method": "POST"}}})
+			}
+			inner := g.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }))
+			h := inner
+			if c.outer != nil {
+				outer := c.outer
+				h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { outer(r); inner.ServeHTTP(w, r) })
+			}
+			r := httptest.NewRequest("POST", "/pay", strings.NewReader(c.body))
+			r.Header.Set("Content-Type", c.ct)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			want := 200
+			if slam {
+				want = c.slamWant
+			}
+			if w.Code != want {
+				t.Errorf("%s slam %v: %d, want %d", c.name, slam, w.Code, want)
+			}
+		}
+	}
+}
