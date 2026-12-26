@@ -278,7 +278,9 @@ export function createConsoleReporter(opts) {
       entries.set(k, e);
       nets.set(net, (nets.get(net) ?? 0) + 1); wides.set(wide, (wides.get(wide) ?? 0) + 1);
       const b = { id: crypto.randomUUID(), n: 1, first: t, sent: false };
-      return defer(() => send(e, b).then(() => schedule(e)));  // closes the entry (or flushes what came in meanwhile) after coalesceMs
+      // resolves once the first send is done (a Worker's waitUntil keeps it); the closing timer (it flushes what came in
+      // meanwhile, or ends the entry, after coalesceMs) is not awaited here: repeats return their own timer promise
+      return defer(() => send(e, b).then(() => { schedule(e); }));
     }
     e.pending++;
     return schedule(e);

@@ -14,6 +14,7 @@ import { createLiveGuard, createDecoyGuard, createConsoleReporter, coreDecoyGuar
 import { defendKey, signAnswer, DEFEND_SIGNATURE_HEADER } from "./console-helpers.js";
 
 const ORG = randomUUID();
+const realFetch = globalThis.fetch.bind(globalThis);
 const TRIP = randomBytes(32);
 const DKEY = defendKey(TRIP);
                                                        
@@ -152,7 +153,9 @@ test("our service down (refused port, or accepting and never answering): the cus
     for (const consoleUrl of [`http://127.0.0.1:${deadPort}`, `http://127.0.0.1:${(hang.address()               ).port}`]) {
       for (const mode of ["observe", "block"]         ) {
         const errors            = [];
-        const g = createLiveGuard({ consoleUrl, orgId: ORG, tripKey: TRIP.toString("base64url"), mode, timeoutMs: 200, pullSeconds: 1, coalesceMs: 10, onError: (e         ) => errors.push(e) });
+        // the real fetch, bound now: the retries go on in the background (unref'd) and must never hit a later test's
+        // global-fetch spy
+        const g = createLiveGuard({ consoleUrl, orgId: ORG, tripKey: TRIP.toString("base64url"), mode, timeoutMs: 200, pullSeconds: 1, coalesceMs: 10, fetch: realFetch, onError: (e         ) => errors.push(e) });
         const app = await serve(g);
         try {
           const ok = await fetch(`${app.url}/home`);
