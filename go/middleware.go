@@ -220,8 +220,10 @@ func (g *Guard) readPlain(kind, enc string, r *http.Request, ct string) (bodyVie
 	if err != nil {
 		g.onError(err)
 	}
-	views, ok, unread := bodyInfo(kind, enc, raw, whole, ct, g.maxRead)
-	return bodyViews{views: views, uninspectable: !ok}, unread
+	views, ok, unread, opaque := bodyInfo(kind, enc, raw, whole, ct, g.maxRead)
+	// an opaque binary plain body is unscanned (InfoFrom marks it unread for a slammed body rule); never a strict-uploads
+	// refusal, which covers multipart parts only
+	return bodyViews{views: views, uninspectable: !ok, unscanned: opaque}, unread
 }
 
 // readMultipart feeds the whole body (up to MaxUpload) to the scanner and a spooled copy the next handler reads,

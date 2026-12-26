@@ -1,0 +1,103 @@
+package xdefend
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// XD035 1: a slam also reads the RAW path with ';params' cut before decoding (raw and encoded ';'), as the JVM does.
+func TestXD035SlamReadsRawParamsPath(t *testing.T) {
+	rep := &fakeReporter{}
+	g := New(Options{Reporter: rep, Trap: &Trap{Slam: true}, Hints: Bool(false)})
+	rep.apply(map[string]any{"slam": []any{map[string]any{"id": slamID, "seconds": 60.0, "path": "/admin", "method": "GET"}}})
+	for _, u := range []string{"/admin;%2Fx", "/admin%3B%2Fx", "/admin%3b%2Fx", "/admin%253B%2Fx", "/admin;jsessionid=1", "http://h.example/admin;%2Fx?q=1"} {
+		if d := g.Decide(Info{Method: "GET", URL: u, IP: "203.0.113.40"}); d.Respond == nil || d.Respond.Status != 403 {
+			t.Errorf("%s: %+v, want 403", u, d)
+		}
+	}
+	for _, u := range []string{"/admin%2Fx", "/adminx", "/other;%2Fadmin", "/x;y/admin%2Fz"} {
+		if d := g.Decide(Info{Method: "GET", URL: u, IP: "203.0.113.41"}); d.Respond != nil {
+			t.Errorf("%s: %+v, want a pass", u, d)
+		}
+	}
+}
+
+// XD035 2: reportPath cuts each raw segment at a raw or encoded ';' before decoding.
+func TestXD035ReportPath(t *testing.T) {
+	for _, u := range []string{"/a;token=x%2FS3CR3T/.env", "/a%3Btoken=x%2FS3CR3T/.env", "/a%3btoken=x%2FS3CR3T/.env", "/a%253Btoken=S3CR3T/.env?x=1",
+		"https://h.example/a;jsessionid=S3CR3T/.env#f"} {
+		if p := reportPath(u); p != "/a/.env" {
+			t.Errorf("%s: %q", u, p)
+		}
+	}
+	if reportPath("") != "/" || reportPath("/caf%C3%A9/x") != "/caf/x" {
+		t.Errorf("edge cases: %q %q", reportPath(""), reportPath("/caf%C3%A9/x"))
+	}
+}
+
+// XD035 2: Reporter events and trap events carry the raw-target path with ';params' cut; OnEvent keeps the decoded path.
+func TestXD035ReportedPathsDropParams(t *testing.T) {
+	rep := &fakeReporter{}
+	var local []string
+	var mu sync.Mutex
+	g := New(Options{Reporter: rep, Trap: &Trap{Slam: true}, Hints: Bool(false),
+		OnEvent: func(e Event) { mu.Lock(); local = append(local, e.Path); mu.Unlock() }})
+	for i, u := range []string{"/a;token=x%2FS3CR3T/.env", "/a%3Btoken=x%2FS3CR3T/.env", "/a%253Btoken=S3CR3T/.env?x=1"} {
+		g.Decide(Info{Method: "GET", URL: u, IP: "203.0.113.5" + string(rune('0'+i))})
+	}
+	rep.mu.Lock()
+	infos := append([]ReportInfo{}, rep.infos...)
+	rep.mu.Unlock()
+	if len(infos) == 0 {
+		t.Fatal("no events reported")
+	}
+	for _, ri := range infos {
+		if ri.Path != "/a/.env" {
+			t.Errorf("reported path %q", ri.Path)
+		}
+	}
+	mu.Lock()
+	keeps := false
+	for _, p := range local {
+		keeps = keeps || strings.Contains(p, "S3CR3T")
+	}
+	mu.Unlock()
+	if !keeps {
+		t.Errorf("OnEvent should keep the decoded request path: %v", local)
+	}
+	rep.apply(map[string]any{"slam": []any{map[string]any{"id": slamID, "seconds": 60.0, "path": "/admin", "method": "GET"}}})
+	g.Decide(Info{Method: "GET", URL: "/admin;s=S3CR3T%2Fx", IP: "203.0.113.60"})
+	if tr := rep.lastTrap(); tr.Path != "/admin" {
+		t.Errorf("trap path %q", tr.Path)
+	}
+}
+
+// XD035 3: an opaque binary plain body (a declared binary type that sniffs as neither JSON nor text) is unread under a
+// slammed body rule (403), as the JVM does; without the slam it passes (never inspected, never size-limited).
+func TestXD035OpaquePlainBodyUnreadUnderSlam(t *testing.T) {
+	body := "\x00\x01\x02 {\"amount\":-5}"
+	for _, slam := range []bool{true, false} {
+		for _, strict := range []bool{false, true} {
+			rep := &fakeReporter{}
+			g := New(Options{Reporter: rep, Trap: &Trap{Slam: true}, Hints: Bool(false), StrictUploads: strict})
+			if slam {
+				rep.apply(map[string]any{"slam": []any{map[string]any{"id": slamID, "seconds": 60.0, "ruleId": "money.negative-amount", "method": "POST"}}})
+			}
+			h := g.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }))
+			r := httptest.NewRequest("POST", "/pay", strings.NewReader(body))
+			r.Header.Set("Content-Type", "application/octet-stream")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			want := 200
+			if slam {
+				want = 403
+			}
+			if w.Code != want {
+				t.Errorf("slam %v strict %v: %d, want %d", slam, strict, w.Code, want)
+			}
+		}
+	}
+}

@@ -1,6 +1,7 @@
 package xdefend
 
 import (
+	"regexp"
 	"strings"
 	"unicode"
 )
@@ -63,9 +64,83 @@ func slamReadings(p string) []string {
 	return []string{r1, r2}
 }
 
-// slamRequestForms: every reading of a request path under every fold, computed ONCE per request.
-func slamRequestForms(p string, caseSensitive bool) [][]string {
+// ---- path parameters read from the RAW target (XD035; guard.js cutRawParams / slamRawReading / reportPath) -----------
+
+// rawParamRe: a ';' that starts a path parameter in a RAW segment: a raw ';' or an encoded one (%3B any case, nested
+// %253B, ...); only a raw '/' ends a segment.
+var rawParamRe = regexp.MustCompile(`(?i);|%(?:25)*3b`)
+
+// cutRawParams: each RAW path segment cut at its first raw or encoded ';' (before any percent-decoding, so an encoded '/'
+// inside a parameter, "/admin;%2Fx" or "/a;token=x%2FS3CR3T/.env", never reads as a segment boundary).
+func cutRawParams(raw string) string {
+	if !rawParamRe.MatchString(raw) {
+		return raw
+	}
+	segs := strings.Split(raw, "/")
+	for i, seg := range segs {
+		if loc := rawParamRe.FindStringIndex(seg); loc != nil {
+			segs[i] = seg[:loc[0]]
+		}
+	}
+	return strings.Join(segs, "/")
+}
+
+// rawPathOf: the raw path of a request target: absolute form resolved, query and fragment cut, never decoded.
+func rawPathOf(url string) string {
+	raw := url
+	if raw == "" {
+		raw = "/"
+	}
+	if isAbsoluteTarget(raw) {
+		raw = absolutePathSearch(raw)
+	}
+	if i := strings.IndexAny(raw, "?#"); i >= 0 {
+		raw = raw[:i]
+	}
+	return raw
+}
+
+// slamRawReading: the extra reading an app that reads ';params' before decoding routes on (a servlet container): the
+// raw path with each segment's parameters cut BEFORE percent-decoding, then decoded once ("/admin;%2Fx" reads "/admin").
+// ok false when the raw path carries no raw or encoded ';'.
+func slamRawReading(url string) (string, bool) {
+	raw := rawPathOf(url)
+	if !rawParamRe.MatchString(raw) {
+		return "", false
+	}
+	return lenientDecode(cutRawParams(raw)), true
+}
+
+// reportPath: the path a Reporter (events, trap events) gets, built from the RAW target: absolute form resolved, query
+// and fragment cut, capped at the path cap the rules read, each raw segment cut at its first raw or encoded ';', decoded,
+// any decoded ';' cut too, then eventPath. A jsessionid or other path parameter never leaves the server
+// ("/a;token=x%2FS3CR3T/.env" is "/a/.env"); the local OnEvent feed keeps the decoded request path.
+func reportPath(url string) string {
+	segs := strings.Split(lenientDecode(cutRawParams(jsSlice(rawPathOf(url), spec.Constants.PathMax))), "/")
+	for i, seg := range segs {
+		if j := strings.IndexByte(seg, ';'); j >= 0 {
+			segs[i] = seg[:j]
+		}
+	}
+	return eventPath(strings.Join(segs, "/"))
+}
+
+// slamRequestFormsURL: every reading of a request under every fold, computed ONCE per request: the rules' decoded path
+// and, when the raw target carries a path parameter, the raw ';params' reading (a slam only ever denies more, so the
+// union is compared).
+func slamRequestFormsURL(p, url string, caseSensitive bool) [][]string {
 	rd := slamReadings(p)
+	if rr, ok := slamRawReading(url); ok {
+		for _, r := range slamReadings(rr) {
+			dup := false
+			for _, x := range rd {
+				dup = dup || x == r
+			}
+			if !dup {
+				rd = append(rd, r)
+			}
+		}
+	}
 	out := make([][]string, len(rd))
 	for i, r := range rd {
 		out[i] = slamFolds(r, caseSensitive)
