@@ -822,6 +822,8 @@ def asgi_middleware(guard, app):
             elif scan is not None:
                 views, unread = await _asgi_multipart(scan, replay, receive)
                 unscanned = bool(scan.unscanned)
+                if not scan.seen and _body_declared(headers):
+                    unscanned = True  # a declared body that gave no bytes (an outer middleware took it): never scanned
                 # strict uploads, enabled-aware so the downstream gate cannot drop the block (F5). A part the guard could
                 # not fully inspect — an opaque binary part (scan.unscanned) OR a scanned field past the read budget
                 # (unread "too-large", within max_upload) — fails closed as body.unscanned (403) when that rule is on;
@@ -850,6 +852,8 @@ def asgi_middleware(guard, app):
                         ended = not msg.get("more_body", False)
                         more = not ended and len(body) <= cap
                     views, unread, unscanned = body_info_opaque(kind, enc, body, ended, headers.get("content-type"), cap)
+                    if not body and _body_declared(headers):
+                        unscanned = True  # as above: a declared body that gave no bytes was never scanned
             _set_body(info, views, unread, unscanned)
             d = guard.decide(info)
         except Exception as e:  # fail open

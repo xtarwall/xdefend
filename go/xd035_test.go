@@ -1,6 +1,7 @@
 package xdefend
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -155,6 +156,40 @@ func TestXD035CConsumedMultipartUnreadUnderSlammedBodyRule(t *testing.T) {
 		h.ServeHTTP(w, r)
 		if w.Code != c.want {
 			t.Errorf("slam %v preParse %v amount %s: %d, want %d", c.slam, c.preParse, c.amount, w.Code, c.want)
+		}
+	}
+	// an outer handler drained the body (io.ReadAll) of an unknown-length request (HTTP/2, ContentLength -1), multipart
+	// or JSON: a declared body that gave no bytes is unread under the slam, unchanged without it
+	for _, ct := range []string{"multipart/form-data; boundary=xb", "application/json"} {
+		for _, slam := range []bool{true, false} {
+			rep := &fakeReporter{}
+			g := New(Options{Reporter: rep, Trap: &Trap{Slam: true}, Hints: Bool(false)})
+			if slam {
+				rep.apply(map[string]any{"slam": []any{map[string]any{"id": slamID, "seconds": 60.0, "ruleId": "money.negative-amount", "method": "POST"}}})
+			}
+			inner := g.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }))
+			h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.ReadAll(r.Body)
+				inner.ServeHTTP(w, r)
+			})
+			body := mp("-5")
+			if ct == "application/json" {
+				body = `{"amount":-5}`
+			}
+			for _, cl := range []int64{-1, int64(len(body))} {
+				r := httptest.NewRequest("POST", "/pay", strings.NewReader(body))
+				r.Header.Set("Content-Type", ct)
+				r.ContentLength = cl
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, r)
+				want := 200
+				if slam {
+					want = 403
+				}
+				if w.Code != want {
+					t.Errorf("drained %s cl %d slam %v: %d, want %d", ct, cl, slam, w.Code, want)
+				}
+			}
 		}
 	}
 }

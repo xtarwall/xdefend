@@ -1434,3 +1434,17 @@ def test_xd035c_django_post_already_read_by_an_earlier_middleware_is_unread_unde
     assert _django_status(slam, {"raw": b"", "cl": len(b), "_body": b, "_read_started": True}) == 403
     # no slam: nothing changes
     assert _django_status([], {"raw": b"", "cl": len(b), "_post": {"amount": "-5"}, "_files": {}, "_read_started": True}) == 200
+
+
+@pytest.mark.parametrize("ct", [_MP_CT, "application/json"])
+def test_xd035c_asgi_consumed_body_unread_under_slammed_body_rule(ct):
+    # an outer ASGI middleware already took the body and hands on an empty final message while content-length > 0
+    from test_adapters import run_asgi, echo_app
+    for slams, body, want in (([{"ruleId": "money.negative-amount", "method": "POST"}], b"", 403),
+                              ([{"ruleId": "money.negative-amount", "method": "POST"}], _mp("5") if ct == _MP_CT else b'{"amount":5}', 200),
+                              ([], b"", 200)):
+        g = _slam_guard(slams, on_error=lambda e: None)
+        n = len(_mp("-5"))
+        sent = run_asgi(g.asgi(echo_app), path=b"/pay", method="POST", body=body,
+                           headers=[("content-type", ct), ("content-length", str(len(body) or n))])
+        assert sent[0]["status"] == want, (ct, slams, body, sent[0])

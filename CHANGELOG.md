@@ -32,9 +32,10 @@
   nothing changes.
 - **A declared multipart body that gives no bytes counts as unread under a slammed body rule (XD035C; Python, Go).**
   When an earlier layer already consumed the stream (a Django middleware above XDefend that read `request.POST`, a WSGI
-  layer that drained `wsgi.input`, a Go handler that ran `r.ParseMultipartForm` before `g.Middleware`), the guard scans
-  zero bytes of a body the request declares (`Content-Length` over 0, any `Transfer-Encoding`, or Go's
-  `r.MultipartForm` already set); it is now marked unscanned, so a slammed body-reading rule refuses it (403) instead of
+  layer that drained `wsgi.input`, an outer ASGI middleware that hands on an empty final message, a Go handler that ran
+  `r.ParseMultipartForm` or `io.ReadAll(r.Body)` before `g.Middleware`), the guard scans zero bytes of a body the
+  request declares (`Content-Length` over 0, any `Transfer-Encoding`; in Go a `ContentLength` other than 0, so HTTP/2's
+  unknown length too, or `r.MultipartForm` already set); it is now marked unscanned (plain bodies too, in ASGI and Go), so a slammed body-reading rule refuses it (403) instead of
   passing the view the cached parse. Django: when `request.POST` / `FILES` (or the raw stream) was read first the body
   is not re-read; when `request.body` was read first, the bytes Django kept are scanned. Without a slam nothing
   changes. The JavaScript Express guard already marks a body no parser consumed (`req.body` undefined) as unread, and

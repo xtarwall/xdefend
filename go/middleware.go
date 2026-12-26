@@ -223,7 +223,15 @@ func (g *Guard) readPlain(kind, enc string, r *http.Request, ct string) (bodyVie
 	views, ok, unread, opaque := bodyInfo(kind, enc, raw, whole, ct, g.maxRead)
 	// an opaque binary plain body is unscanned (InfoFrom marks it unread for a slammed body rule); never a strict-uploads
 	// refusal, which covers multipart parts only
-	return bodyViews{views: views, uninspectable: !ok, unscanned: opaque}, unread
+	// a declared body that gave no bytes (an outer handler already read r.Body) or a read error was never scanned
+	unscanned := opaque || err != nil || len(raw) == 0 && bodyDeclared(r)
+	return bodyViews{views: views, uninspectable: !ok, unscanned: unscanned}, unread
+}
+
+// bodyDeclared: the request says it carries a body: a Content-Length other than 0 (-1 = unknown, HTTP/2 or chunked),
+// a Transfer-Encoding, or a multipart form an outer handler already parsed.
+func bodyDeclared(r *http.Request) bool {
+	return r.ContentLength != 0 || len(r.TransferEncoding) > 0 || r.MultipartForm != nil
 }
 
 // readMultipart feeds the whole body (up to MaxUpload) to the scanner and a spooled copy the next handler reads,
@@ -266,8 +274,7 @@ func (g *Guard) readMultipart(scan *multipartScan, r *http.Request) (bodyViews, 
 	if scan.seen == 0 {
 		// a declared body that gave no bytes (an outer handler already ran r.ParseMultipartForm / read r.Body) was
 		// never scanned: unscanned, so a slammed body rule refuses it (nothing changes with no slam)
-		declared := r.ContentLength > 0 || len(r.TransferEncoding) > 0 || r.MultipartForm != nil
-		return bodyViews{unscanned: readErr || declared}, ""
+		return bodyViews{unscanned: readErr || bodyDeclared(r)}, ""
 	}
 	views, bad, tooLarge := scan.result()
 	unscanned := scan.unscanned || readErr
