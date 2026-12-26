@@ -185,20 +185,73 @@ public final class Slam {
      * {@code /admin} (decoding first makes it {@code /admin;/x} -> {@code /admin/x}). null when the target has no ';'.
      */
     static String rawParamsReading(String url) {
+        String raw = rawPath(url);
+        if (raw.indexOf(';') < 0) return null;
+        return Js.lenientDecode(stripParams(raw));
+    }
+
+    /**
+     * The second raw reading (guard.js slamRawReading, REVIEW-AUTO-XD035 1): each RAW segment cut at its first raw OR
+     * encoded ';' ({@code %3B} in any case, also nested {@code %253B}, {@code %25253B}, ...) before decoding, then decoded
+     * once, so {@code /admin%3B%2Fx} reads as {@code /admin}. null when the raw path carries no raw or encoded ';'.
+     */
+    static String rawEncodedParamsReading(String url) {
+        String raw = rawPath(url);
+        String cut = cutRawParams(raw);
+        return cut.equals(raw) ? null : Js.lenientDecode(cut);
+    }
+
+    /** the raw path of a request target: absolute form resolved, query and fragment cut, never decoded */
+    static String rawPath(String url) {
         String raw = url == null || url.isEmpty() ? "/" : url;
         if (Hosts.isAbsoluteTarget(raw)) raw = Hosts.absolutePathSearch(raw);
         for (int i = 0; i < raw.length(); i++) {
             char c = raw.charAt(i);
             if (c == '?' || c == '#') { raw = raw.substring(0, i); break; }
         }
-        if (raw.indexOf(';') < 0) return null;
-        return Js.lenientDecode(stripParams(raw));
+        return raw;
+    }
+
+    /**
+     * The index in raw segment {@code s} (from {@code from}, before {@code end}) of the first raw ';' or encoded one
+     * ({@code %} then any number of {@code 25}, then {@code 3B} in any case); -1 when there is none.
+     */
+    private static int rawParamAt(String s, int from, int end) {
+        for (int i = from; i < end; i++) {
+            char c = s.charAt(i);
+            if (c == ';') return i;
+            if (c != '%') continue;
+            int j = i + 1;
+            while (j + 1 < end && s.charAt(j) == '2' && s.charAt(j + 1) == '5') j += 2;
+            if (j + 1 < end && s.charAt(j) == '3' && (s.charAt(j + 1) == 'B' || s.charAt(j + 1) == 'b')) return i;
+        }
+        return -1;
+    }
+
+    /**
+     * Each RAW segment (only a raw '/' ends one) cut at its first raw or encoded ';' (guard.js cutRawParams), before any
+     * percent-decoding, so an encoded '/' inside a parameter can never read as a segment boundary.
+     */
+    static String cutRawParams(String raw) {
+        if (raw.indexOf(';') < 0 && raw.indexOf('%') < 0) return raw;
+        StringBuilder b = new StringBuilder(raw.length());
+        int start = 0;
+        while (start <= raw.length()) {
+            int end = raw.indexOf('/', start);
+            if (end < 0) end = raw.length();
+            int cut = rawParamAt(raw, start, end);
+            b.append(raw, start, cut < 0 ? end : cut);
+            if (end < raw.length()) b.append('/');
+            start = end + 1;
+        }
+        return b.toString();
     }
 
     /**
      * Every reading of a request under every fold (once per request): the rules' decoded path, each decoded path view
-     * the adapter routes on (Info.pathView), and the raw path with ';params' cut before decoding. A slam only ever denies
-     * more, so the union is compared (REVIEW-AUTO-XD034 1).
+     * the adapter routes on (Info.pathView), and the two raw readings with ';params' cut before decoding (at a literal
+     * ';' only, and at a raw or encoded one). A slam only ever denies more, so the union is compared (REVIEW-AUTO-XD034 1,
+     * REVIEW-AUTO-XD035 1).
      */
     static List<String[]> requestForms(String decodedPath, List<String> views, String rawUrl, boolean caseSensitive) {
         List<String> seen = new ArrayList<>();
@@ -208,6 +261,8 @@ public final class Slam {
         if (views != null) sources.addAll(views);
         String rr = rawParamsReading(rawUrl);
         if (rr != null) sources.add(rr);
+        String re = rawEncodedParamsReading(rawUrl);
+        if (re != null && !re.equals(rr)) sources.add(re);
         for (String s : sources) {
             if (s == null) continue;
             for (String r : readings(s)) {

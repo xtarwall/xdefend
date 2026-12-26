@@ -325,6 +325,16 @@ class ReporterTest {
         assertEquals(403, g.answer(ins).status());
         assertEquals(List.of("/admin"), Slam.readings(Slam.rawParamsReading("/admin;%2Fx")));
         assertNull(Slam.rawParamsReading("/admin%3Bx"));
+        // REVIEW-AUTO-XD035 1 (parity with guard.js): two raw readings, one cut only at a literal ';' per raw segment and
+        // one cut at a raw or encoded ';' (%3B any case, nested %253B), each decoded once and read through the readings
+        rep.apply(slams(slam("/admin", "GET"), slam("/api/admin", "GET")));
+        assertEquals(403, g.decide(get("/api/x/..%3B/../../admin;%2Fx")).respond().status(), "the literal-';' raw reading");
+        assertEquals(403, g.decide(get("/admin%3B%2Fx")).respond().status(), "the encoded-';' raw reading");
+        assertEquals(403, g.decide(get("/admin%253B%2Fx")).respond().status(), "a nested encoded ';'");
+        assertEquals(403, g.decide(get("/admin%3b%2Fx")).respond().status(), "lower case %3b");
+        assertNull(g.decide(get("/admin%3B%2Fx/below")).respond(), "never the paths below it");
+        assertEquals(List.of("/admin"), Slam.readings(Slam.rawEncodedParamsReading("/admin%3B%2Fx")));
+        assertNull(Slam.rawEncodedParamsReading("/admin/x"));
     }
 
     /** REVIEW-AUTO-XD034 2: what reaches the reporter (events and trap events) never carries ;params */
@@ -350,6 +360,12 @@ class ReporterTest {
         assertEquals("/admin", rep.traps.get(rep.traps.size() - 1).path());
         assertEquals("/a/.env", XDefend.reportPath("/a;token=x%2FS3CR3T/.env"));
         assertEquals("/a/.env", XDefend.reportPath("/a%3Btoken=x/.env"), "a decoded ';' is cut too");
+        // REVIEW-AUTO-XD034 8: an encoded ';' (any case, nested) cuts the raw segment before decoding as well
+        assertEquals("/a/.env", XDefend.reportPath("/a%3Btoken=x%2FS3CR3T/.env"));
+        assertEquals("/a/.env", XDefend.reportPath("/a%3btoken=x%2FS3CR3T/.env"));
+        assertEquals("/a/.env", XDefend.reportPath("/a%253Btoken=S3CR3T/.env"));
+        assertEquals("/a/.env", XDefend.reportPath("/a%25253btoken=x%252FS3CR3T/.env"));
+        assertEquals("/a%25/b", XDefend.reportPath("/a%2525/b"), "a %25 that is not a ';' stays");
         assertEquals("/a/b", XDefend.reportPath("http://h.example/a;x%2Fy/b?q=%2F;z#f;g"));
         assertEquals("/p", XDefend.reportPath("/p;x?y=1/2"));
         assertEquals("/", XDefend.reportPath(null));

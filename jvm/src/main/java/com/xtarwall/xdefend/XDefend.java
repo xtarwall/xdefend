@@ -317,20 +317,15 @@ public final class XDefend {
 
     /**
      * The path a reporter / trap event sends to the console, built from the RAW request target (REVIEW-AUTO-XD034 2, 4):
-     * absolute form resolved, query and fragment cut, capped at the path cap the rules read, each raw segment's ';params'
-     * cut BEFORE percent-decoding (so an encoded '/' inside a param, {@code /a;token=x%2FS3CR3T/.env}, never leaks), then
+     * absolute form resolved, query and fragment cut, capped at the path cap the rules read, each raw segment cut at its
+     * first raw OR encoded ';' ({@code %3B} any case, nested {@code %253B}; REVIEW-AUTO-XD034 8) BEFORE percent-decoding
+     * (so an encoded '/' inside a param, {@code /a;token=x%2FS3CR3T/.env} or {@code /a%3Btoken=x%2F..}, never leaks), then
      * decoded, then any decoded ';' cut too, then {@link #eventPath}. A jsessionid or other path parameter never leaves the
      * server. The local onEvent feed keeps eventPath of the decoded path, as the other ports do.
      */
     static String reportPath(String target) {
-        String raw = target == null || target.isEmpty() ? "/" : target;
-        if (Hosts.isAbsoluteTarget(raw)) raw = Hosts.absolutePathSearch(raw);
-        for (int i = 0; i < raw.length(); i++) {
-            char c = raw.charAt(i);
-            if (c == '?' || c == '#') { raw = raw.substring(0, i); break; }
-        }
-        raw = Rules.slice(raw, Rules.PATH_MAX);
-        return eventPath(Slam.stripParams(Js.lenientDecode(Slam.stripParams(raw))));
+        String raw = Rules.slice(Slam.rawPath(target), Rules.PATH_MAX);
+        return eventPath(Slam.stripParams(Js.lenientDecode(Slam.cutRawParams(raw))));
     }
 
     /**
