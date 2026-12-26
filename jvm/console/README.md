@@ -81,5 +81,6 @@ new Options().decoys(DecoyGuard.builder().route("old-admin", "/old-admin").build
 
 ## Build and test
 
-`mvn install` in `jvm/` first (the guard), then `mvn verify` here. Tests use a fake transport (no socket) and one
+`mvn install` in `jvm/` first (the guard), then `mvn verify -Dxdefend.version=<the version in jvm/pom.xml>` here (as
+CI does, so the build always uses the guard you just installed). Tests use a fake transport (no socket) and one
 loopback server (real timeout, a body that stalls after the headers, no redirect, no proxy, the 1 MB cap). Licence: Apache-2.0.

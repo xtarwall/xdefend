@@ -104,7 +104,13 @@ jobs:
           mvn -B -ntp install  # verify, then install this build: the console plug-in below compiles and tests against it
       - name: JVM console plug-in (jvm/console, com.xtarwall:xdefend-console) against this guard build
         working-directory: jvm/console
-        run: mvn -B -ntp verify || { sleep 15; mvn -B -ntp -U verify; }
+        run: |
+          # always against the guard built above, whatever version jvm/pom.xml carries (the pom's xdefend.version names
+          # the published core it releases against; a Central core without Reporter must never be picked up here)
+          V=$(sed -n '1,12s:^  <version>\([^<]*\)</version>.*:\1:p' ../pom.xml | head -1)
+          test -n "$V"
+          echo "guard version: $V"
+          mvn -B -ntp verify -Dxdefend.version="$V" || { sleep 15; mvn -B -ntp -U verify -Dxdefend.version="$V"; }
       - name: The JVM IDNA table is what scripts/gen-jvm-idna.py writes
         run: python3 scripts/gen-jvm-idna.py --check
 
