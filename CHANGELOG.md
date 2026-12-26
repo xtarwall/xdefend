@@ -11,8 +11,9 @@
     pull takes the head of the queue. Total POSTs in flight stay within `maxInFlight`.
   - Event retries keep their event id, count and time (a send that timed out but landed is counted once; matches that
     came in meanwhile go in the next event), and the retry count resets after the console answers, in every port.
-  - console.js and Python now match Go's queue: one FIFO with a slot hand-off when the in-flight cap is full (no timer
-    re-arm: with `coalesceMs` 0 and a slow console the old code re-armed a zero timer without pause), trap events and
+  - console.js and Python now match Go's queue: one FIFO with a slot hand-off when the in-flight cap is full (in
+    console.js no timer re-arm: with `coalesceMs` 0 and a slow console the old console.js re-armed a zero timer without
+    pause; Python never busy-looped there and moved to the same FIFO for parity), trap events and
     pulls inside the cap and started off the request path, and events dropped at a cap reported to `onError` at most
     once a second with a count (never on the request path). The guards' trap-source table (guard.js, Python guard.py)
     reports its drops at most once a second with a count too, as Go's does.

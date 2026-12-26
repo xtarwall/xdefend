@@ -809,7 +809,7 @@ def test_slow_console_with_coalesce_zero_and_a_full_cap_never_busy_loops():
     time.sleep(0.3)
     reads[0] = 0
     time.sleep(1.0)
-    assert reads[0] < 2000, reads[0]  # the old timer re-arm read the clock without pause
+    assert reads[0] < 2000, reads[0]  # parity with console.js (whose old timer re-arm read the clock without pause); main's Python passes this too
     assert len(r._waitq) == 199 and gate.peak == 1
     gate.release.set()
     assert r.drain(20.0)
