@@ -233,8 +233,9 @@ func (g *Guard) readPlain(kind, enc string, r *http.Request, ct string) (bodyVie
 
 // formParsedBefore: an outer handler already parsed the form the app reads, so the bytes left in r.Body are not what
 // the app acts on: a multipart form (r.MultipartForm), or an urlencoded one (r.PostForm; ParseForm reads the body only
-// for that media type, and sets PostForm to an empty map for every other type without reading anything, as
-// r.FormValue does, so a JSON or multipart body behind a FormValue call is still scanned as before).
+// for that media type and sets PostForm to an empty map for every other type without reading anything, so a JSON body
+// behind an r.FormValue call, or a multipart body behind a bare r.ParseForm, is still scanned as before; r.FormValue
+// on a multipart body parses it and sets r.MultipartForm, which counts).
 func formParsedBefore(r *http.Request, ct string) bool {
 	if r.MultipartForm != nil {
 		return true

@@ -44,13 +44,12 @@
   rule (XD035D; Go, Python).** Go: when an outer handler already parsed the form the app reads (`r.MultipartForm` set,
   or `r.PostForm` set on an `application/x-www-form-urlencoded` body) the guard would scan only the bytes left behind
   (a trailing second multipart past the parser's buffer), so the body is now marked unscanned; also when a body read
-  to its end gives fewer bytes than a known `ContentLength` (an outer handler read the first part). `r.FormValue` /
-  `r.ParseForm` on a JSON or multipart body reads nothing (it only sets an empty `PostForm`), so such a body is still
-  scanned as before. Python WSGI / Django: a multipart stream that ends before its `CONTENT_LENGTH` is unscanned too
-  (plain bodies already counted a short read as not whole). Python has no other place where a framework's cached parse
-  reaches the view past the guard: Django's `request.POST` / `FILES` was handled in XD035C, Flask / Werkzeug and
-  Starlette parse inside the app after the guard, and WebOb's `environ` form cache is tied to the `wsgi.input` object
-  the guard replaces. Without a slam nothing changes, `StrictUploads` alone included.
+  to its end gives fewer bytes than a known `ContentLength` (an outer handler read the first part). An outer
+  `r.ParseForm` on any body that is not urlencoded, or `r.FormValue` on one that is neither urlencoded nor multipart
+  (a JSON body behind a method-override middleware, say), reads nothing and only sets an empty `PostForm`, so such a
+  body is still scanned as before. Python WSGI / Django: a multipart stream that ends before its `CONTENT_LENGTH` is
+  unscanned too (plain bodies already counted a short read as not whole). Without a slam nothing changes,
+  `StrictUploads` alone included.
 - **Decoy touches sent without a window are rate-bounded, and the last outstanding slots wait for quiet networks
   (XD035D; console.js, `xdefend-console`).** A touch sent uncoalesced because the window table (or its network's share)
   is full now takes a token: 2 a second per IPv4 /24 | IPv6 /48 (burst 4) and 50 a second in all (burst 50); once the
@@ -61,7 +60,7 @@
 - **Decoy reporters coalesce and share (console.js, `xdefend-console` for Python).** Repeats of one (decoy, source key)
   within `coalesceMs` / `coalesce_ms` (default 5000, 0 = every touch) are not sent again; at most 5,000 pairs in that
   window, 312 per IPv4 /24 or IPv6 /48 and 500 per /16 or /32 (XD035C: past that the touch is sent without coalescing,
-  not dropped, so a flood of sources cannot hide a new source's first touch); at most 16 reports outstanding per /24 | /48 and 25 per
+  so a flood of sources cannot hide a new source's first touch; XD035D bounds the rate of such touches, see above); at most 16 reports outstanding per /24 | /48 and 25 per
   /16 | /32 within the 256 total (also with coalescing off); a non-IP source is never coalesced with another; a report
   that got no answer frees its pair. **Suppression is by design:** a repeated touch of the same decoy by the same source
   inside the window is not reported again (the console already has it, and the source is blocked locally either way).
