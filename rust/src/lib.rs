@@ -1,5 +1,5 @@
-//! XDefend for Rust: the in-app request guard, ported from guard.js through the Go port. Local only: no reporter, no
-//! console, no network code. Every request is checked in your own process against the rules of rules.json. In
+//! XDefend for Rust: the in-app request guard, ported from guard.js through the Go port. No network code in
+//! this crate: console reporting is the opt-in crate `xdefend-console` (a `Reporter`). Every request is checked in your own process against the rules of rules.json. In
 //! observe mode (the default) a match lets the request through and records the rule; in block mode it is answered
 //! 403, a source that keeps matching gets 429 for a while, and a source that touched one of your decoys gets 403 for
 //! `block_seconds`. Any error inside the guard lets the request through (fail open; `on_error` is told).
