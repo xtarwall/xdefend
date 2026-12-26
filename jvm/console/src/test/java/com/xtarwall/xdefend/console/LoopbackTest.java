@@ -29,6 +29,10 @@ class LoopbackTest {
     String base;
     final List<String> hits = Collections.synchronizedList(new ArrayList<>());
     final List<Throwable> errs = Collections.synchronizedList(new ArrayList<>());
+    /** released at the end of each test: a handler stalled mid-body returns then */
+    final java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+    /** how many /stall/ answers still stall (headers sent, then the body stops) */
+    final java.util.concurrent.atomic.AtomicInteger stalls = new java.util.concurrent.atomic.AtomicInteger(Integer.MAX_VALUE);
 
     @BeforeEach
     void start() throws IOException {
@@ -51,6 +55,20 @@ class LoopbackTest {
                 ex.close();
                 return;
             }
+            if (p.startsWith("/stall/") && stalls.getAndDecrement() > 0) {
+                // 200 and a declared length, a few bytes, then nothing (a console that stalls the body)
+                ex.sendResponseHeaders(200, 100);
+                OutputStream os = ex.getResponseBody();
+                os.write("{\"orgId\"".getBytes(StandardCharsets.UTF_8));
+                os.flush();
+                try {
+                    release.await(20, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                ex.close();
+                return;
+            }
             long t = System.currentTimeMillis() / 1000;
             String json = p.startsWith("/big/") ? "{\"orgId\":\"" + Fake.ORG + "\",\"mode\":\"block\",\"pad\":\"" + "x".repeat(1000001) + "\"}"
                     : "{\"orgId\":\"" + Fake.ORG + "\",\"mode\":\"block\"}";
@@ -68,7 +86,10 @@ class LoopbackTest {
     }
 
     @AfterEach
-    void stop() { server.stop(0); }
+    void stop() {
+        release.countDown();
+        server.stop(0);
+    }
 
     Console console(String prefix) {
         return new Console(new Console.Settings().consoleUrl(base + prefix).orgId(Fake.ORG).tripKey(Fake.TRIP_KEY).pullSeconds(0)
@@ -131,5 +152,42 @@ class LoopbackTest {
         Transport.Reply r = Transport.http(Duration.ofSeconds(2), null).post(base + "/big/x", Map.of(), new byte[0], Duration.ofSeconds(2), Console.MAX_ANSWER);
         assertEquals(200, r.status());
         assertNull(r.body(), "a declared length past the cap is not read");
+    }
+
+    /** REVIEW-AUTO-XD034 5: one deadline over the whole exchange, the body included (headers then a stalled body) */
+    @Test
+    void aStalledBodyFailsWithinTheTimeout() throws Exception {
+        Transport tr = Transport.http(Duration.ofSeconds(2), null);
+        long t0 = System.nanoTime();
+        IOException e = org.junit.jupiter.api.Assertions.assertThrows(IOException.class,
+                () -> tr.post(base + "/stall/x", Map.of(), new byte[0], Duration.ofMillis(300), Console.MAX_ANSWER));
+        long ms = (System.nanoTime() - t0) / 1_000_000;
+        assertTrue(ms < 2000, "failed after " + ms + " ms: " + e);
+        // maxBody 0 (decoy reports): the body is never read, so a stalled one costs nothing
+        t0 = System.nanoTime();
+        Transport.Reply r = tr.post(base + "/stall/y", Map.of(), new byte[0], Duration.ofMillis(300), 0);
+        ms = (System.nanoTime() - t0) / 1_000_000;
+        assertEquals(200, r.status());
+        assertNull(r.body());
+        assertTrue(ms < 2000, "took " + ms + " ms");
+    }
+
+    /** a pull whose answer stalls mid-body frees its slot at the timeout: drain finishes and the next pull runs */
+    @Test
+    void aStalledPullNeverHoldsTheNextPull() throws Exception {
+        stalls.set(1);
+        Console c = new Console(new Console.Settings().consoleUrl(base + "/stall").orgId(Fake.ORG).tripKey(Fake.TRIP_KEY)
+                .pullSeconds(3600).coalesceMs(0).timeoutMs(300).onError(errs::add));
+        XDefend g = XDefend.create(new Options().reporter(c).hints(false));
+        long t0 = System.nanoTime();
+        c.pull();
+        assertTrue(c.drain(3000), "the stalled pull is still holding its slot");
+        long ms = (System.nanoTime() - t0) / 1_000_000;
+        assertTrue(ms < 2500, "drained after " + ms + " ms");
+        assertEquals(Mode.OBSERVE, g.mode());
+        c.pull();
+        assertTrue(c.drain(5000));
+        assertEquals(2, hits.size(), hits.toString());
+        assertEquals(Mode.BLOCK, g.mode(), "the next pull ran and its signed answer applied");
     }
 }
