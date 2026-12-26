@@ -48,6 +48,8 @@ export interface DecoyReporterOptions {
   /** retries of a report the console answers 429 / 5xx or cannot be reached (default 4, max 4) */
   maxRetries?: number;
   sleep?: (ms: number) => Promise<void>;
+  /** repeats of one (decoy, source key) within this window are not sent again (default 5000, 0..60000; 0 = every touch) */
+  coalesceMs?: number;
 }
 
 export interface DecoyReporter {

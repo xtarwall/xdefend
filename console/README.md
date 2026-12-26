@@ -72,7 +72,14 @@ events, pulls, answers and decoy reports carry signed telemetry that must not cr
 - **Decoy touches** (`createDecoyReporter`): ids, time and the request's IP / ASN / country / user agent / method /
   path, POSTed to `reportUrl` with an `x-xtarwall-signature` HMAC; retried with backoff on `429`/`5xx` (at most 4
   retries within about 20 seconds, at most 100 waiting to retry and 256 outstanding: queued, in flight or retrying,
-  re-signed with the same trip id), then dropped with `onError`.
+  re-signed with the same trip id), then dropped with `onError`. Repeats of one (decoy, source) within `coalesceMs`
+  (default 5000, 0 = every touch) are not sent again: the console already has that source's touch of that decoy (an
+  IPv6 source by its /64). At most 5,000 (decoy, source) pairs are held in that window, at most 312 from one IPv4 /24 or
+  IPv6 /48 and 500 from one /16 or /32; at most 16 reports outstanding from one /24 | /48 and 25 from one /16 | /32
+  (also with `coalesceMs` 0). A source that is not an IP is never coalesced with another. Touches dropped at a cap
+  reach `onError` at most once a second with a count, never from inside `trip()`. The path is built from the raw
+  request target with each segment's `;params` (raw `;` or encoded `%3B` / `%253B`) cut before decoding, so a
+  `jsessionid` or a token in a parameter never leaves your server (`/a;token=x%2FS3CR3T/.env` is sent as `/a/.env`).
 
 Every source string is cut before it is sent, in events, trap events and decoy touches: ip 64, country 8, user agent
 512, method 16, path 512 characters.

@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+- **Path parameters read from the raw target (XD035; JavaScript, Python and Go, parity with the JVM fixes of PR #92).**
+  - Slam: a request is also read from its RAW path with each segment's `;params` cut before percent-decoding (a raw
+    `;` or an encoded `%3B` / `%3b`, also nested `%253B`; only a raw `/` ends a segment), so `/admin;%2Fx` reaches a
+    slam on `/admin` as a servlet container routes it (it used to read `/admin/x`). A slam only ever denies more.
+    New conformance case `raw-params-encoded-slash` in `conformance/slam-cases.json`.
+  - Reported paths (reporter events, trap events, response tripwire events, decoy touches) are built from the raw
+    target: query and fragment cut, capped, `;params` cut per raw segment (incl. encoded `;`), decoded, decoded `;`
+    cut. A `jsessionid` or a token inside a parameter is never sent: `/a;token=x%2FS3CR3T/.env` is reported as
+    `/a/.env`. The local `onEvent` / `on_event` feed is unchanged (the decoded request path).
+- **Opaque plain bodies under a slammed body rule (Go, Python).** A declared binary body of opaque bytes (for example
+  `application/octet-stream` with control bytes, which sniffs as neither JSON nor text) counts as unread under a slammed
+  body-reading rule (403), as an opaque multipart part already did and as the JVM does. Without a slam nothing changes
+  (still never inspected, never size-limited, and never a strict-uploads refusal).
+- **Decoy reporters coalesce and share (console.js, `xdefend-console` for Python).** Repeats of one (decoy, source key)
+  within `coalesceMs` / `coalesce_ms` (default 5000, 0 = every touch) are not sent again; at most 5,000 pairs in that
+  window, 312 per IPv4 /24 or IPv6 /48 and 500 per /16 or /32; at most 16 reports outstanding per /24 | /48 and 25 per
+  /16 | /32 within the 256 total (also with coalescing off); a non-IP source is never coalesced with another; a report
+  that got no answer frees its pair. **Suppression is by design:** a repeated touch of the same decoy by the same source
+  inside the window is not reported again (the console already has it, and the source is blocked locally either way).
+  Touches dropped at a cap reach `onError` at most once a second with a count, never from inside `trip()` (the request
+  path); the old per-touch `onError` on the outstanding and retry-wait caps is gone.
+
 ## 0.1.10 (26 December 2026)
 
 The JavaScript package `@xtarwall/xdefend` (npm, JSR) and the Python, JVM, .NET and Ruby packages move to 0.1.10; Go is
