@@ -17,15 +17,18 @@
 //       a slam denied) becomes a minimal signed event (kind, the slam id, count, IP / ASN / country, user agent,
 //       method, path, time; never a session, user or credential reference) POSTed to <console>/api/defend/trap; at
 //       most 256 waiting, each retried at most 3 times with the same event id.
-//     - it never sits in the request path: every call has a timeout (timeoutMs), at most maxInFlight run at once,
-//       repeats of one (rule, action, source) within coalesceMs ride along as one event with a count (at most 5,000
-//       sources waiting), and a 429 / 5xx / unreachable console is retried at most 3 times, then dropped (onError).
+//     - it never sits in the request path: every call has a timeout (timeoutMs), at most maxInFlight run at once
+//       (events and trap events share maxInFlight - 1 slots in one queue; the pull keeps the last one, or the head
+//       of the queue with maxInFlight 1), repeats of one (rule, action, source key) within coalesceMs ride along as one
+//       event with a count (at most 5,000 sources waiting, 312 per IPv4 /24 or IPv6 /48, 500 per /16 or /32), and a
+//       429 / 5xx / unreachable console is retried at most 3 times with the same event id, then dropped (onError);
+//       drops at a cap reach onError once a second with a count.
 //   createDecoyReporter({ reportUrl, orgId, tripKey })      ->  createDecoyGuard({ reporter })
 //     - each decoy touch becomes a signed report (ids, time, IP / ASN / country / user agent / method / path; no query
 //       string, never a body) POSTed to reportUrl; a 429 / 5xx / unreachable answer is retried with backoff, re-signed
 //       each time with the same trip id (the console records it once): every attempt has a timeout (timeoutMs,
-//       default 5 s), at most 4 retries within about 20 seconds, at most 100 reports waiting at once; past that the
-//       report is dropped and onError is called.
+//       default 5 s), at most 4 retries within about 20 seconds, at most 100 reports waiting to retry and 256
+//       outstanding; past that the report is dropped and onError is called.
 // It never contacts the attacker or anyone else: the only traffic is to the console URL you configure. The trip key
 // stays on your server: never ship it to a browser.
 

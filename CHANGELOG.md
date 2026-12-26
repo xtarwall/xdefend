@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- **Console reporters: caps, pull priority and parity (XD032), in JavaScript, Python and Go.**
+  - Two-tier network share in every port: at most 312 waiting sources per IPv4 /24 or IPv6 /48 AND 500 per IPv4 /16
+    or IPv6 /32 (both counts kept on the entry), so many /48s of one /32 cannot fill the 5,000-source table; every
+    non-IP source is one bucket (Go now counts it like Python).
+  - Pull priority in every port: the one pull keeps its own slot (events and trap events share `maxInFlight - 1`), so
+    a queue full of events or trap events on a slow console never delays a policy update; with `maxInFlight` 1 the
+    pull takes the head of the queue. Total POSTs in flight stay within `maxInFlight`.
+  - Event retries keep their event id, count and time (a send that timed out but landed is counted once; matches that
+    came in meanwhile go in the next event), and the retry count resets after the console answers, in every port.
+  - console.js and Python now match Go's queue: one FIFO with a slot hand-off when the in-flight cap is full (no timer
+    re-arm: with `coalesceMs` 0 and a slow console the old code re-armed a zero timer without pause), trap events and
+    pulls inside the cap and started off the request path, and events dropped at a cap reported to `onError` at most
+    once a second with a count (never on the request path). The guards' trap-source table (guard.js, Python guard.py)
+    reports its drops at most once a second with a count too, as Go's does.
+  - console.js follow-ups from the Python port: coalescing on the guard's source key (IPv6 by /64, IPv4-mapped as
+    IPv4; `sourceKeys` copied so the plug-in keeps no runtime dependency, a test holds it equal to the core's), newest
+    answer only (the compare, the record and the apply run in one synchronous step after the async signature check, so
+    an older answer that finishes later is ignored), source strings cut in events and decoy touches (64/8/512/16/512),
+    and at most 256 decoy touches outstanding (queued, in flight or retrying, counted from the call).
+  - CI now runs the console plug-in's tests (`console/`, against this checkout's guard) on Node 20, 22 and 24.
+- **Unread bodies, REVIEW-AUTO-XD031 items 13-15.** Express: an HTTP/2 request (no Content-Length or Transfer-Encoding)
+  whose stream did not end with its headers carries a body, so one no parser consumed is unread under a slammed body
+  rule. Python and Go: a multipart part the scanner could not inspect (opaque binary; in Python also a body read that
+  failed part way, in Go a read error) is kept apart from `strict_uploads` / `StrictUploads` and the `body.unscanned`
+  toggle, so a slammed body-reading rule refuses it (403) with strict uploads off or `body.unscanned` disabled, also
+  when it is the only part; without a slam nothing changes. Go: the unreachable `"unscanned"` toggle check is removed.
+
 - **Slam fix round 4 (review of PR #89), in JavaScript, Python and Go.** The built-in Worker (`workerInspectBody` on)
   now marks a body still content-encoded (anything but `identity`), in a charset other than UTF-8 / ASCII, with two
   charset parameters or with two Content-Type values as unread, so a slammed body-reading rule refuses a gzip or

@@ -31,7 +31,8 @@ Pass the decoy guard to `create_guard(decoys=...)`: its routes are checked only 
 - **Events** to `<console_url>/api/defend/event` (rule id, `observed`/`blocked`, count, method, path without query, IP,
   ASN, country, user agent, time), at most one per rule and source every `coalesce_ms` (5 s) with a count (the source
   is the guard's source key: an IPv6 address by its /64, IPv4-mapped IPv6 as IPv4; at most 5,000 sources waiting, at
-  most 312 of them from one IPv4 /24 or IPv6 /48); **pulls** to
+  most 312 of them from one IPv4 /24 or IPv6 /48 and 500 from one IPv4 /16 or IPv6 /32; a retry keeps its event id);
+  **pulls** to
   `/api/defend/pull` every `pull_seconds` (30; 0 = never); **trap events** (`rule_slammed`, `slam_blocked`) to
   `/api/defend/trap`, at most 256 waiting, 3 retries with the same event id; **decoy touches** to `report_url`, signed
   with the trip key in `x-xtarwall-signature`, at most 4 retries within about 20 s, at most 100 waiting to retry and
@@ -43,8 +44,12 @@ Pass the decoy guard to `create_guard(decoys=...)`: its routes are checked only 
 - It never sits in the request path: work goes to a background sender (started on first use and again after a fork),
   and a forked child (gunicorn / uwsgi preload) starts with fresh locks and empty queues,
   every call has one deadline for the whole call, reading the answer included, as `AbortSignal.timeout` in JS
-  (`timeout_ms`, 3 s; decoy 5 s; only a hung DNS lookup is left to the system resolver), at most `max_in_flight` (16) run at once, a `429`/`5xx`/
-  unreachable console is retried at most 3 times then dropped (`on_error`). No environment proxy; redirects are not
+  (`timeout_ms`, 3 s; decoy 5 s; only a hung DNS lookup is left to the system resolver), at most `max_in_flight` (16) run at once: events
+  and trap events share `max_in_flight - 1` slots in one queue (a finishing call hands its slot to the next; nothing
+  spins while the console is slow) and the pull keeps the last one, so a flood of events never delays a policy update
+  (with `max_in_flight=1` the pull goes to the head of the queue); a `429`/`5xx`/unreachable console is retried at most
+  3 times then dropped (`on_error`); events dropped at a cap reach `on_error` once a second with a count, never on the
+  request thread. No environment proxy; redirects are not
   followed. `transport=` takes your own `(url, headers, body, timeout_s) -> (status, headers, body)` (tests use a fake).
 
 Tests: `python -m pytest` in `python/` runs them with the guard (`tests/test_console.py`, a fake console that checks
