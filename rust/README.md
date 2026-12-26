@@ -274,6 +274,25 @@ frees the slot). `guard.contain()` returns the counters. **Public API change (cr
 struct literal (no `..Default::default()`) or destructures them exhaustively must add the field (why the crate
 moved from 0.4 to 0.5).
 
+## Console reporting and slam (opt-in)
+
+The crate has no network code. To report to an Xtarwall console, plug in a `Reporter` (the separate crate
+`xdefend-console`, which holds the only XDefend for Rust code that talks to the network) with `Options::reporter`:
+
+- it gets each rule match as a `ReportInfo` (ip, asn, country, user agent, method, and a path built from the raw target
+  with the query and every `;params` cut): never a body, a query, a cookie or another header. Identity denies stay
+  local (`on_event` only).
+- it applies only answers it verified (signature, time window, org) through the `Sink` it was attached with; the guard
+  bounds every field again: mode observe or block, only the console toggles switched off, at most 1,000 blocks for
+  1 s .. a day. `XDefend::mode()` is then the console's mode (always observe with `allow_block: false`).
+- `Trap { slam: true, ..Default::default() }` (with a reporter, `allow_block` not false) also applies the console's
+  slam list: a slammed path (exact, its one method; HEAD hits a GET slam) answers 403 in any mode, a slammed rule
+  blocks in observe mode too, and under a slammed body rule a body the guard could not read whole is refused.
+  `XDefend::slam()` lists the slams in force; `case_sensitive_paths: true` compares paths case-sensitively.
+
+Your own reporter implements `attach`, `event`, `tick`, `pull`, `drain` (and optionally `trap`); every call must return
+at once (queue the work for your own thread or task).
+
 ## Tests
 
 `cargo test --all-features` runs `conformance/cases.json` (every request, sequence and vector), the http cases of
