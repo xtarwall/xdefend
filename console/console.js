@@ -10,7 +10,8 @@
 //     - the console's answers are HMAC-signed. An answer is handed to the guard ONLY when its signature verifies (over
 //       the exact body, inside +-5 minutes, with the key derived from your trip key) and it names your org; anything
 //       else is ignored, so the console URL cannot be used by anyone else to switch your guard to block mode or to get
-//       a user blocked. The guard then bounds what it applies (mode, toggles, block list size and length, and the
+//       a user blocked. Each field (mode, toggles, block list, slam list) applies only when not older than the newest
+//       answer that carried it. The guard then bounds what it applies (mode, toggles, block list size and length, and the
 //       optional slam list, passed through untouched: only a guard created with trap.slam applies it; this plug-in
 //       never creates a slam).
 //     - trap(kind, info): each slam action the guard hands over (rule_slammed: a slam applied; slam_blocked: a request
@@ -22,7 +23,11 @@
 //       of the queue with maxInFlight 1), repeats of one (rule, action, source key) within coalesceMs ride along as one
 //       event with a count (at most 5,000 sources waiting, 312 per IPv4 /24 or IPv6 /48, 500 per /16 or /32), and a
 //       429 / 5xx / unreachable console is retried at most 3 times with the same event id, then dropped (onError);
-//       drops at a cap reach onError once a second with a count.
+//       drops at a cap reach onError once a second with a count. One batch of an entry is in flight at a time.
+//     - Workers: event(), trap() and tick() return the work they started, the slot hand-off included, so waitUntil
+//       holds it; a queued report's promise settles when it is sent or dropped; a slot whose POST never settles is
+//       reclaimed after timeoutMs + 1 s; a timer that never fired (the isolate froze) is flushed by the next event,
+//       tick or full-table check.
 //   createDecoyReporter({ reportUrl, orgId, tripKey })      ->  createDecoyGuard({ reporter })
 //     - each decoy touch becomes a signed report (ids, time, IP / ASN / country / user agent / method / path; no query
 //       string, never a body) POSTed to reportUrl; a 429 / 5xx / unreachable answer is retried with backoff, re-signed

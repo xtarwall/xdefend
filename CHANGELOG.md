@@ -22,6 +22,21 @@
     an older answer that finishes later is ignored), source strings cut in events and decoy touches (64/8/512/16/512),
     and at most 256 decoy touches outstanding (queued, in flight or retrying, counted from the call).
   - CI now runs the console plug-in's tests (`console/`, against this checkout's guard) on Node 20, 22 and 24.
+  - (XD032B) One batch of an entry in flight at a time, in every port: with `coalesceMs` shorter than the console's
+    answer time two batches of one source could be in flight, and when both failed the second overwrote the first's
+    retry, losing its count silently. Now flush and schedule wait for the batch in flight (claimed in the step that took
+    it, ended with its retry bookkeeping in one locked step in Go and Python), and its completion schedules again.
+  - (XD032B) Newest answer only is now per field, in every port: mode, toggles, the block list (with its seconds) and
+    the slam list each keep the signed time of the newest answer that carried them, so an event answer carrying only a
+    block list never makes a later-arriving, earlier-signed pull lose its mode or slam list. A pull answer with a field
+    dropped as older asks for one early re-pull (1 s; once per pull cycle, never chained).
+  - (XD032B, console.js on Cloudflare Workers) `event()`, `trap()` and `tick()` return the work they started, the slot
+    hand-off to the next queued report included, so `waitUntil` holds it; a queued report's promise settles when it is
+    sent or dropped (it resolved at once before). Each in-flight slot is a lease: a POST whose promise never settles (a
+    request context that ended, a fetch that ignores its signal) loses its slot after `timeoutMs` + 1 s, the slot goes
+    to the head of the queue and the lost send is retried with its event id. A coalescing timer overdue by more than
+    that never fired (a frozen isolate): the next event of that source flushes it within its own call, and `tick()` and
+    a full source table sweep such entries (at most once a second), so they cannot hold their place forever.
 - **Unread bodies, REVIEW-AUTO-XD031 items 13-15.** Express: an HTTP/2 request (no Content-Length or Transfer-Encoding)
   whose stream did not end with its headers carries a body, so one no parser consumed is unread under a slammed body
   rule. Python and Go: a multipart part the scanner could not inspect (opaque binary; in Python also a body read that
