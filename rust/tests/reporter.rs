@@ -657,6 +657,37 @@ fn observe_mode_body_refusals_under_a_slammed_body_rule() {
         None,
         "a readable body passes"
     );
+    // a well-formed multipart (exact Content-Length, an epilogue) passes under the slam; a negative amount in it is forced
+    let mp =
+        b"--XB\r\nContent-Disposition: form-data; name=\"amount\"\r\n\r\n5\r\n--XB--\r\n".to_vec();
+    assert_eq!(
+        post(
+            &g,
+            "multipart/form-data; boundary=XB",
+            &mp,
+            &[],
+            true,
+            false
+        )
+        .0,
+        None,
+        "well-formed multipart"
+    );
+    let neg =
+        b"--XB\r\nContent-Disposition: form-data; name=\"amount\"\r\n\r\n-5\r\n--XB--\r\n".to_vec();
+    assert_eq!(
+        post(
+            &g,
+            "multipart/form-data; boundary=XB",
+            &neg,
+            &[],
+            true,
+            false
+        )
+        .0,
+        Some(403),
+        "forced rule on a part"
+    );
     // a read error, and a body shorter than its Content-Length
     assert_eq!(
         post(&g, "application/json", br#"{"amount":5}"#, &[], false, true).0,

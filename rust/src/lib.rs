@@ -838,6 +838,9 @@ impl XDefend {
         if !self.allow_block {
             return Mode::Observe;
         }
+        if self.console.reporter.is_none() {
+            return self.local_mode; // local-only: no console answer can arrive, no lock taken
+        }
         self.console.snapshot().mode.unwrap_or(self.local_mode)
     }
 
