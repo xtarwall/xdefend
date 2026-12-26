@@ -42,7 +42,7 @@ class DecoyAndJsonTest {
         long t = Long.parseLong(sig.substring(2, sig.indexOf(',')));
         assertEquals("t=" + t + ",v1=" + Wire.sign(Fake.TRIP, t, c.raw), sig, "signed with the raw trip key");
         assertEquals("decoy-1", c.json.get("decoyId"));
-        assertEquals(Map.of("ip", "203.0.113.9", "userAgent", "t/1", "method", "GET", "path", "/wp-admin/x"), c.json.get("source"));
+        assertEquals(Map.of("ip", "203.0.113.9", "userAgent", "t/1", "method", "GET", "path", "/wp-admin"), c.json.get("source"));
         for (Fake.Call x : f.calls) assertEquals(c.body, x.body, "the same trip id and body on every attempt");
         assertTrue(errs.isEmpty(), errs.toString());
         // the settings are checked
@@ -62,6 +62,16 @@ class DecoyAndJsonTest {
         assertTrue(d.drain(5000));
         assertEquals(1, f.calls.size(), "only decoy_hit events");
         assertEquals("decoy-admin", f.calls.get(0).json.get("decoyId"));
+        // REVIEW-AUTO-XD034 4 on the decoy channel: the event's path is decoded, so nothing after a ';' is sent
+        assertEquals("/old-admin", DecoyReporter.pathOnly("/old-admin;token=x/S3CR3T/y"));
+        assertEquals("/", DecoyReporter.pathOnly(";x"));
+        f.calls.clear();
+        // (a route decoy does not match a ';params' path; a canary-key hit can come on any path, decoded as here)
+        d.trip("canary-1", new ReportInfo("203.0.113.7", 0, "", "", "GET", "/api;token=x/S3CR3T/y"));
+        assertTrue(d.drain(5000));
+        assertEquals(1, f.calls.size());
+        assertTrue(!f.calls.get(0).body.contains("S3CR3T"), f.calls.get(0).body);
+        assertEquals("/api", ((Map<?, ?>) f.calls.get(0).json.get("source")).get("path"));
     }
 
     @Test

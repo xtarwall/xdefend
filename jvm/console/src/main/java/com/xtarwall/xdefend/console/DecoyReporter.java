@@ -254,23 +254,19 @@ public final class DecoyReporter {
         return Double.isNaN(v) || Double.isInfinite(v) ? System.currentTimeMillis() : v;
     }
 
-    /** the path without query, fragment or ;params */
+    /**
+     * The path without query, fragment or anything from the first ';' on. A decoy_hit event carries the DECODED path, so
+     * an encoded '/' inside a param ({@code /a;token=x%2FS3CR3T/b} reads {@code /a;token=x/S3CR3T/b}) cannot be told
+     * from a segment boundary: everything after the first ';' is cut, so a param's value never leaves the server
+     * (REVIEW-AUTO-XD034 4; the core's own report paths are built from the raw target instead).
+     */
     static String pathOnly(String p) {
         String s = p == null || p.isEmpty() ? "/" : p;
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
-            if (c == '?' || c == '#') { s = s.substring(0, i); break; }
+            if (c == '?' || c == '#' || c == ';') { s = s.substring(0, i); break; }
         }
-        // each segment's ;params cut too (a jsessionid never leaves the server), as the guard's reported paths
-        StringBuilder b = new StringBuilder(s.length());
-        boolean skip = false;
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c == '/') skip = false;
-            else if (c == ';') skip = true;
-            if (!skip) b.append(c);
-        }
-        return b.length() == 0 ? "/" : b.toString();
+        return s.isEmpty() ? "/" : s;
     }
 
     private void submit(Runnable f, double delayMs) {
