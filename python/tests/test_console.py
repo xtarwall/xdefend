@@ -917,3 +917,32 @@ def test_guard_trap_source_drops_told_once_a_second():
     g._trap_drop_at -= 1000
     g._trap_event("slam_blocked", {"ip": "10.99.0.1"}, "/x", None)
     assert len(errs) == 2 and "50 trap events dropped" in str(errs[1])
+
+
+# ---- XD032 E (REVIEW-AUTO-XD031 item 14): an unscanned multipart part under a slammed body rule, whatever the toggles --
+_BIN = b"\x00\x01\x02\x03\xff\xfe binary {\"amount\":-5}"
+_ONLY = (b"--XB\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+         + _BIN + b"\r\n--XB--\r\n")
+_WITH_FIELD = b"--XB\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nhello\r\n" + _ONLY
+
+
+@pytest.mark.parametrize("body", [_ONLY, _WITH_FIELD], ids=["binary-only", "with-field"])
+@pytest.mark.parametrize("opts", [{}, {"strict_uploads": True, "disable": ["body.unscanned"]}, {"disable": ["body.unscanned"]}],
+                         ids=["strict-off", "strict-unscanned-off", "unscanned-off"])
+def test_xd032_unscanned_part_refused_under_slam_whatever_the_toggles(body, opts):
+    from test_adapters import run_wsgi, wsgi_app
+    hdr = {"CONTENT_TYPE": "multipart/form-data; boundary=XB", "CONTENT_LENGTH": str(len(body))}
+    g = _slam_guard([{"ruleId": "money.negative-amount", "method": "POST"}], **opts)
+    assert run_wsgi(g.wsgi(wsgi_app), path="/pay", method="POST", headers=hdr, body=body)[0].startswith("403")
+    g = _slam_guard([], **opts)  # no slam: the toggles keep the upload going
+    assert run_wsgi(g.wsgi(wsgi_app), path="/pay", method="POST", headers=hdr, body=body)[0].startswith("200")
+
+
+@pytest.mark.parametrize("opts", [{}, {"strict_uploads": True, "disable": ["body.unscanned"]}], ids=["strict-off", "strict-unscanned-off"])
+def test_xd032_asgi_unscanned_part_refused_under_slam(opts):
+    from test_adapters import run_asgi, echo_app
+    hdr = [("content-type", "multipart/form-data; boundary=XB"), ("content-length", str(len(_ONLY)))]
+    for slams, want in (([{"ruleId": "money.negative-amount", "method": "POST"}], 403), ([], 200)):
+        g = _slam_guard(slams, **opts)
+        sent = run_asgi(g.asgi(echo_app), path=b"/pay", method="POST", headers=hdr, body=_ONLY)
+        assert sent[0]["status"] == want, (slams, sent[0])

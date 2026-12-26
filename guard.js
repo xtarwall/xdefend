@@ -562,15 +562,17 @@ async function workerReadPrefix(stream, max) {
   for (const x of parts) { all.set(x, o); o += x.byteLength; }
   return { bytes: all, more: n > max };
 }
-/** Express / node:http: true when the request carries a body (Content-Length > 0, or a Transfer-Encoding) that no body
- *  parser consumed: req.body undefined (Express 5, or no parser before the guard), or an empty {} the parser left
- *  without reading the stream (Express 4's body-parser for a type it does not take: no req._body, stream not ended). */
+/** Express / node:http: true when the request carries a body (Content-Length > 0, or a Transfer-Encoding; on HTTP/2,
+ *  which needs neither, any request whose stream did not end with its headers) that no body parser consumed: req.body
+ *  undefined (Express 5, or no parser before the guard), or an empty {} the parser left without reading the stream
+ *  (Express 4's body-parser for a type it does not take: no req._body, stream not ended). */
 function expressBodyUnread(req) {
   try {
     const h = req.headers || {};
     const cl = Number(String(h["content-length"] ?? "").trim() || "0");
     const te = String(h["transfer-encoding"] ?? "").trim();
-    if (!((Number.isFinite(cl) && cl > 0) || te)) return false;
+    const h2 = Number(req.httpVersionMajor) >= 2 && req.stream?.endAfterHeaders !== true;
+    if (!((Number.isFinite(cl) && cl > 0) || te || h2)) return false;
     const b = req.body;
     if (b === undefined || b === null) return true;
     if (req._body === true || req.readableEnded === true) return false;

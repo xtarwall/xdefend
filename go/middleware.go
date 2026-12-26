@@ -201,11 +201,14 @@ func (g *Guard) InfoFrom(r *http.Request) (info Info, unread string) {
 	if bv.views != nil || bv.uninspectable {
 		info.Body = bv
 	}
-	if unread == "too-large" && !g.tooLargeOn || unread == "encoding" && !g.encodingOn || unread == "unscanned" && !g.unscannedOn {
+	// ("unscanned" is only ever set with body.unscanned on, so it needs no toggle check here)
+	if unread == "too-large" && !g.tooLargeOn || unread == "encoding" && !g.encodingOn {
 		unread = ""
 		info.bodyUnread = true // a slammed body-reading rule still refuses it (Decide)
 	}
-	if bv.uninspectable && !g.uninspectOn {
+	if bv.uninspectable && !g.uninspectOn || bv.unscanned {
+		// also with StrictUploads off or body.unscanned disabled, and with no views at all: a part the guard could not
+		// inspect is unread for a slammed body-reading rule
 		info.bodyUnread = true
 	}
 	return info, unread
@@ -228,7 +231,7 @@ func (g *Guard) readMultipart(scan *multipartScan, r *http.Request) (bodyViews, 
 	sp := &spool{}
 	buf := make([]byte, 32<<10)
 	var rest io.Reader = orig
-	over := false
+	over, readErr := false, false
 	for {
 		n, err := orig.Read(buf)
 		if n > 0 {
@@ -245,6 +248,7 @@ func (g *Guard) readMultipart(scan *multipartScan, r *http.Request) (bodyViews, 
 		if err != nil {
 			g.onError(err)
 			rest = errReader{err}
+			readErr = true
 			break
 		}
 	}
@@ -258,9 +262,10 @@ func (g *Guard) readMultipart(scan *multipartScan, r *http.Request) (bodyViews, 
 	}
 	scan.feed(nil, true)
 	if scan.seen == 0 {
-		return bodyViews{}, ""
+		return bodyViews{unscanned: readErr}, ""
 	}
 	views, bad, tooLarge := scan.result()
+	unscanned := scan.unscanned || readErr
 	// strict uploads: ANY part the guard could not fully inspect — an opaque binary part (scan.unscanned) OR bytes past
 	// the read budget (tooLarge) — fails closed, decided here INDEPENDENTLY of body.too-large. The marker is chosen by
 	// which rule is ENABLED, so the downstream enabled-state gate cannot drop the block: with body.unscanned on it is
@@ -268,14 +273,14 @@ func (g *Guard) readMultipart(scan *multipartScan, r *http.Request) (bodyViews, 
 	// body.unscanned does not lose a too-large block (F5 inverse). Outside strict mode the too-large outcome is unchanged.
 	if g.strictUploads && !bad && (scan.unscanned || tooLarge) {
 		if g.unscannedOn {
-			return bodyViews{views: views, uninspectable: bad}, "unscanned"
+			return bodyViews{views: views, uninspectable: bad, unscanned: unscanned}, "unscanned"
 		}
 		// body.unscanned disabled: fall through so a too-large keeps "too-large" (and an opaque-only part releases)
 	}
 	if tooLarge {
-		return bodyViews{views: views, uninspectable: bad}, "too-large"
+		return bodyViews{views: views, uninspectable: bad, unscanned: unscanned}, "too-large"
 	}
-	return bodyViews{views: views, uninspectable: bad}, ""
+	return bodyViews{views: views, uninspectable: bad, unscanned: unscanned}, ""
 }
 
 // requestTarget is the raw target the server read (never a decoded path). An absolute-form target ("GET

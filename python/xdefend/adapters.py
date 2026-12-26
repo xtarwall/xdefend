@@ -678,13 +678,17 @@ def source_ip(guard, x, peer, xff):
     return guard.ip_from(peer, xff)
 
 
-def _set_body(info, views, unread):
+def _set_body(info, views, unread, unscanned=False):
     if views is UNINSPECTABLE:
         info["body"] = UNINSPECTABLE
     elif views:
         info["views"] = views
     if unread:
         info["unread"] = unread
+    if unscanned:
+        # a multipart part the scanner could not fully inspect (opaque binary) or a read that failed part way, kept
+        # apart from strict_uploads and the body.unscanned toggle: a slammed body-reading rule refuses it either way
+        info["body_unscanned"] = True
 
 
 def _headers_from_asgi(scope):
@@ -790,7 +794,7 @@ def asgi_middleware(guard, app):
             info["ip"] = source_ip(guard, scope, peer, headers.get("x-forwarded-for"))
             info["request"] = scope  # handed only to a contain trap's identify()
             kind, enc, unread = body_plan(guard, headers)
-            views = None
+            views, unscanned = None, False
             scan = start_multipart(headers.get("content-type"), guard._max_read, guard._max_upload) if kind == "multipart" and not unread else None
             if scan is UNINSPECTABLE:
                 views = UNINSPECTABLE
@@ -801,6 +805,7 @@ def asgi_middleware(guard, app):
                     unread = "unscanned"
             elif scan is not None:
                 views, unread = await _asgi_multipart(scan, replay, receive)
+                unscanned = bool(scan.unscanned)
                 # strict uploads, enabled-aware so the downstream gate cannot drop the block (F5). A part the guard could
                 # not fully inspect — an opaque binary part (scan.unscanned) OR a scanned field past the read budget
                 # (unread "too-large", within max_upload) — fails closed as body.unscanned (403) when that rule is on;
@@ -829,7 +834,7 @@ def asgi_middleware(guard, app):
                         ended = not msg.get("more_body", False)
                         more = not ended and len(body) <= cap
                     views, unread = body_info(kind, enc, body, ended, headers.get("content-type"), cap)
-            _set_body(info, views, unread)
+            _set_body(info, views, unread, unscanned)
             d = guard.decide(info)
         except Exception as e:  # fail open
             guard._on_error(e)
@@ -920,7 +925,7 @@ def info_from_environ(guard, env, read_body=None, read_all=None):
     peer = env.get("REMOTE_ADDR")
     info["ip"] = source_ip(guard, env, peer, headers.get("x-forwarded-for"))
     kind, enc, unread = body_plan(guard, headers)
-    views = None
+    views, unscanned = None, False
     scan = start_multipart(headers.get("content-type"), guard._max_read, guard._max_upload) if kind == "multipart" and not unread else None
     if scan is UNINSPECTABLE:
         views = UNINSPECTABLE
@@ -938,6 +943,7 @@ def info_from_environ(guard, env, read_body=None, read_all=None):
             # as body.unscanned; the request info built above is kept, so the response tripwire still runs
             guard._on_error(e)
             whole = False
+            unscanned = True  # never scanned whole: unread for a slammed body rule whatever the toggles
             if guard._strict_uploads and guard._unscanned_on:
                 unread = "unscanned"
         if whole:
@@ -949,6 +955,7 @@ def info_from_environ(guard, env, read_body=None, read_all=None):
                     unread = "unscanned"
             elif scan.seen:
                 views, unread = scan.result()
+                unscanned = bool(scan.unscanned)
                 # strict uploads, enabled-aware (F5): a scanned part the guard could not fully inspect fails closed as
                 # body.unscanned (403) when that rule is on; when off, the too-large signal keeps its own answer so a
                 # disabled body.unscanned loses no too-large block.
@@ -966,7 +973,7 @@ def info_from_environ(guard, env, read_body=None, read_all=None):
             if got:
                 data, whole = got
                 views, unread = body_info(kind, enc, data, whole, headers.get("content-type"), guard._max_read)
-    _set_body(info, views, unread)
+    _set_body(info, views, unread, unscanned)
     return info
 
 

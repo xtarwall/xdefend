@@ -44,6 +44,9 @@ var (
 type bodyViews struct {
 	views         []any
 	uninspectable bool
+	// unscanned: a multipart part the scanner could not fully inspect (opaque binary) or a read that failed part way,
+	// kept apart from StrictUploads and the body.unscanned toggle: a slammed body rule refuses it either way (Decide)
+	unscanned bool
 }
 
 // viewSet keeps views in order, without empty or repeated ones.

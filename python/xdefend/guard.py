@@ -1172,8 +1172,8 @@ class Guard(object):
                 # an adapter's unread mark (past max_read, a content encoding, an unscanned part) or a body read the wrong
                 # way is unread whatever the operator's disable toggles say (body.too-large off keeps large uploads
                 # working, never a slammed body rule's bypass): refused as guard.js bodyCut does
-                if not body_cut and (info.get("unread") or info.get("body") is UNINSPECTABLE):
-                    body_cut = True
+                if not body_cut and (info.get("unread") or info.get("body") is UNINSPECTABLE or info.get("body_unscanned") is True):
+                    body_cut = True  # body_unscanned: a part the scanner could not inspect, with or without strict uploads / views
             if slam_body and not ib:
                 # body inspection off: the slammed body rule cannot see a body this request carries (warned once per slam)
                 self._slam_ineffective(ctx0, sl, sr)
