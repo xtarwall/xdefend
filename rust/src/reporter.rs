@@ -686,7 +686,8 @@ pub(crate) fn event_path(p: &str) -> String {
 /// resolved, query and fragment cut, capped at the path cap the rules read, each raw segment cut at its first raw or
 /// encoded ';', decoded, any decoded ';' cut too, then event_path. A jsessionid or other path parameter never leaves
 /// the server ("/a;token=x%2FS3CR3T/.env" is "/a/.env"); the local on_event feed keeps the decoded request path.
-pub(crate) fn report_path(url: &str) -> String {
+/// Public for the console plug-in's decoy-touch reports (crate `xdefend-console`), which cut the same way.
+pub fn report_path(url: &str) -> String {
     let dec = lenient_decode(&cut_raw_params(&js_slice(&raw_path_of(url), spec().path_max)));
     let cut: Vec<&str> = dec
         .split('/')

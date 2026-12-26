@@ -45,7 +45,7 @@ pub use identity::{hash_identity, IdentityError, IdentityKey, IDENTITY_SCAN_CAP}
 pub use inspect::{Inspection, Replay, Report, RequestHead};
 pub use json::JsValue;
 pub use multipart::PartReader;
-pub use reporter::{canon_path, slam_path, ReportInfo, Reporter, Sink, SlamEntry, SlamState, TrapInfo};
+pub use reporter::{canon_path, report_path, slam_path, ReportInfo, Reporter, Sink, SlamEntry, SlamState, TrapInfo};
 pub use tripwire::ResponseTripwire;
 
 use rules::{match_rules, new_ctx, set_view, Rule};
