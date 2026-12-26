@@ -7,6 +7,7 @@ import hmac
 import http.server
 import json
 import os
+import re
 import sys
 import threading
 import types
@@ -1103,6 +1104,15 @@ def _decoy(transport, **kw):
                                  on_error=errs.append, **kw), errs
 
 
+def _dropped(errs):
+    out = {}
+    for e in errs:
+        m = re.match(r"^decoy reporter: (.*); (\d+) dropped$", str(e))
+        assert m, str(e)
+        out[m.group(1)] = out.get(m.group(1), 0) + int(m.group(2))
+    return out
+
+
 def test_xd035_decoy_coalesces_per_decoy_and_source_key():
     t = [1000000.0]
     calls = []
@@ -1139,16 +1149,16 @@ def test_xd035_decoy_network_shares_and_drops_once_a_second():
         if i % 10 == 9:
             rep.drain(5)
     assert len(rep._wins) == 312  # one /24 holds at most 312 pairs
-    assert len(sent) == 320  # past the share a touch is sent without coalescing, never dropped (XD035C)
+    assert len(sent) == 316  # past the share a touch is sent without coalescing (XD035C), 4 at once per network (XD035D)
     for c in range(1, 10):
         for i in range(100):
             rep.trip("d", {"ip": "198.51.%d.%d" % (100 + c, i), "url": "/x"})
             if i % 10 == 9:
                 rep.drain(5)
     assert len(rep._wins) == 500  # one /16 holds at most 500
-    assert len(sent) == 320 + 900
+    assert len(sent) == 316 + 100 + 88 + 4 + 7 * 4  # past the /16's 500 pairs: uncoalesced, 4 at once per /24
     time.sleep(1.1)
-    assert errs == []  # sent uncoalesced, never dropped
+    assert _dropped(errs) == {"too many uncoalesced reports from one network": 4 + 8 + 7 * 96}
     release = threading.Event()
 
     def stuck(*a):
@@ -1190,6 +1200,87 @@ def test_xd035c_decoy_full_window_table_sends_a_new_source_uncoalesced():
     assert sent[MAX_SOURCES:] == ["203.0.113.50", "203.0.113.50"]
     time.sleep(1.1)
     assert errs == []
+
+
+def _full_table(rep):
+    n = 0
+    for w in range(10):  # 10 /16s x two /24s of 250 sources: 5,000 pairs held
+        for i in range(500):
+            rep.trip("d", {"ip": "10.%d.%d.%d" % (w, 0 if i < 250 else 1, i % 250), "url": "/x"})
+            n += 1
+            if n % 10 == 0:
+                rep.drain(5)
+    assert rep.drain(5)
+
+
+def test_xd035d_decoy_windowless_touches_are_rate_bounded():
+    from xdefend_console import MAX_SOURCES
+    t = [1000000.0]
+    sent = []
+    rep, errs = _decoy(lambda url, h, body, to: (sent.append(1), (200, {}, b""))[1], now=lambda: t[0])
+    _full_table(rep)
+    assert len(rep._wins) == MAX_SOURCES and len(sent) == MAX_SOURCES
+
+    def flood():
+        for r in range(10):  # new /32s inside the 20 flooding /24s (each holds windows)
+            for w in range(10):
+                for v in (0, 1):
+                    rep.trip("d", {"ip": "10.%d.%d.%d" % (w, v, 250 + r % 5), "url": "/x"})
+            assert rep.drain(5)
+    flood()
+    assert len(sent) == 5050  # the global bucket bounds the windowless flood
+    rep.trip("d", {"ip": "203.0.113.50", "url": "/x"})  # a quiet network's first touch goes (the quiet reserve)
+    rep.trip("d", {"ip": "203.0.113.51", "url": "/x"})  # its next is no longer quiet: the global bucket is empty
+    assert rep.drain(5) and len(sent) == 5051
+    for i in range(20):
+        rep.trip("d", {"ip": "198.18.%d.1" % i, "url": "/x"})
+    assert rep.drain(5) and len(sent) == 5051 + 9  # the quiet reserve holds 10 first touches
+    t[0] += 1000  # one second: 50 more in all, 2 more per network, 10 more quiet first touches
+    before = len(sent)
+    flood()
+    assert len(sent) - before == 50
+    for i in range(20):
+        rep.trip("d", {"ip": "198.19.%d.1" % i, "url": "/x"})
+    assert rep.drain(5) and len(sent) - before == 60  # at most 60 windowless touches a second
+    t[0] += 2000
+    b2 = len(sent)
+    for i in range(10):
+        rep.trip("d", {"ip": "192.0.2.%d" % i, "url": "/x"})
+    assert rep.drain(5) and len(sent) - b2 == 4  # one /24: a burst of 4
+    deadline = time.monotonic() + 5
+    while sum(_dropped(errs).values()) < 328 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    # second flood: the first 10 /24s had 1 token left (+2), spend 3 in the global 50 and are then empty for 7 rounds (70)
+    assert _dropped(errs) == {"too many uncoalesced reports": 150 + 1 + 11 + 80 + 10, "too many uncoalesced reports from one network": 70 + 6}
+
+
+def test_xd035d_decoy_last_outstanding_slots_kept_for_quiet_networks():
+    release = threading.Event()
+    calls = []
+
+    def stuck(url, headers, body, timeout_s):
+        calls.append(1)
+        release.wait(5)
+        return 200, {}, b""
+    rep, errs = _decoy(stuck)
+    for w in range(10):  # 10 /16s x two /24s x 12 sources: 240 outstanding, every network with some open
+        for v in (0, 1):
+            for i in range(12):
+                rep.trip("d", {"ip": "10.%d.%d.%d" % (w, v, i), "url": "/x"})
+    rep.trip("d", {"ip": "10.0.0.200", "url": "/x"})
+    rep.trip("d", {"ip": "10.9.1.200", "url": "/x"})
+    for i in range(17):  # quiet networks: one touch each from 3 /24s
+        rep.trip("d", {"ip": "203.0.%d.%d" % (113 + i % 3, i), "url": "/x"})
+    assert rep._open == 240 + 3
+    for i in range(20):
+        rep.trip("d", {"ip": "198.18.%d.1" % i, "url": "/x"})
+    assert rep._open == xdefend_console.MAX_DECOY_OUTSTANDING  # the reserve fills with quiet first touches, then the cap
+    release.set()
+    assert rep.drain(10) and len(calls) == 256
+    deadline = time.monotonic() + 5
+    while not errs and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert [str(e) for e in errs] == ["decoy reporter: too many reports outstanding; 23 dropped"]
 
 
 def test_xd035_decoy_touch_path_from_the_raw_target():
@@ -1385,6 +1476,40 @@ def test_xd035c_wsgi_consumed_multipart_input_unread_under_slammed_body_rule(dra
                              lambda scan: True).get("body_unscanned") is None
     assert info_from_environ(g, {"REQUEST_METHOD": "POST", "PATH_INFO": "/pay", "CONTENT_TYPE": _MP_CT, "CONTENT_LENGTH": "40"},
                              None, lambda scan: True).get("body_unscanned") is True
+
+
+def test_xd035d_wsgi_multipart_shorter_than_its_length_unread_under_slammed_body_rule():
+    """an earlier WSGI layer read the first form (the bytes the app may act on) and left a trailing benign form: the
+    stream ends before CONTENT_LENGTH, the guard saw only the rest, so a slammed body rule refuses it (Go shortOfLength)."""
+    from test_adapters import wsgi_app
+    import io
+    first = _mp("-5")
+    body = first + _mp("5")
+    for slams, short, want in (([{"ruleId": "money.negative-amount", "method": "POST"}], True, "403"),
+                               ([{"ruleId": "money.negative-amount", "method": "POST"}], False, "403"),
+                               ([], True, "200")):
+        g = _slam_guard(slams, on_error=lambda e: None)
+        stream = io.BytesIO(body)
+        env = {"REQUEST_METHOD": "POST", "PATH_INFO": "/pay", "QUERY_STRING": "", "REMOTE_ADDR": "203.0.113.77", "SCRIPT_NAME": "",
+               "CONTENT_TYPE": _MP_CT, "CONTENT_LENGTH": str(len(body)), "wsgi.input": stream}
+        if short:
+            stream.read(len(first))  # the earlier layer's read: the benign trailing form is all the guard gets
+        else:
+            env["wsgi.input"] = io.BytesIO(first)  # the whole body (the bad form) reaches the guard: scanned, 403
+            env["CONTENT_LENGTH"] = str(len(first))
+        out = {}
+
+        def sr(status, headers, exc_info=None):
+            out["status"] = status
+        list(g.wsgi(wsgi_app)(env, sr))
+        assert out.get("status", "")[:3] == want, (slams, short, out)
+    # a benign whole body under the slam still passes (only the short read is unscanned)
+    g = _slam_guard([{"ruleId": "money.negative-amount", "method": "POST"}], on_error=lambda e: None)
+    env = {"REQUEST_METHOD": "POST", "PATH_INFO": "/pay", "QUERY_STRING": "", "REMOTE_ADDR": "203.0.113.78", "SCRIPT_NAME": "",
+           "CONTENT_TYPE": _MP_CT, "CONTENT_LENGTH": str(len(_mp("5"))), "wsgi.input": io.BytesIO(_mp("5"))}
+    out = {}
+    list(g.wsgi(wsgi_app)(env, lambda status, headers, exc_info=None: out.update(status=status)))
+    assert out["status"][:3] == "200", out
 
 
 def _django_status(slams, req_attrs):

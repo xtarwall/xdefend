@@ -471,6 +471,7 @@ class MultipartScan(object):
         self.seen = 0
         self.unscanned = False  # a part the guard could not fully inspect (opaque binary): the strict-uploads switch
         # (guard._strict_uploads) turns this into the rule body.unscanned; by default it is only recorded, never acted on
+        self.short = False  # the stream ended before its declared length (an earlier layer read the first bytes)
 
     def over_limit(self):
         return self.limit is not None and self.seen > self.limit
@@ -984,7 +985,9 @@ def info_from_environ(guard, env, read_body=None, read_all=None):
                     unread = "unscanned"
             elif scan.seen:
                 views, unread = scan.result()
-                unscanned = bool(scan.unscanned)
+                # a stream shorter than its declared length (an earlier layer read the first bytes): the guard saw
+                # only the rest, never scanned whole (as Go's shortOfLength)
+                unscanned = bool(scan.unscanned) or bool(getattr(scan, "short", False))
                 # strict uploads, enabled-aware (F5): a scanned part the guard could not fully inspect fails closed as
                 # body.unscanned (403) when that rule is on; when off, the too-large signal keeps its own answer so a
                 # disabled body.unscanned loses no too-large block.
@@ -1123,6 +1126,8 @@ def spool_stream(stream, cl, scan):
             break
     if not scan.over_limit():
         scan.feed(b"", True)
+        if left is not None and left > 0:
+            scan.short = True  # fewer bytes than CONTENT_LENGTH: the guard scanned only what was left (unscanned)
     spool.seek(0)
     if left == 0 or not scan.over_limit():
         return spool

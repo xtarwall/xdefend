@@ -40,6 +40,24 @@
   is not re-read; when `request.body` was read first, the bytes Django kept are scanned. Without a slam nothing
   changes. The JavaScript Express guard already marks a body no parser consumed (`req.body` undefined) as unread, and
   the front adapters read the raw request themselves.
+- **A form parsed before the guard, or a body shorter than its declared length, counts as unread under a slammed body
+  rule (XD035D; Go, Python).** Go: when an outer handler already parsed the form the app reads (`r.MultipartForm` set,
+  or `r.PostForm` set on an `application/x-www-form-urlencoded` body) the guard would scan only the bytes left behind
+  (a trailing second multipart past the parser's buffer), so the body is now marked unscanned; also when a body read
+  to its end gives fewer bytes than a known `ContentLength` (an outer handler read the first part). `r.FormValue` /
+  `r.ParseForm` on a JSON or multipart body reads nothing (it only sets an empty `PostForm`), so such a body is still
+  scanned as before. Python WSGI / Django: a multipart stream that ends before its `CONTENT_LENGTH` is unscanned too
+  (plain bodies already counted a short read as not whole). Python has no other place where a framework's cached parse
+  reaches the view past the guard: Django's `request.POST` / `FILES` was handled in XD035C, Flask / Werkzeug and
+  Starlette parse inside the app after the guard, and WebOb's `environ` form cache is tied to the `wsgi.input` object
+  the guard replaces. Without a slam nothing changes, `StrictUploads` alone included.
+- **Decoy touches sent without a window are rate-bounded, and the last outstanding slots wait for quiet networks
+  (XD035D; console.js, `xdefend-console`).** A touch sent uncoalesced because the window table (or its network's share)
+  is full now takes a token: 2 a second per IPv4 /24 | IPv6 /48 (burst 4) and 50 a second in all (burst 50); once the
+  global bucket is empty, 10 a second (burst 10) are kept for a quiet network's first touch (no window, none open, no
+  recent uncoalesced touch). Past that it is dropped and counted (`onError` once a second: "too many uncoalesced
+  reports [from one network]"). The last 16 of the 256 outstanding slots take only a touch from a network with none
+  open, so a flood of /32s cannot take every slot from a quiet network.
 - **Decoy reporters coalesce and share (console.js, `xdefend-console` for Python).** Repeats of one (decoy, source key)
   within `coalesceMs` / `coalesce_ms` (default 5000, 0 = every touch) are not sent again; at most 5,000 pairs in that
   window, 312 per IPv4 /24 or IPv6 /48 and 500 per /16 or /32 (XD035C: past that the touch is sent without coalescing,
