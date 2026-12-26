@@ -124,7 +124,10 @@ test("event and decoy source strings are cut; decoy touches capped at 256 outsta
   assert.deepEqual(errs.map((e) => e.message), ["decoy reporter: too many reports outstanding; 5 dropped"]);
   open(); await Promise.all(ps);
   assert.equal(trips.length, 256);
-  assert.deepEqual(["ip", "country", "userAgent", "method", "path"].map((k) => trips[0].source[k].length), [64, 8, 512, 16, 512]);
+  // the big touch by its path, not by position: signing is async, so the sends need not leave in trip() order
+  const bigTrip = trips.find((t) => t.source.path.length > 2);
+  assert.ok(bigTrip, "the touch with the long strings was sent");
+  assert.deepEqual(["ip", "country", "userAgent", "method", "path"].map((k) => bigTrip.source[k].length), [64, 8, 512, 16, 512]);
 });
 
 // ---- XD032B: one batch in flight per entry, per-field freshness, Workers (promises, leases, dead timers) ---------------
