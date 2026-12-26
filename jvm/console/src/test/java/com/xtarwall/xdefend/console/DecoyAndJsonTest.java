@@ -77,12 +77,86 @@ class DecoyAndJsonTest {
             return new Transport.Reply(200, Map.of(), null);
         };
         DecoyReporter d = new DecoyReporter(settings(f));
-        for (int i = 0; i < DecoyReporter.MAX_OUTSTANDING + 2; i++) d.trip("x", null);
-        assertEquals(2, errs.size(), errs.toString());
-        assertTrue(errs.get(0).getMessage().contains("too many reports outstanding"));
+        for (int i = 0; i < DecoyReporter.MAX_OUTSTANDING + 2; i++) d.trip("x", src("10.0." + i / 200 + "." + i % 200));
+        assertTrue(errs.isEmpty(), "never told on the request thread: " + errs);
         go.countDown();
         assertTrue(d.drain(10000));
         assertEquals(DecoyReporter.MAX_OUTSTANDING, f.calls.size());
+        assertEquals(1, errs.size(), errs.toString());
+        assertTrue(errs.get(0).getMessage().contains("too many reports outstanding; 2 dropped"), errs.toString());
+    }
+
+    static void trip(DecoyReporter d, String decoy, String ip, int i) {
+        d.trip(decoy, src(ip));
+        if (i % 100 == 99) assertTrue(d.drain(5000));
+    }
+
+    static ReportInfo src(String ip) { return new ReportInfo(ip, 0, "", "t/1", "GET", "/old-admin"); }
+
+    /** REVIEW-AUTO-XD034 6: onError is never called on the request thread, nor under the reporter's lock */
+    @Test
+    void dropsAreCountedAndReportedOnceASecondFromTheReporterThread() throws Exception {
+        Fake f = new Fake();
+        java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+        f.responder = c -> {
+            try {
+                go.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return new Transport.Reply(200, Map.of(), null);
+        };
+        Thread caller = Thread.currentThread();
+        List<Thread> on = Collections.synchronizedList(new ArrayList<>());
+        DecoyReporter d = new DecoyReporter(settings(f).onError(e -> {
+            on.add(Thread.currentThread());
+            errs.add(e);
+        }));
+        for (int i = 0; i < DecoyReporter.MAX_OUTSTANDING + 50; i++) d.trip("x", src("10.1." + i / 200 + "." + i % 200));
+        assertTrue(errs.isEmpty(), "nothing on the request thread: " + errs);
+        // the report runs on the reporter's executor (here every thread is held by the stalled fake until released;
+        // the default transport's deadline bounds that wait)
+        go.countDown();
+        assertTrue(d.drain(10000));
+        assertEquals(1, errs.size(), "one report for the spell, with a count: " + errs);
+        assertTrue(errs.get(0).getMessage().contains("too many reports outstanding; 50 dropped"), errs.toString());
+        assertTrue(!on.contains(caller));
+    }
+
+    /** REVIEW-AUTO-XD034 7: repeats of one (decoy, source) coalesce in the window; one network is capped like Console.event */
+    @Test
+    void touchesCoalescePerDecoyAndSourceAndNetworksAreCapped() {
+        Fake f = new Fake();
+        double[] now = {1_000_000};
+        DecoyReporter d = new DecoyReporter(settings(f).now(() -> now[0]));
+        for (int i = 0; i < 50; i++) d.trip("decoy-a", src("203.0.113.9"));
+        d.trip("decoy-b", src("203.0.113.9"));
+        d.trip("decoy-a", src("203.0.113.10"));
+        d.trip("decoy-a", src("2001:db8::1"));
+        d.trip("decoy-a", src("2001:db8::1:2")); // same /64
+        assertTrue(d.drain(5000));
+        assertEquals(4, f.calls.size(), "one per (decoy, source key) in the window");
+        now[0] += 5001;
+        d.trip("decoy-a", src("203.0.113.9"));
+        assertTrue(d.drain(5000));
+        assertEquals(5, f.calls.size(), "the window ended: the next touch is sent");
+        // one /24 holds at most 312 sources in the window, one /16 at most 500 (drained every 100: the outstanding cap
+        // of 256 is not what is tested here)
+        f.calls.clear();
+        now[0] += 60000;
+        for (int i = 0; i < 320; i++) trip(d, "decoy-d", "192.0.2." + i % 256, i);
+        for (int i = 0; i < 100; i++) trip(d, "decoy-e", "192.0.2." + i, i);
+        assertTrue(d.drain(10000));
+        assertEquals(312, f.calls.size(), "at most 312 from one /24 (repeats coalesced)");
+        f.calls.clear();
+        for (int i = 0; i < 600; i++) trip(d, "decoy-f", "198.51." + (100 + i / 200) + "." + i % 200, i);
+        assertTrue(d.drain(10000));
+        assertEquals(500, f.calls.size(), "at most 500 from one /16");
+        assertTrue(d.drain(3000));
+        long deadline = System.currentTimeMillis() + 3000;
+        while (errs.size() < 2 && System.currentTimeMillis() < deadline) Thread.onSpinWait();
+        assertTrue(errs.toString().contains("from one network; 44 dropped"), errs.toString());
+        assertTrue(errs.toString().contains("from one wide network; 100 dropped"), errs.toString());
     }
 
     @Test
