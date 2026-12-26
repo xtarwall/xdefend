@@ -25,6 +25,26 @@ func TestXD035SlamReadsRawParamsPath(t *testing.T) {
 	}
 }
 
+// XD035B: a second raw reading cuts each raw segment at a literal ';' only, then decodes once (R2 keeps a decoded ';').
+func TestXD035BSlamLiteralReading(t *testing.T) {
+	for u, want := range map[string]string{"/api/x/..%3B/../../admin;%2Fx": "/api/x/..;/../../admin", "/a%3Bb%2F..%2Fadmin;%2Fx?q=1": "/a;b/../admin"} {
+		if got, ok := slamLiteralReading(u); !ok || got != want {
+			t.Errorf("%s: %q %v, want %q", u, got, ok, want)
+		}
+	}
+	if _, ok := slamLiteralReading("/admin%3B%2Fx"); ok {
+		t.Error("no literal ';': no reading")
+	}
+	for _, c := range [][2]string{{"/api/admin", "/api/x/..%3B/../../admin;%2Fx"}, {"/admin", "/a%3Bb%2F..%2Fadmin;%2Fx"}} {
+		rep := &fakeReporter{}
+		g := New(Options{Reporter: rep, Trap: &Trap{Slam: true}, Hints: Bool(false)})
+		rep.apply(map[string]any{"slam": []any{map[string]any{"id": slamID, "seconds": 60.0, "path": c[0], "method": "GET"}}})
+		if d := g.Decide(Info{Method: "GET", URL: c[1], IP: "203.0.113.43"}); d.Respond == nil || d.Respond.Status != 403 {
+			t.Errorf("%s vs %s: %+v, want 403", c[1], c[0], d)
+		}
+	}
+}
+
 // XD035 2: reportPath cuts each raw segment at a raw or encoded ';' before decoding.
 func TestXD035ReportPath(t *testing.T) {
 	for _, u := range []string{"/a;token=x%2FS3CR3T/.env", "/a%3Btoken=x%2FS3CR3T/.env", "/a%3btoken=x%2FS3CR3T/.env", "/a%253Btoken=S3CR3T/.env?x=1",

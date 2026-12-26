@@ -111,6 +111,24 @@ func slamRawReading(url string) (string, bool) {
 	return lenientDecode(cutRawParams(raw)), true
 }
 
+// slamLiteralReading: the second raw reading (REVIEW-AUTO-XD035 1): each RAW segment cut ONLY at a literal ';' (an
+// encoded %3B stays part of the segment), then decoded once, so R2 resolves dots with a decoded ';' kept
+// ("/api/x/..%3B/../../admin;%2Fx" reads "/api/admin"). false when the raw path carries no literal ';' (R2 of the
+// decoded path already covers it).
+func slamLiteralReading(url string) (string, bool) {
+	raw := rawPathOf(url)
+	if !strings.Contains(raw, ";") {
+		return "", false
+	}
+	segs := strings.Split(raw, "/")
+	for i, s := range segs {
+		if j := strings.IndexByte(s, ';'); j >= 0 {
+			segs[i] = s[:j]
+		}
+	}
+	return lenientDecode(strings.Join(segs, "/")), true
+}
+
 // reportPath: the path a Reporter (events, trap events) gets, built from the RAW target: absolute form resolved, query
 // and fragment cut, capped at the path cap the rules read, each raw segment cut at its first raw or encoded ';', decoded,
 // any decoded ';' cut too, then eventPath. A jsessionid or other path parameter never leaves the server
@@ -126,11 +144,15 @@ func reportPath(url string) string {
 }
 
 // slamRequestFormsURL: every reading of a request under every fold, computed ONCE per request: the rules' decoded path
-// and, when the raw target carries a path parameter, the raw ';params' reading (a slam only ever denies more, so the
-// union is compared).
+// and, when the raw target carries a path parameter, the raw ';params' readings (cut at a raw or encoded ';', and cut at
+// a literal ';' only; a slam only ever denies more, so the union is compared).
 func slamRequestFormsURL(p, url string, caseSensitive bool) [][]string {
 	rd := slamReadings(p)
-	if rr, ok := slamRawReading(url); ok {
+	for _, read := range []func(string) (string, bool){slamRawReading, slamLiteralReading} {
+		rr, ok := read(url)
+		if !ok {
+			continue
+		}
 		for _, r := range slamReadings(rr) {
 			dup := false
 			for _, x := range rd {

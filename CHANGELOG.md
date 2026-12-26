@@ -11,10 +11,25 @@
     target: query and fragment cut, capped, `;params` cut per raw segment (incl. encoded `;`), decoded, decoded `;`
     cut. A `jsessionid` or a token inside a parameter is never sent: `/a;token=x%2FS3CR3T/.env` is reported as
     `/a/.env`. The local `onEvent` / `on_event` feed is unchanged (the decoded request path).
+  - Slam, a second raw reading (XD035B): each raw segment cut at a literal `;` only (an encoded `%3B` stays in the
+    segment), decoded once, then read with dots resolved while a decoded `;` is kept, and unioned with the other
+    readings. `/api/x/..%3B/../../admin;%2Fx` now reaches a slam on `/api/admin`, and `/a%3Bb%2F..%2Fadmin;%2Fx` one on
+    `/admin` (JavaScript, Python, Go; conformance cases `raw-params-literal-dots`, `raw-params-literal-encoded-dots`).
+    Reported paths keep the broader cut.
+  - Python: when the server gives no raw target (WSGI without `RAW_URI` / `REQUEST_URI`, ASGI without `raw_path`, the
+    tripwire's fallback info, Django under such a server) the adapter rebuilds the url from the already-decoded path
+    and marks it (`info["url_decoded"]`); reported paths and decoy touch paths then cut everything from the first `;`
+    (an encoded `/` inside a parameter is already a `/` there), so `/a;token=x%2FS3CR3T/.env` is reported as `/a`, never
+    `/a/S3CR3T/.env`. gunicorn (`RAW_URI`) and uvicorn (`raw_path`) give the raw target, as before.
 - **Opaque plain bodies under a slammed body rule (Go, Python).** A declared binary body of opaque bytes (for example
   `application/octet-stream` with control bytes, which sniffs as neither JSON nor text) counts as unread under a slammed
   body-reading rule (403), as an opaque multipart part already did and as the JVM does. Without a slam nothing changes
   (still never inspected, never size-limited, and never a strict-uploads refusal).
+- **A plain body that could not be read counts as unread under a slammed body rule (Python WSGI and Django).** A body
+  read that raised, or a reader that got nothing while the request declares a body (`Content-Length` over 0 or any
+  `Transfer-Encoding`, for example a chunked body without `wsgi.input_terminated`, or a POST an earlier Django
+  middleware already read), is marked unscanned, so a slammed body-reading rule refuses it (403). Without a slam
+  nothing changes.
 - **Decoy reporters coalesce and share (console.js, `xdefend-console` for Python).** Repeats of one (decoy, source key)
   within `coalesceMs` / `coalesce_ms` (default 5000, 0 = every touch) are not sent again; at most 5,000 pairs in that
   window, 312 per IPv4 /24 or IPv6 /48 and 500 per /16 or /32; at most 16 reports outstanding per /24 | /48 and 25 per
