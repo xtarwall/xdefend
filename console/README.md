@@ -55,9 +55,11 @@ events, pulls, answers and decoy reports carry signed telemetry that must not cr
   Worker), the user agent and the time. No body, no query string, no cookies, no other headers.
 - **Pull**: every `pullSeconds` (default 30; `0` = never), a signed request to `<consoleUrl>/api/defend/pull`.
 - **Answers**: applied only if the `x-xtarwall-defend-signature` header verifies (HMAC-SHA256 over the exact body,
-  within 5 minutes, with the key `HMAC-SHA256(trip key, "dh-defend-v1")`), the answer names your organization and its
-  signed time is not older than the newest answer already applied (a replayed or reordered older answer never rolls
-  the guard back; the same signed second re-applies). Anything else is ignored, so nobody else can use your console URL to switch your guard to block mode or get a user
+  within 5 minutes, with the key `HMAC-SHA256(trip key, "dh-defend-v1")`), the answer names your organization, and then
+  each field it carries (mode, toggles, block list with its seconds, slam list) applies only when its signed time is
+  not older than the newest answer that carried that field (a replayed or reordered older answer never rolls a field
+  back; the same signed second re-applies; a pull answer with an older field asks for one early re-pull in 1 s, never
+  chained). Anything else is ignored, so nobody else can use your console URL to switch your guard to block mode or get a user
   blocked. The guard bounds what it applies even then (a mode of `observe` or `block`, only the console-switchable
   rules, at most 1,000 blocks per answer, each at most a day).
 - **Slams**: an answer's `slam` list is passed to the guard untouched; this plug-in never creates one. Slam is off

@@ -12,7 +12,9 @@
 //   - every PullSeconds (default 30; 0 = never) it POSTs a signed pull to <console>/api/defend/pull;
 //   - the console's answers are HMAC-signed. An answer is handed to the guard ONLY when its signature verifies (over
 //     the exact body, inside +-5 minutes, with the key derived from your trip key), it names your org, it is at most
-//     1 MB and it is not older than the newest answer already applied; anything else is ignored. The guard then bounds
+//     1 MB; each field it carries (mode, toggles, block list, slam list) applies only when not older than the newest
+//     answer that carried that field (a pull answer with an older field asks for one early re-pull in 1 s); anything
+//     else is ignored. The guard then bounds
 //     what it applies (mode, toggles, block list, and the slam list: only a guard with Trap.Slam applies it);
 //   - Trap: each slam action the guard hands over (rule_slammed / slam_blocked) becomes a minimal signed event POSTed
 //     to <console>/api/defend/trap, retried at most 3 times with the same event id;

@@ -185,8 +185,10 @@ g := xdefend.New(xdefend.Options{Reporter: rep, Trap: &xdefend.Trap{Slam: true}}
 - **Signed both ways:** every call carries `x-xtarwall-defend-signature: t=<unix s>,v1=<hex HMAC-SHA256>` with the key
   HMAC-SHA256(trip key, `"dh-defend-v1"`). An answer is applied only when its one signature header verifies over the
   EXACT body bytes (constant-time compare), it was signed within 300 seconds of now, it is at most 1,000,000 bytes
-  (declared and read), it names your org, and it is not older than the newest answer already applied (a replayed or
-  reordered answer inside the window never rolls the state back; the same answer re-sent re-applies the same state).
+  (declared and read), it names your org; each field it carries (mode, toggles, block list, slam list) applies only when it is not
+  older than the newest answer that carried that field (a replayed or reordered answer inside the window never rolls a
+  field back; the same answer re-sent re-applies the same state; a pull answer with an older field asks for one early
+  re-pull in 1 s, never chained).
 - **What an answer may change:** the mode (`observe` / `block`; never block with `AllowBlock: xdefend.Bool(false)`), the
   console toggles (`money.negative-amount` only), at most 1,000 blocked IPs for 1 s .. a day (default 600 s), and the
   slam list when `Trap.Slam` is on. Applied from the reporter's goroutine without a data race (`go test -race`).

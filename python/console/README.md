@@ -39,8 +39,11 @@ Pass the decoy guard to `create_guard(decoys=...)`: its routes are checked only 
   256 outstanding (queued + in flight + retrying); past that a touch is dropped (`on_error`). Every source string is cut
   before it is sent: ip 64, country 8, user agent 512, method 16, path 512 characters.
 - **Answers** apply only when `x-xtarwall-defend-signature` verifies (HMAC-SHA256 over the exact body, within 5 minutes,
-  key `HMAC-SHA256(trip key, "dh-defend-v1")`), the body is at most 1 MB, it names your org and its signed time is not
-  older than the newest answer already applied (a replayed or reordered older answer never rolls the guard back).
+  key `HMAC-SHA256(trip key, "dh-defend-v1")`), the body is at most 1 MB, it names your org; each field it carries (mode,
+  toggles, block list with its seconds, slam list) applies only when its signed time is not older than the newest
+  answer that carried that field (a replayed or reordered older answer never rolls a field back, and an event answer
+  carrying only a block never makes a later-arriving pull lose its mode or slam list). A pull answer with an older field
+  asks for one early re-pull (1 s; never chained).
 - It never sits in the request path: work goes to a background sender (started on first use and again after a fork),
   and a forked child (gunicorn / uwsgi preload) starts with fresh locks and empty queues,
   every call has one deadline for the whole call, reading the answer included, as `AbortSignal.timeout` in JS

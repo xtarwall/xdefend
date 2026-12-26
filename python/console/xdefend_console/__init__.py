@@ -8,8 +8,10 @@ Two reporters, each passed into the guard that uses it (dependency injection):
       query, IP / ASN / country, user agent, time) POSTed to <console>/api/defend/event;
     - every pull_seconds (default 30; 0 = never) it POSTs a signed pull to <console>/api/defend/pull;
     - the console's answers are HMAC-signed. An answer is handed to the guard ONLY when its signature verifies (over
-      the exact body, inside +-5 minutes, with the key derived from your trip key), it names your org and it is not
-      older (signed time) than the newest answer already applied; anything else is ignored. The guard then bounds what it applies (mode, toggles, block list, and the optional slam list,
+      the exact body, inside +-5 minutes, with the key derived from your trip key), it names your org; each field it
+      carries (mode, toggles, block list, slam list) applies only when not older (signed time) than the newest answer
+      that carried that field, and a pull answer with an older field asks for one early re-pull (1 s); anything else is
+      ignored. The guard then bounds what it applies (mode, toggles, block list, and the optional slam list,
       passed through untouched: only a guard created with trap={"slam": True} applies it; this plug-in never creates one).
     - trap(kind, info): each slam action the guard hands over (rule_slammed / slam_blocked) becomes a minimal signed
       event POSTed to <console>/api/defend/trap; at most 256 waiting, each retried at most 3 times with the same event id.
