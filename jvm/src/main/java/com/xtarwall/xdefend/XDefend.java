@@ -316,12 +316,21 @@ public final class XDefend {
     }
 
     /**
-     * The path a reporter / trap event sends to the console: each segment's ';params' cut first (a jsessionid or other
-     * path parameter never leaves the server; REVIEW-AUTO-XD034 2), then {@link #eventPath}. The local onEvent feed keeps
-     * eventPath as the other ports do.
+     * The path a reporter / trap event sends to the console, built from the RAW request target (REVIEW-AUTO-XD034 2, 4):
+     * absolute form resolved, query and fragment cut, capped at the path cap the rules read, each raw segment's ';params'
+     * cut BEFORE percent-decoding (so an encoded '/' inside a param, {@code /a;token=x%2FS3CR3T/.env}, never leaks), then
+     * decoded, then any decoded ';' cut too, then {@link #eventPath}. A jsessionid or other path parameter never leaves the
+     * server. The local onEvent feed keeps eventPath of the decoded path, as the other ports do.
      */
-    static String reportPath(String p) {
-        return eventPath(p == null ? null : Slam.stripParams(p));
+    static String reportPath(String target) {
+        String raw = target == null || target.isEmpty() ? "/" : target;
+        if (Hosts.isAbsoluteTarget(raw)) raw = Hosts.absolutePathSearch(raw);
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c == '?' || c == '#') { raw = raw.substring(0, i); break; }
+        }
+        raw = Rules.slice(raw, Rules.PATH_MAX);
+        return eventPath(Slam.stripParams(Js.lenientDecode(Slam.stripParams(raw))));
     }
 
     /**
@@ -894,7 +903,7 @@ public final class XDefend {
         Reporter rep = reporter;
         if (rep == null || ctx == null) return;
         final ReportInfo ri = new ReportInfo(info.ip, info.asn, info.country, Rules.slice(ctx.header("user-agent"), 512),
-                ctx.method, reportPath(ctx.path));
+                ctx.method, reportPath(info.url));
         fire(() -> rep.event(ruleId, action, ri));
     }
 
@@ -1245,7 +1254,7 @@ public final class XDefend {
 
     private Decision slamRefuse(Info info, Rules.Ctx ctx0, String ref) {
         emit(() -> buildEvent("slam_blocked", "blocked", "", ref, info));
-        trapEvent("slam_blocked", info, reportPath(ctx0.path), ref);
+        trapEvent("slam_blocked", info, reportPath(info.url), ref);
         return new Decision(BLOCKED, null);
     }
 

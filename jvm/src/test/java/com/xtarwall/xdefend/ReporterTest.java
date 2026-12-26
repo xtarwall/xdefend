@@ -341,6 +341,19 @@ class ReporterTest {
         assertEquals("/admin", rep.traps.get(rep.traps.size() - 1).path());
         assertEquals("/a/b", XDefend.reportPath("/a;p=1/b;q"));
         assertEquals("/", XDefend.reportPath(";x"));
+        // REVIEW-AUTO-XD034 4: built from the RAW target, so an encoded '/' inside a param never leaks
+        int n = rep.infos.size();
+        g.decide(get("/a;token=x%2FS3CR3T/.env"));
+        assertEquals(n + 1, rep.infos.size(), rep.events.toString());
+        assertEquals("/a/.env", rep.infos.get(n).path());
+        assertEquals(403, g.decide(get("/admin;t=x%2FS3CR3T")).respond().status());
+        assertEquals("/admin", rep.traps.get(rep.traps.size() - 1).path());
+        assertEquals("/a/.env", XDefend.reportPath("/a;token=x%2FS3CR3T/.env"));
+        assertEquals("/a/.env", XDefend.reportPath("/a%3Btoken=x/.env"), "a decoded ';' is cut too");
+        assertEquals("/a/b", XDefend.reportPath("http://h.example/a;x%2Fy/b?q=%2F;z#f;g"));
+        assertEquals("/p", XDefend.reportPath("/p;x?y=1/2"));
+        assertEquals("/", XDefend.reportPath(null));
+        assertTrue(XDefend.reportPath("/" + "a".repeat(20000) + ";x%2FS3CR3T").length() <= 512);
     }
 
     /** REVIEW-AUTO-XD034 3: opaque binary bytes (never inspected) are unread for a slammed body-reading rule */
