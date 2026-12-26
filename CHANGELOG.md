@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.1.10 (26 December 2026)
+
+The JavaScript package `@xtarwall/xdefend` (npm, JSR) and the Python, JVM, .NET and Ruby packages move to 0.1.10; Go is
+tagged `go/v0.1.10` (the `go/console` package is in the same module) and the PHP split `v0.1.10`. The Rust crate moves to
+**0.5.0**: the contain hooks and tarpit added public fields (`Decision::tarpit`, `Options::contain` / `Options::trap`,
+`DecoyHit::basic`), so code that builds these structs with a struct literal or destructures them exhaustively must add
+them. New on PyPI: `xdefend-console` 0.1.0, the Python console plug-in, which needs `xdefend>=0.1.10` (published after the
+core). The JavaScript console plug-in `@xtarwall/xdefend-console` stays 0.1.2 on npm in this release: its console.js
+changes below ship with its next version.
 
 - **JVM: console reporting and slam in the core (XD034, part 1).** `com.xtarwall:xdefend` gains the `Reporter` interface
   (`attach` / `event` / `tick` / `pull` / `drain`, optional `TrapReporter.trap`), `Options.reporter`, `Trap.slam` and
