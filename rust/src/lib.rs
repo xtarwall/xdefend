@@ -1856,6 +1856,17 @@ pub mod __internals {
         crate::host::parse_v6(s).map(|a| a.to_vec())
     }
     /// every rule that fires on its own, in rule order
+    /// a body the adapter could not read the way the app would (the slam conformance's request.unscanned)
+    pub fn uninspectable_body() -> Body {
+        Body::Views(BodyViews {
+            views: Vec::new(),
+            uninspectable: true,
+            unread: false,
+        })
+    }
+    pub fn report_path(url: &str) -> String {
+        crate::reporter::report_path(url)
+    }
     pub fn matches(info: &Info) -> Vec<String> {
         let c = new_ctx(info, true, 0);
         rules::all_rules()
