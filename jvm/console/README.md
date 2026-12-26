@@ -2,6 +2,8 @@
 
 The optional plug-in that connects the XDefend JVM guard (`com.xtarwall:xdefend`) to your Xtarwall console. It is the
 ONLY XDefend JVM code that talks to the network; the guard itself has none. JDK only (`java.net.http`), Java 17+.
+**It needs `com.xtarwall:xdefend` 0.1.11 or later** (the first core release with the `Reporter` interface; 0.1.10 and
+older have none, so pin the core at 0.1.11+ if you declare it yourself).
 
 ```xml
 <dependency>
@@ -68,10 +70,14 @@ pull. A body that is not wanted (not a 200, or a declared length past the cap) i
 
 The JVM decoy guard answers a touch locally and emits a `decoy_hit` event; `DecoyReporter` reports it to the
 `reportUrl` the console gave you (signed with the raw trip key, `x-xtarwall-signature`), retried at most 4 times within
-20 s (Retry-After honoured), the same trip id each attempt, at most 256 outstanding. Repeats of one (decoy, source key)
+20 s (Retry-After honoured), the same trip id each attempt, at most 256 outstanding and 100 waiting to retry; one IPv4
+/24 or IPv6 /48 holds at most 1/16 of each (16 outstanding, 6 waiting) and one IPv4 /16 or IPv6 /32 at most 1/10 (25,
+10), at any `coalesceMs`, so one network on a slow console never crowds out the others. Repeats of one (decoy, source key)
 within `coalesceMs` (5000; 0..60000; 0 = every touch) are not sent again; at most 5,000 (decoy, source) pairs are held in
-that window, at most 312 from one IPv4 /24 or IPv6 /48 and 500 from one IPv4 /16 or IPv6 /32. The path is cut at the
-query and at the first `;` (the event's path is decoded, so nothing of a param is sent). Drops at any cap reach onError once a second with a count, from the reporter's own
+that window, at most 312 from one IPv4 /24 or IPv6 /48 and 500 from one IPv4 /16 or IPv6 /32. A source that is not an
+IP address is keyed on its own ip, ASN, country and user agent (different ones are never coalesced together) and counts
+as one network in every share. The path is cut at the query and at the first `;` (the event's path is decoded, so
+nothing of a param is sent). Drops at any cap reach onError once a second with a count, from the reporter's own
 thread (never the request thread):
 
 ```java
@@ -82,5 +88,6 @@ new Options().decoys(DecoyGuard.builder().route("old-admin", "/old-admin").build
 ## Build and test
 
 `mvn install` in `jvm/` first (the guard), then `mvn verify -Dxdefend.version=<the version in jvm/pom.xml>` here (as
-CI does, so the build always uses the guard you just installed). Tests use a fake transport (no socket) and one
+CI does, so the build always uses the guard you just installed). The pom's `xdefend.version` names the core release
+this artifact is published against; CI fails when it is older than `jvm/pom.xml`'s version. Tests use a fake transport (no socket) and one
 loopback server (real timeout, a body that stalls after the headers, no redirect, no proxy, the 1 MB cap). Licence: Apache-2.0.

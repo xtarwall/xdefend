@@ -87,7 +87,7 @@ class DecoyAndJsonTest {
             return new Transport.Reply(200, Map.of(), null);
         };
         DecoyReporter d = new DecoyReporter(settings(f));
-        for (int i = 0; i < DecoyReporter.MAX_OUTSTANDING + 2; i++) d.trip("x", src("10.0." + i / 200 + "." + i % 200));
+        for (int i = 0; i < DecoyReporter.MAX_OUTSTANDING + 2; i++) d.trip("x", src(spread(10, i)));
         assertTrue(errs.isEmpty(), "never told on the request thread: " + errs);
         go.countDown();
         assertTrue(d.drain(10000));
@@ -98,7 +98,103 @@ class DecoyAndJsonTest {
 
     static void trip(DecoyReporter d, String decoy, String ip, int i) {
         d.trip(decoy, src(ip));
-        if (i % 100 == 99) assertTrue(d.drain(5000));
+        if (i % 10 == 9) assertTrue(d.drain(5000)); // under the per-network outstanding share (16 per /24)
+    }
+
+    /** the i-th address of a spread with one source per /24 and 16 per /16 (each under its outstanding share) */
+    static String spread(int first, int i) { return first + "." + i / 16 + "." + i % 16 + ".1"; }
+
+    static java.util.concurrent.CountDownLatch stall(Fake f) {
+        java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+        f.responder = c -> {
+            try {
+                go.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return new Transport.Reply(200, Map.of(), null);
+        };
+        return go;
+    }
+
+    static boolean sentFrom(Fake f, String ip) {
+        synchronized (f) {
+            for (Fake.Call c : f.calls) if (ip.equals(((Map<?, ?>) c.json.get("source")).get("ip"))) return true;
+        }
+        return false;
+    }
+
+    static int sentFromPrefix(Fake f, String prefix) {
+        int n = 0;
+        synchronized (f) {
+            for (Fake.Call c : f.calls) if (String.valueOf(((Map<?, ?>) c.json.get("source")).get("ip")).startsWith(prefix)) n++;
+        }
+        return n;
+    }
+
+    /**
+     * PR #92 review M2 (REVIEW-AUTO-XD034 9): on a slow console one /48 holds at most 1/16 of the outstanding reports
+     * (and one /32 1/10), counted when a report opens and when it ends, at coalesceMs 0 too; a touch from another network
+     * is still sent while that network's reports hang.
+     */
+    @Test
+    void oneNetworkCannotHoldEveryOutstandingReport() throws Exception {
+        for (double coalesce : new double[] {5000, 0}) {
+            errs.clear();
+            Fake f = new Fake();
+            java.util.concurrent.CountDownLatch go = stall(f);
+            DecoyReporter d = new DecoyReporter(settings(f).coalesceMs(coalesce));
+            for (int i = 0; i < DecoyReporter.MAX_OUTSTANDING; i++) d.trip("x", src("2001:db8:1:" + Integer.toHexString(i) + "::1"));
+            d.trip("x", src("203.0.113.9"));
+            long end = System.currentTimeMillis() + 5000;
+            while (!sentFrom(f, "203.0.113.9") && System.currentTimeMillis() < end) Thread.sleep(5);
+            assertTrue(sentFrom(f, "203.0.113.9"), "another network is still sent (coalesceMs " + coalesce + ")");
+            // one /32 (many /48s) holds at most 25
+            for (int i = 0; i < 40; i++) d.trip("x", src("2001:db8:" + Integer.toHexString(0x100 + i) + "::1"));
+            go.countDown();
+            assertTrue(d.drain(10000));
+            assertEquals(DecoyReporter.MAX_OPEN_PER_NETWORK, sentFromPrefix(f, "2001:db8:1:"), "one /48: 1/16 of 256");
+            assertEquals(DecoyReporter.MAX_OPEN_PER_WIDE - DecoyReporter.MAX_OPEN_PER_NETWORK, sentFromPrefix(f, "2001:db8:1") - sentFromPrefix(f, "2001:db8:1:"),
+                    "the rest of the /32 fills it to 1/10 of 256");
+            long deadline = System.currentTimeMillis() + 3000;
+            while (errs.size() < 2 && System.currentTimeMillis() < deadline) Thread.sleep(5);
+            assertTrue(errs.toString().contains("too many reports outstanding from one network; 240 dropped"), errs.toString());
+            assertTrue(errs.toString().contains("too many reports outstanding from one wide network; 31 dropped"), errs.toString());
+            // the counts were released: the same network is sent again
+            f.calls.clear();
+            d.trip("y", src("2001:db8:1:ffff::1"));
+            assertTrue(d.drain(5000));
+            assertEquals(1, f.calls.size());
+        }
+    }
+
+    /** PR #92 review M2: one network's failing reports hold at most 1/16 of the retry slots (one wide network 1/10) */
+    @Test
+    void oneNetworkCannotHoldEveryRetrySlot() throws Exception {
+        Fake f = new Fake();
+        f.responder = c -> new Transport.Reply(503, Map.of(), null);
+        DecoyReporter d = new DecoyReporter(settings(f).coalesceMs(0).maxRetries(1));
+        for (int i = 0; i < DecoyReporter.MAX_OPEN_PER_NETWORK; i++) d.trip("x", src("192.0.2." + (i + 1)));
+        assertTrue(d.drain(10000));
+        long deadline = System.currentTimeMillis() + 3000;
+        while (!errs.toString().contains("waiting to retry from one network") && System.currentTimeMillis() < deadline) Thread.sleep(5);
+        assertTrue(errs.toString().contains("too many reports waiting to retry from one network; "
+                + (DecoyReporter.MAX_OPEN_PER_NETWORK - DecoyReporter.MAX_WAITING_PER_NETWORK) + " dropped"), errs.toString());
+        assertEquals(DecoyReporter.MAX_OPEN_PER_NETWORK + DecoyReporter.MAX_WAITING_PER_NETWORK, f.calls.size(), "only 6 retried");
+    }
+
+    /** REVIEW-AUTO-XD034 10: different non-IP sources are not coalesced together; one source's repeats still are */
+    @Test
+    void nonIpSourcesAreNotCoalescedTogether() {
+        Fake f = new Fake();
+        DecoyReporter d = new DecoyReporter(settings(f));
+        d.trip("x", new ReportInfo("", 0, "", "a/1", "GET", "/old-admin"));
+        d.trip("x", new ReportInfo("", 0, "", "a/1", "GET", "/old-admin"));
+        d.trip("x", new ReportInfo("", 0, "", "b/2", "GET", "/old-admin"));
+        d.trip("x", new ReportInfo("unknown", 0, "", "a/1", "GET", "/old-admin"));
+        d.trip("x", new ReportInfo("", 64500, "NL", "a/1", "GET", "/old-admin"));
+        assertTrue(d.drain(5000));
+        assertEquals(4, f.calls.size(), "one per distinct non-IP source");
     }
 
     static ReportInfo src(String ip) { return new ReportInfo(ip, 0, "", "t/1", "GET", "/old-admin"); }
@@ -122,7 +218,7 @@ class DecoyAndJsonTest {
             on.add(Thread.currentThread());
             errs.add(e);
         }));
-        for (int i = 0; i < DecoyReporter.MAX_OUTSTANDING + 50; i++) d.trip("x", src("10.1." + i / 200 + "." + i % 200));
+        for (int i = 0; i < DecoyReporter.MAX_OUTSTANDING + 50; i++) d.trip("x", src(spread(11, i)));
         assertTrue(errs.isEmpty(), "nothing on the request thread: " + errs);
         // the report runs on the reporter's executor (here every thread is held by the stalled fake until released;
         // the default transport's deadline bounds that wait)
@@ -164,9 +260,22 @@ class DecoyAndJsonTest {
         assertEquals(500, f.calls.size(), "at most 500 from one /16");
         assertTrue(d.drain(3000));
         long deadline = System.currentTimeMillis() + 3000;
-        while (errs.size() < 2 && System.currentTimeMillis() < deadline) Thread.onSpinWait();
-        assertTrue(errs.toString().contains("from one network; 44 dropped"), errs.toString());
-        assertTrue(errs.toString().contains("from one wide network; 100 dropped"), errs.toString());
+        while (dropped("too many decoy sources from one wide network") < 100 && System.currentTimeMillis() < deadline) Thread.onSpinWait();
+        assertEquals(44, dropped("too many decoy sources from one network"), errs.toString());
+        assertEquals(100, dropped("too many decoy sources from one wide network"), errs.toString());
+        assertEquals(0, dropped("too many reports outstanding from one network"), "drained under the outstanding share");
+    }
+
+    /** the drops told for one reason, summed over every once-a-second report */
+    int dropped(String why) {
+        int n = 0;
+        synchronized (errs) {
+            for (Throwable e : errs) {
+                String m = e.getMessage(), k = "decoy reporter: " + why + "; ";
+                if (m != null && m.startsWith(k)) n += Integer.parseInt(m.substring(k.length(), m.indexOf(' ', k.length())));
+            }
+        }
+        return n;
     }
 
     @Test

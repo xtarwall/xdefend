@@ -1,14 +1,6 @@
 # Changelog
 
-## 0.1.10 (26 December 2026)
-
-The JavaScript package `@xtarwall/xdefend` (npm, JSR) and the Python, JVM, .NET and Ruby packages move to 0.1.10; Go is
-tagged `go/v0.1.10` (the `go/console` package is in the same module) and the PHP split `v0.1.10`. The Rust crate moves to
-**0.5.0**: the contain hooks and tarpit added public fields (`Decision::tarpit`, `Options::contain` / `Options::trap`,
-`DecoyHit::basic`), so code that builds these structs with a struct literal or destructures them exhaustively must add
-them. New on PyPI: `xdefend-console` 0.1.0, the Python console plug-in, which needs `xdefend>=0.1.10` (published after the
-core). The JavaScript console plug-in `@xtarwall/xdefend-console` stays 0.1.2 on npm in this release: its console.js
-changes below ship with its next version.
+## Unreleased
 
 - **JVM: console reporting and slam in the core (XD034, part 1).** `com.xtarwall:xdefend` gains the `Reporter` interface
   (`attach` / `event` / `tick` / `pull` / `drain`, optional `TrapReporter.trap`), `Options.reporter`, `Trap.slam` and
@@ -20,7 +12,10 @@ changes below ship with its next version.
   drops told once a second). Still no network code: a test asserts the core never imports the console plug-in and
   opens no sockets. `conformance/slam-cases.json` is replayed whole (116 slam paths, 104 decisions). A slam also reads
   every decoded path view and the raw path with `;params` cut before decoding (`/admin;%2Fx` hits a `/admin` slam);
-  paths sent to the reporter drop `;params`; an opaque binary body is unread under a slammed body-reading rule.
+  paths sent to the reporter drop `;params`; an opaque binary body is unread under a slammed body-reading rule. A slam
+  also reads the raw path with each raw segment cut at a raw or encoded `;` (`%3B` in any case, nested `%253B`) before
+  decoding (`/admin%3B%2Fx` hits a `/admin` slam, as guard.js), and the paths sent to the reporter are cut the same way
+  (`/a%3Btoken=x%2FS3CR3T/.env` is sent as `/a/.env`).
 - **JVM: the `xdefend-console` artifact (XD034, part 2).** New Maven artifact `com.xtarwall:xdefend-console`
   (`jvm/console/`, depends on `com.xtarwall:xdefend`; JDK `java.net.http` only, no proxy, no redirects): signed events,
   pulls and trap events; answers verified exactly as console.js / go/console (one signature header, ±300 s, 1 MB declared
@@ -29,11 +24,24 @@ changes below ship with its next version.
   or /32), maxInFlight-1 event slots plus a reserved pull slot, FIFO slot hand-off, one batch per entry in flight,
   retries keep the event id, drops told once a second; one deadline over the whole exchange incl. the body (a console
   that stalls the body after its headers fails the POST at the timeout and frees the slot); `DecoyReporter` for decoy
-  touches (repeats of one decoy and source coalesce within `coalesceMs`, the same two-tier network share, drops
-  counted under the lock and told once a second from its own thread; the touch's path is cut at the first `;`). Paths sent to the console are built from the RAW
+  touches (repeats of one decoy and source coalesce within `coalesceMs`, the same two-tier network share, one IPv4 /24 or
+  IPv6 /48 holds at most 1/16 of the 256 outstanding and 100 waiting-to-retry reports and one /16 or /32 at most 1/10, at
+  any `coalesceMs`; a non-IP source is keyed on its own fields, never coalesced with another; drops counted under the
+  lock and told once a second from its own thread; the touch's path is cut at the first `;`). Paths sent to the console are built from the RAW
   target: `;params` are cut per raw segment before decoding, so an encoded `/` inside a param never leaks. Tests with a
   fake transport and one loopback server; built and tested in the CI jvm job. **Publish order:** the core `xdefend` release that
-  carries the `Reporter` interface first, then `xdefend-console` (its pom names that core version).
+  carries the `Reporter` interface (0.1.11; 0.1.10 on Maven Central has none) first, then `xdefend-console`, whose pom
+  names that core (`xdefend.version` 0.1.11; CI fails when it is older than `jvm/pom.xml`'s version).
+
+## 0.1.10 (26 December 2026)
+
+The JavaScript package `@xtarwall/xdefend` (npm, JSR) and the Python, JVM, .NET and Ruby packages move to 0.1.10; Go is
+tagged `go/v0.1.10` (the `go/console` package is in the same module) and the PHP split `v0.1.10`. The Rust crate moves to
+**0.5.0**: the contain hooks and tarpit added public fields (`Decision::tarpit`, `Options::contain` / `Options::trap`,
+`DecoyHit::basic`), so code that builds these structs with a struct literal or destructures them exhaustively must add
+them. New on PyPI: `xdefend-console` 0.1.0, the Python console plug-in, which needs `xdefend>=0.1.10` (published after the
+core). The JavaScript console plug-in `@xtarwall/xdefend-console` stays 0.1.2 on npm in this release: its console.js
+changes below ship with its next version.
 
 - **Console reporters: caps, pull priority and parity (XD032), in JavaScript, Python and Go.**
   - Two-tier network share in every port: at most 312 waiting sources per IPv4 /24 or IPv6 /48 AND 500 per IPv4 /16

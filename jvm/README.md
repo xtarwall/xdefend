@@ -201,7 +201,8 @@ talks to the network. With a reporter set (`new Options().reporter(r)`):
 never imports the console plug-in and opens no sockets.
 
 **The console plug-in** is the separate artifact `com.xtarwall:xdefend-console` (`jvm/console/`, package
-`com.xtarwall.xdefend.console`, JDK `java.net.http` only, no proxy, no redirects):
+`com.xtarwall.xdefend.console`, JDK `java.net.http` only, no proxy, no redirects; it needs this core at 0.1.11 or later,
+the first release with the `Reporter` interface):
 `XDefend.create(new Options().reporter(new Console(new Console.Settings().consoleUrl(url).orgId(org).tripKey(key))))`.
 It signs events, pulls and trap events, verifies console answers (one signature header, ±300 s, 1 MB, HMAC over the
 exact body, your org, the newest signed answer per field), coalesces on the guard's source key with the two-tier network

@@ -37,8 +37,10 @@
   <properties>
     <maven.compiler.release>17</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-    <!-- the guard this plug-in reports for; CI builds and installs jvm/ first, so the tests run against that build -->
-    <xdefend.version>0.1.9</xdefend.version>
+    <!-- the guard this plug-in reports for: the first core release that carries the Reporter interface (0.1.10 and older
+         on Maven Central have none). CI builds and installs jvm/ first and tests against that build, and fails when this
+         is older than jvm/pom.xml's version. -->
+    <xdefend.version>0.1.11</xdefend.version>
   </properties>
 
   <dependencies>

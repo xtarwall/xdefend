@@ -22,10 +22,15 @@ import java.util.function.DoubleSupplier;
  * never a body) POSTed to the {@code reportUrl} the console gave you, signed with the raw trip key
  * ({@code x-xtarwall-signature: t=..,v1=..}). A 429 / 5xx / unreachable answer is retried at most 4 times within 20 s
  * (backoff 1..8 s, Retry-After honoured, 0-250 ms jitter), re-signed each attempt with the same trip id, at most 100
- * waiting to retry and at most 256 outstanding (queued, in flight or retrying). Repeats of one (decoy, source key) within
+ * waiting to retry and at most 256 outstanding (queued, in flight or retrying); one IPv4 /24 or IPv6 /48 holds at most
+ * 1/16 of each of those two caps (16 outstanding, 6 waiting) and one IPv4 /16 or IPv6 /32 at most 1/10 (25, 10), counted
+ * when a report opens and when it ends, whatever {@code coalesceMs} is, so one network on a slow or failing console
+ * cannot crowd out every other network's touches. Repeats of one (decoy, source key) within
  * {@code coalesceMs} (default 5 s) are not sent again: the console already has that source's touch of that decoy. At most
  * 5,000 (decoy, source) pairs are held in that window, at most 312 from one IPv4 /24 or IPv6 /48 and 500 from one IPv4
- * /16 or IPv6 /32 (as {@link Console#event}), so one network cannot fill it. A touch dropped at any cap is counted under
+ * /16 or IPv6 /32 (as {@link Console#event}), so one network cannot fill it. A source that is not an IP address is keyed
+ * on its own ip, ASN, country and user agent (so different such sources are never coalesced together) and counts in one
+ * shared network for every share. A touch dropped at any cap is counted under
  * the lock and the counts reach onError once a second from the reporter's own thread (never on the request thread).
  * Never in the request path; no proxy, no redirect (the default transport).
  *
@@ -40,6 +45,11 @@ public final class DecoyReporter {
     public static final String SIGNATURE_HEADER = "x-xtarwall-signature";
     static final int RETRY_BUDGET_MS = 20000, RETRY_MAX_WAIT_MS = 8000, MAX_WAITING = 100, MAX_OUTSTANDING = 256;
     static final int MAX_SOURCES = Console.MAX_SOURCES, MAX_PER_NETWORK = Console.MAX_PER_NETWORK, MAX_PER_WIDE = Console.MAX_PER_WIDE;
+    /** each network's share of the outstanding and retry caps: 1/16 per IPv4 /24 or IPv6 /48, 1/10 per IPv4 /16 or IPv6 /32 */
+    static final int MAX_OPEN_PER_NETWORK = MAX_OUTSTANDING / 16, MAX_OPEN_PER_WIDE = MAX_OUTSTANDING / 10,
+            MAX_WAITING_PER_NETWORK = MAX_WAITING / 16, MAX_WAITING_PER_WIDE = MAX_WAITING / 10;
+    /** sender threads: more than one wide network's outstanding share, so one /32 hanging on a slow console never holds them all */
+    static final int THREADS = 32;
 
     /** Settings for {@link DecoyReporter#DecoyReporter(Settings)}: reportUrl, orgId and tripKey are required. */
     public static final class Settings {
@@ -87,12 +97,28 @@ public final class DecoyReporter {
     /** (decoy, source key) -> its window; with the per-network counts (all under mu) */
     private final Map<String, Win> wins = new HashMap<>();
     private final Map<String, Integer> perNet = new HashMap<>(), perWide = new HashMap<>();
+    /** outstanding and waiting-to-retry reports per network and per wide network (under mu) */
+    private final Map<String, Integer> openNet = new HashMap<>(), openWide = new HashMap<>(), waitNet = new HashMap<>(), waitWide = new HashMap<>();
     private double nextSweep = Double.NEGATIVE_INFINITY;
-    private final int[] drops = new int[5];
+    private final int[] drops = new int[9];
     private boolean dropTimer;
 
     private static final String[] DROP_WHY = {"too many reports outstanding", "too many reports waiting to retry",
-            "too many decoy sources waiting", "too many decoy sources from one network", "too many decoy sources from one wide network"};
+            "too many decoy sources waiting", "too many decoy sources from one network", "too many decoy sources from one wide network",
+            "too many reports outstanding from one network", "too many reports outstanding from one wide network",
+            "too many reports waiting to retry from one network", "too many reports waiting to retry from one wide network"};
+
+    /** one report: its network and wide network (for the shares) and its window (null at coalesceMs 0) */
+    static final class Rep {
+        final String net, wide;
+        final Win w;
+
+        Rep(String net, String wide, Win w) {
+            this.net = net;
+            this.wide = wide;
+            this.w = w;
+        }
+    }
 
     /** one (decoy, source key) window: repeats until {@code until} are not sent */
     static final class Win {
@@ -120,7 +146,7 @@ public final class DecoyReporter {
         maxRetries = Math.max(0, Math.min(s.maxRetries, 4));
         clock = s.now != null ? s.now : () -> (double) System.currentTimeMillis();
         userOnErr = s.onError;
-        exec = new ScheduledThreadPoolExecutor(16, Console.daemons("xdefend-decoy"));
+        exec = new ScheduledThreadPoolExecutor(THREADS, Console.daemons("xdefend-decoy"));
         exec.setKeepAliveTime(30, TimeUnit.SECONDS);
         exec.allowCoreThreadTimeOut(true);
         transport = s.transport != null ? s.transport : Transport.http(timeout, null);
@@ -152,7 +178,8 @@ public final class DecoyReporter {
             submit(() -> onError(e), 0);
             return;
         }
-        String sk = "-", nw = "-", wd = "-"; // every non-IP source shares one bucket in both tiers
+        // a non-IP source: keyed on its own fields (REVIEW-AUTO-XD034 10), one shared network "-" in every share
+        String sk = "~" + lp(r.ip()) + r.asn() + ":" + lp(r.country()) + lp(r.userAgent()), nw = "-", wd = "-";
         List<String> keys = XDefend.sourceKeys(src.ip);
         if (keys != null && keys.size() == 3) {
             sk = keys.get(0);
@@ -168,6 +195,8 @@ public final class DecoyReporter {
             if (old != null && t < old.until) return; // a repeat inside the window: the console already has it
             if (old != null) forgetLocked(old);
             if (open >= MAX_OUTSTANDING) { dropLocked(0); return; }
+            if (openNet.getOrDefault(nw, 0) >= MAX_OPEN_PER_NETWORK) { dropLocked(5); return; }
+            if (openWide.getOrDefault(wd, 0) >= MAX_OPEN_PER_WIDE) { dropLocked(6); return; }
             if (coalesceMs > 0) {
                 if (wins.size() >= MAX_SOURCES || perNet.getOrDefault(nw, 0) >= MAX_PER_NETWORK || perWide.getOrDefault(wd, 0) >= MAX_PER_WIDE)
                     sweepLocked(t);
@@ -182,7 +211,10 @@ public final class DecoyReporter {
                 w = null;
             }
             open++;
+            openNet.merge(nw, 1, Integer::sum);
+            openWide.merge(wd, 1, Integer::sum);
         }
+        Rep rp = new Rep(nw, wd, w);
         byte[] body;
         try {
             Map<String, Object> m = new LinkedHashMap<>();
@@ -195,21 +227,39 @@ public final class DecoyReporter {
             body = Json.write(m);
         } catch (RuntimeException e) {
             synchronized (mu) {
-                open--;
-                if (w != null) forgetLocked(w);
+                closeLocked(rp, false);
             }
             submit(() -> onError(e), 0);
             return;
         }
-        submit(() -> step(body, w, 0, 0), 0);
+        submit(() -> step(body, rp, 0, 0), 0);
+    }
+
+    /** a length-prefixed field of a non-IP source key */
+    private static String lp(String v) {
+        String s = v == null ? "" : v;
+        return s.length() + ":" + s;
+    }
+
+    /** (mu held) m[k] -= 1, removed at 0 */
+    private static void dec(Map<String, Integer> m, String k) {
+        if (m.merge(k, -1, Integer::sum) <= 0) m.remove(k);
+    }
+
+    /** (mu held) one report has ended: its outstanding counts go; an unsent one frees its window */
+    private void closeLocked(Rep rp, boolean sent) {
+        open--;
+        dec(openNet, rp.net);
+        dec(openWide, rp.wide);
+        if (!sent && rp.w != null) forgetLocked(rp.w);
     }
 
     /** (mu held) drops w from the window (a failed report frees its pair, so the next touch is sent) */
     private void forgetLocked(Win w) {
         if (wins.get(w.k) != w) return;
         wins.remove(w.k);
-        if (perNet.merge(w.net, -1, Integer::sum) <= 0) perNet.remove(w.net);
-        if (perWide.merge(w.wide, -1, Integer::sum) <= 0) perWide.remove(w.wide);
+        dec(perNet, w.net);
+        dec(perWide, w.wide);
     }
 
     /** (mu held) every window that has ended is forgotten; at most once per half window (or at a cap) */
@@ -312,7 +362,7 @@ public final class DecoyReporter {
         }
     }
 
-    private void step(byte[] body, Win w, int i, double spent) {
+    private void step(byte[] body, Rep rp, int i, double spent) {
         boolean done = true, sent = false;
         try {
             double[] a = attempt(body);
@@ -325,17 +375,26 @@ public final class DecoyReporter {
                 if (spent + wait <= RETRY_BUDGET_MS) {
                     boolean full;
                     synchronized (mu) {
-                        full = waiting >= MAX_WAITING;
-                        if (!full) waiting++;
-                        else dropLocked(1);
+                        int why = waiting >= MAX_WAITING ? 1 : waitNet.getOrDefault(rp.net, 0) >= MAX_WAITING_PER_NETWORK ? 7
+                                : waitWide.getOrDefault(rp.wide, 0) >= MAX_WAITING_PER_WIDE ? 8 : -1;
+                        full = why >= 0;
+                        if (full) {
+                            dropLocked(why);
+                        } else {
+                            waiting++;
+                            waitNet.merge(rp.net, 1, Integer::sum);
+                            waitWide.merge(rp.wide, 1, Integer::sum);
+                        }
                     }
                     if (!full) {
                         done = false;
                         submit(() -> {
                             synchronized (mu) {
                                 waiting--;
+                                dec(waitNet, rp.net);
+                                dec(waitWide, rp.wide);
                             }
-                            step(body, w, i + 1, spent + wait);
+                            step(body, rp, i + 1, spent + wait);
                         }, wait * delayScale);
                         return;
                     }
@@ -345,8 +404,7 @@ public final class DecoyReporter {
         } finally {
             if (done) {
                 synchronized (mu) {
-                    open--;
-                    if (!sent && w != null) forgetLocked(w);
+                    closeLocked(rp, sent);
                 }
             }
         }
