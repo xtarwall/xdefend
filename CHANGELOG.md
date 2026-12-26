@@ -2,6 +2,70 @@
 
 ## Unreleased
 
+- **Path parameters read from the raw target (XD035; JavaScript, Python and Go, parity with the JVM fixes of PR #92).**
+  - Slam: a request is also read from its RAW path with each segment's `;params` cut before percent-decoding (a raw
+    `;` or an encoded `%3B` / `%3b`, also nested `%253B`; only a raw `/` ends a segment), so `/admin;%2Fx` reaches a
+    slam on `/admin` as a servlet container routes it (it used to read `/admin/x`). A slam only ever denies more.
+    New conformance case `raw-params-encoded-slash` in `conformance/slam-cases.json`.
+  - Reported paths (reporter events, trap events, response tripwire events, decoy touches) are built from the raw
+    target: query and fragment cut, capped, `;params` cut per raw segment (incl. encoded `;`), decoded, decoded `;`
+    cut. A `jsessionid` or a token inside a parameter is never sent: `/a;token=x%2FS3CR3T/.env` is reported as
+    `/a/.env`. The local `onEvent` / `on_event` feed is unchanged (the decoded request path).
+  - Slam, a second raw reading (XD035B): each raw segment cut at a literal `;` only (an encoded `%3B` stays in the
+    segment), decoded once, then read with dots resolved while a decoded `;` is kept, and unioned with the other
+    readings. `/api/x/..%3B/../../admin;%2Fx` now reaches a slam on `/api/admin`, and `/a%3Bb%2F..%2Fadmin;%2Fx` one on
+    `/admin` (JavaScript, Python, Go; conformance cases `raw-params-literal-dots`, `raw-params-literal-encoded-dots`).
+    Reported paths keep the broader cut.
+  - Python: when the server gives no raw target (WSGI without `RAW_URI` / `REQUEST_URI`, ASGI without `raw_path`, the
+    tripwire's fallback info, Django under such a server) the adapter rebuilds the url from the already-decoded path
+    and marks it (`info["url_decoded"]`); reported paths and decoy touch paths then cut everything from the first `;`
+    (an encoded `/` inside a parameter is already a `/` there), so `/a;token=x%2FS3CR3T/.env` is reported as `/a`, never
+    `/a/S3CR3T/.env`. gunicorn (`RAW_URI`) and uvicorn (`raw_path`) give the raw target, as before.
+- **Opaque plain bodies under a slammed body rule (Go, Python).** A declared binary body of opaque bytes (for example
+  `application/octet-stream` with control bytes, which sniffs as neither JSON nor text) counts as unread under a slammed
+  body-reading rule (403), as an opaque multipart part already did and as the JVM does. Without a slam nothing changes
+  (still never inspected, never size-limited, and never a strict-uploads refusal).
+- **A plain body that could not be read counts as unread under a slammed body rule (Python WSGI and Django).** A body
+  read that raised, or a reader that got nothing while the request declares a body (`Content-Length` over 0 or any
+  `Transfer-Encoding`, for example a chunked body without `wsgi.input_terminated`, or a POST an earlier Django
+  middleware already read), is marked unscanned, so a slammed body-reading rule refuses it (403). Without a slam
+  nothing changes.
+- **A declared multipart body that gives no bytes counts as unread under a slammed body rule (XD035C; Python, Go).**
+  When an earlier layer already consumed the stream (a Django middleware above XDefend that read `request.POST`, a WSGI
+  layer that drained `wsgi.input`, an outer ASGI middleware that hands on an empty final message, a Go handler that ran
+  `r.ParseMultipartForm` or `io.ReadAll(r.Body)` before `g.Middleware`), the guard scans zero bytes of a body the
+  request declares (`Content-Length` over 0, any `Transfer-Encoding`; in Go a `ContentLength` other than 0, so HTTP/2's
+  unknown length too, or `r.MultipartForm` already set); it is now marked unscanned (plain bodies too, in ASGI and Go), so a slammed body-reading rule refuses it (403) instead of
+  passing the view the cached parse. Django: when `request.POST` / `FILES` (or the raw stream) was read first the body
+  is not re-read; when `request.body` was read first, the bytes Django kept are scanned. Without a slam nothing
+  changes. The JavaScript Express guard already marks a body no parser consumed (`req.body` undefined) as unread, and
+  the front adapters read the raw request themselves.
+- **A form parsed before the guard, or a body shorter than its declared length, counts as unread under a slammed body
+  rule (XD035D; Go, Python).** Go: when an outer handler already parsed the form the app reads (`r.MultipartForm` set,
+  or `r.PostForm` set on an `application/x-www-form-urlencoded` body) the guard would scan only the bytes left behind
+  (a trailing second multipart past the parser's buffer), so the body is now marked unscanned; also when a body read
+  to its end gives fewer bytes than a known `ContentLength` (an outer handler read the first part). An outer
+  `r.ParseForm` on any body that is not urlencoded, or `r.FormValue` on one that is neither urlencoded nor multipart
+  (a JSON body behind a method-override middleware, say), reads nothing and only sets an empty `PostForm`, so such a
+  body is still scanned as before. Python WSGI / Django: a multipart stream that ends before its `CONTENT_LENGTH` is
+  unscanned too (plain bodies already counted a short read as not whole). Without a slam nothing changes,
+  `StrictUploads` alone included.
+- **Decoy touches sent without a window are rate-bounded, and the last outstanding slots wait for quiet networks
+  (XD035D; console.js, `xdefend-console`).** A touch sent uncoalesced because the window table (or its network's share)
+  is full now takes a token: 2 a second per IPv4 /24 | IPv6 /48 (burst 4) and 50 a second in all (burst 50); once the
+  global bucket is empty, 10 a second (burst 10) are kept for a quiet network's first touch (no window, none open, no
+  recent uncoalesced touch). Past that it is dropped and counted (`onError` once a second: "too many uncoalesced
+  reports [from one network]"). The last 16 of the 256 outstanding slots take only a touch from a network with none
+  open, so a flood of /32s cannot take every slot from a quiet network.
+- **Decoy reporters coalesce and share (console.js, `xdefend-console` for Python).** Repeats of one (decoy, source key)
+  within `coalesceMs` / `coalesce_ms` (default 5000, 0 = every touch) are not sent again; at most 5,000 pairs in that
+  window, 312 per IPv4 /24 or IPv6 /48 and 500 per /16 or /32 (XD035C: past that the touch is sent without coalescing,
+  so a flood of sources cannot hide a new source's first touch; XD035D bounds the rate of such touches, see above); at most 16 reports outstanding per /24 | /48 and 25 per
+  /16 | /32 within the 256 total (also with coalescing off); a non-IP source is never coalesced with another; a report
+  that got no answer frees its pair. **Suppression is by design:** a repeated touch of the same decoy by the same source
+  inside the window is not reported again (the console already has it, and the source is blocked locally either way).
+  Touches dropped at a cap reach `onError` at most once a second with a count, never from inside `trip()` (the request
+  path); the old per-touch `onError` on the outstanding and retry-wait caps is gone.
 - **JVM: console reporting and slam in the core (XD034, part 1).** `com.xtarwall:xdefend` gains the `Reporter` interface
   (`attach` / `event` / `tick` / `pull` / `drain`, optional `TrapReporter.trap`), `Options.reporter`, `Trap.slam` and
   `Trap.caseSensitivePaths`, and applies verified console answers exactly as guard.js / go/reporter.go do: mode (never

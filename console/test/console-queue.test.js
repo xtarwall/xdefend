@@ -116,11 +116,18 @@ test("event and decoy source strings are cut; decoy touches capped at 256 outsta
   const d = createDecoyReporter({ reportUrl: "https://console.test/api/trip", orgId: ORG, tripKey: TRIP.toString("base64url"), onError: (e) => errs.push(e),
     fetch: async (u, i) => { trips.push(JSON.parse(i.body)); await opened; return new Response("{}"); } });
   const ps = [];
-  for (let i = 0; i < 261; i++) ps.push(d.trip(randomUUID(), { ip: "9".repeat(100), country: "NLNLNLNLNL", method: "GETGETGETGETGETGETGET", path: "/" + big, headers: { "user-agent": big } }));
-  assert.equal(errs.filter((e) => /outstanding/.test(e.message)).length, 5);
+  ps.push(d.trip(randomUUID(), { ip: "9".repeat(100), country: "NLNLNLNLNL", method: "GETGETGETGETGETGETGET", path: "/" + big, headers: { "user-agent": big } }));
+  // XD035: one /16 holds at most 25 outstanding, so the 256 total is reached from many networks
+  for (let i = 0; i < 260; i++) ps.push(d.trip(randomUUID(), { ip: `10.${i % 250}.${i >> 3}.1`, path: "/x" }));
+  assert.equal(errs.length, 0, "drops never reach onError from inside trip()");
+  await sleep(1100);
+  assert.deepEqual(errs.map((e) => e.message), ["decoy reporter: too many reports outstanding; 5 dropped"]);
   open(); await Promise.all(ps);
   assert.equal(trips.length, 256);
-  assert.deepEqual(["ip", "country", "userAgent", "method", "path"].map((k) => trips[0].source[k].length), [64, 8, 512, 16, 512]);
+  // the big touch by its path, not by position: signing is async, so the sends need not leave in trip() order
+  const bigTrip = trips.find((t) => t.source.path.length > 2);
+  assert.ok(bigTrip, "the touch with the long strings was sent");
+  assert.deepEqual(["ip", "country", "userAgent", "method", "path"].map((k) => bigTrip.source[k].length), [64, 8, 512, 16, 512]);
 });
 
 // ---- XD032B: one batch in flight per entry, per-field freshness, Workers (promises, leases, dead timers) ---------------
@@ -219,4 +226,133 @@ test("Workers: an overdue closing timer is dead: the next event flushes within i
   await sleep(1100);
   assert.equal(errs.length, 0, String(errs[0]));
   assert.equal(sent.at(-1).source.ip, "2001:db8:5:ffff::1");
+});
+
+// ---- XD035: decoy touches coalesced per (decoy, source key); per-network shares; ';params' never reported ------------
+
+const decoyRep = (o = {}) => { const trips = []; const errs = []; const d = createDecoyReporter({ reportUrl: "https://console.test/api/trip", orgId: ORG, tripKey: TRIP.toString("base64url"), onError: (e) => errs.push(e), fetch: async (u, i) => { trips.push(JSON.parse(i.body)); return o.status ? new Response("{}", { status: o.status }) : new Response("{}"); }, ...o }); return { d, trips, errs }; };
+
+test("XD035 decoy: repeats of one (decoy, source key) inside coalesceMs are sent once; 0 sends every touch; non-IP never merged", async () => {
+  let t = 1_000_000;
+  const { d, trips } = decoyRep({ now: () => t });
+  const D1 = randomUUID(), D2 = randomUUID();
+  assert.equal(await d.trip(D1, { ip: "203.0.113.7", url: "/admin" }), 200);
+  assert.equal(await d.trip(D1, { ip: "203.0.113.7", url: "/admin" }), 0, "a repeat inside the window resolves 0");
+  assert.equal(await d.trip(D1, { ip: "::ffff:203.0.113.7", url: "/admin" }), 0, "IPv4-mapped IPv6 is the same source key");
+  await d.trip(D2, { ip: "203.0.113.7", url: "/admin" });
+  await d.trip(D1, { ip: "203.0.113.8", url: "/admin" });
+  await d.trip(D1, { url: "/admin" }); await d.trip(D1, { ip: "not-an-ip", url: "/admin" });
+  assert.equal(trips.length, 5, "another decoy, another source and every non-IP touch are sent");
+  t += 5000;
+  await d.trip(D1, { ip: "203.0.113.7", url: "/admin" });
+  assert.equal(trips.length, 6, "after the window the next touch is sent");
+  const z = decoyRep({ coalesceMs: 0 });
+  for (let i = 0; i < 3; i++) await z.d.trip(D1, { ip: "203.0.113.7", url: "/admin" });
+  assert.equal(z.trips.length, 3);
+  const f = decoyRep({ status: 503, maxRetries: 0 });
+  await f.d.trip(D1, { ip: "203.0.113.7", url: "/a" }); await f.d.trip(D1, { ip: "203.0.113.7", url: "/a" });
+  assert.equal(f.trips.length, 2, "a report that got no answer frees its pair");
+});
+
+test("XD035 decoy: per-network shares of the window (312 / 500) and of the outstanding (16 / 25, coalesceMs 0 too); drops told once a second", async () => {
+  let t = 1_000_000;
+  const { d, trips, errs } = decoyRep({ now: () => t });
+  const ds = [];
+  for (let i = 0; i < 320; i++) { ds.push(randomUUID()); await d.trip(ds[i], { ip: "198.51.100.9", url: "/x" }); }
+  assert.equal(trips.length, 316, "each decoy is its own pair; past the /24's 312 pairs a touch is sent uncoalesced (XD035C), 4 at once per network (XD035D)");
+  assert.equal(await d.trip(ds[0], { ip: "198.51.100.9", url: "/x" }), 0, "a pair inside the share still coalesces");
+  assert.equal(await d.trip(ds[319], { ip: "198.51.100.9", url: "/x" }), 0, "the network's uncoalesced burst is spent");
+  t += 500;
+  assert.equal(await d.trip(ds[319], { ip: "198.51.100.9", url: "/x" }), 200, "2 a second per network: half a second later one more is sent");
+  const n = decoyRep({ now: () => t });
+  for (let i = 0; i < 320; i++) await n.d.trip("d", { ip: `198.51.100.${i % 250}`, url: "/x" });
+  for (let i = 0; i < 70; i++) await n.d.trip("d", { ip: `198.51.101.${i}`, url: "/x" });
+  assert.equal(n.trips.length, 250 + 70, "repeats of a source coalesce; another /24 has its own share");
+  for (let c = 2; c < 10; c++) for (let i = 0; i < 100; i++) await n.d.trip("d", { ip: `198.51.${100 + c}.${i}`, url: "/x" });
+  assert.equal(n.trips.length, 320 + 180 + 7 * 4, "past the /16's 500 pairs a touch is sent uncoalesced, 4 at once per /24 (XD035D)");
+  await sleep(1100);
+  assert.deepEqual(n.errs.map((e) => e.message), ["decoy reporter: too many uncoalesced reports from one network; 592 dropped"]);
+  let open; const opened = new Promise((x) => { open = x; });
+  const o = decoyRep({ coalesceMs: 0, fetch: async () => { await opened; return new Response("{}"); } });
+  const ps = [];
+  for (let i = 0; i < 20; i++) ps.push(o.d.trip("d", { ip: "192.0.2.1", url: "/x" }));
+  for (let i = 0; i < 20; i++) ps.push(o.d.trip("d", { ip: `192.0.${3 + (i % 2)}.1`, url: "/x" }));
+  await sleep(1100);
+  assert.deepEqual(o.errs.map((e) => e.message).sort(), ["decoy reporter: too many reports outstanding from one network; 4 dropped", "decoy reporter: too many reports outstanding from one wide network; 11 dropped"]);
+  open(); await Promise.all(ps);
+  await sleep(1100);
+  assert.deepEqual(errs.map((e) => e.message), ["decoy reporter: too many uncoalesced reports from one network; 5 dropped"]);
+});
+
+test("XD035C decoy: a full window table (5,000 pairs) sends a new source's touch without coalescing, never drops it", async () => {
+  const t = 1_000_000;
+  const { d, trips, errs } = decoyRep({ now: () => t });
+  // 10 /16s x 500 sources (two /24s of 250 each, under the 312 / 500 shares): 5,000 pairs held
+  for (let w = 0; w < 10; w++) for (let i = 0; i < 500; i++) await d.trip("d", { ip: `10.${w}.${i < 250 ? 0 : 1}.${i % 250}`, url: "/x" });
+  assert.equal(trips.length, 5000);
+  assert.equal(await d.trip("d", { ip: "203.0.113.50", url: "/x" }), 200, "a different real source's first touch is reported");
+  assert.equal(await d.trip("d", { ip: "203.0.113.50", url: "/x" }), 200, "no window held for it: each touch is sent (outstanding caps bound the load)");
+  assert.equal(await d.trip("d", { ip: "10.0.0.1", url: "/x" }), 0, "a pair already held still coalesces");
+  assert.equal(trips.length, 5002);
+  await sleep(1100);
+  assert.deepEqual(errs.map((e) => e.message), []);
+});
+
+// fills the 5,000-pair window table (10 /16s x two /24s of 250 sources), every report answered at once
+const fullTable = async (d) => { for (let w = 0; w < 10; w++) for (let i = 0; i < 500; i++) await d.trip("d", { ip: `10.${w}.${i < 250 ? 0 : 1}.${i % 250}`, url: "/x" }); };
+
+test("XD035D decoy: touches sent without a window are rate-bounded (2/s per network, 50/s in all); a quiet network's first touch still goes", async () => {
+  let t = 1_000_000;
+  const { d, trips, errs } = decoyRep({ now: () => t });
+  await fullTable(d);
+  assert.equal(trips.length, 5000);
+  // a flood of new /32s inside the 20 flooding /24s (each holds windows): 4 per /24 at once, 50 in all
+  for (let r = 0; r < 10; r++) for (let w = 0; w < 10; w++) for (const v of [0, 1]) await d.trip("d", { ip: `10.${w}.${v}.${250 + r % 5}`, url: "/x" });
+  assert.equal(trips.length, 5050, "the global bucket bounds the windowless flood");
+  assert.equal(await d.trip("d", { ip: "203.0.113.50", url: "/x" }), 200, "a quiet network's first touch goes (the quiet reserve)");
+  assert.equal(await d.trip("d", { ip: "203.0.113.51", url: "/x" }), 0, "its next touch is no longer quiet: the global bucket is empty");
+  for (let i = 0; i < 20; i++) await d.trip("d", { ip: `198.18.${i}.1`, url: "/x" });
+  assert.equal(trips.length, 5051 + 9, "the quiet reserve holds 10 first touches");
+  t += 1000;  // one second: 50 more in all, 2 more per network, 10 more quiet first touches
+  const before = trips.length;
+  for (let r = 0; r < 10; r++) for (let w = 0; w < 10; w++) for (const v of [0, 1]) await d.trip("d", { ip: `10.${w}.${v}.${250 + r % 5}`, url: "/x" });
+  assert.equal(trips.length - before, 50, "a second later: the global bucket's 50 again");
+  for (let i = 0; i < 20; i++) await d.trip("d", { ip: `198.19.${i}.1`, url: "/x" });
+  assert.equal(trips.length - before, 60, "and 10 quiet first touches: at most 60 windowless touches a second");
+  // a single network past its bucket: 4 at once (a fresh /24 while the global bucket has tokens)
+  t += 2000;
+  const b2 = trips.length;
+  for (let i = 0; i < 10; i++) await d.trip("d", { ip: `192.0.2.${i}`, url: "/x" });
+  assert.equal(trips.length - b2, 4, "one /24: a burst of 4");
+  await sleep(1100);
+  const dropped = {};
+  for (const e of errs) { const m = /^decoy reporter: (.*); (\d+) dropped$/.exec(e.message); assert.ok(m, e.message); dropped[m[1]] = (dropped[m[1]] ?? 0) + Number(m[2]); }
+  // second flood: the first 10 /24s had 1 token left (+2), spend 3 in the global 50 and are then empty for 7 rounds (70)
+  assert.deepEqual(dropped, { "too many uncoalesced reports": 150 + 1 + 11 + 80 + 10, "too many uncoalesced reports from one network": 70 + 6 });
+});
+
+test("XD035D decoy: the last 16 outstanding slots are kept for networks with none open (a flood of /32s cannot take them all)", async () => {
+  let open; const opened = new Promise((x) => { open = x; });
+  const { d, trips, errs } = decoyRep({ fetch: async (u, i) => { trips.push(JSON.parse(i.body)); await opened; return new Response("{}"); } });
+  const ps = [];
+  // 10 /16s x two /24s x 12 sources: 240 outstanding, every network with some open (under the 16 / 25 shares)
+  for (let w = 0; w < 10; w++) for (const v of [0, 1]) for (let i = 0; i < 12; i++) ps.push(d.trip("d", { ip: `10.${w}.${v}.${i}`, url: "/x" }));
+  ps.push(d.trip("d", { ip: "10.0.0.200", url: "/x" }));
+  ps.push(d.trip("d", { ip: "10.9.1.200", url: "/x" }));
+  for (let i = 0; i < 17; i++) ps.push(d.trip("d", { ip: `203.0.${113 + (i % 3)}.${i}`, url: "/x" }));  // quiet networks
+  await sleep(50);
+  assert.equal(trips.length, 240 + 3, "the flooding networks are refused past 240; one touch each from 3 quiet /24s");
+  for (let i = 0; i < 20; i++) ps.push(d.trip("d", { ip: `198.18.${i}.1`, url: "/x" }));
+  await sleep(50);
+  assert.equal(trips.length, 256, "the reserve fills with first touches from quiet networks, then the 256 cap");
+  open(); await Promise.all(ps);
+  await sleep(1100);
+  assert.deepEqual(errs.map((e) => e.message), ["decoy reporter: too many reports outstanding; 23 dropped"]);
+});
+
+test("XD035 decoy: the touch path is built from the raw target; ';params' (raw or encoded) never leave the server", async () => {
+  const { d, trips } = decoyRep({ coalesceMs: 0 });
+  for (const url of ["/a;token=x%2FS3CR3T/.env", "/a%3Btoken=x%2FS3CR3T/.env?q=1", "/a%3btoken=x%2FS3CR3T/.env", "/a%253Btoken=S3CR3T/.env", "https://h.example/a;jsessionid=S3CR3T/.env#f"]) await d.trip("d", { ip: "203.0.113.9", url });
+  await d.trip("d", { ip: "203.0.113.9", path: "/a;token=x/S3CR3T/.env" });
+  assert.deepEqual(trips.map((x) => x.source.path), ["/a/.env", "/a/.env", "/a/.env", "/a/.env", "/a/.env", "/a"]);
 });

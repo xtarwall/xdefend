@@ -36,7 +36,15 @@ Pass the decoy guard to `create_guard(decoys=...)`: its routes are checked only 
   `/api/defend/pull` every `pull_seconds` (30; 0 = never); **trap events** (`rule_slammed`, `slam_blocked`) to
   `/api/defend/trap`, at most 256 waiting, 3 retries with the same event id; **decoy touches** to `report_url`, signed
   with the trip key in `x-xtarwall-signature`, at most 4 retries within about 20 s, at most 100 waiting to retry and
-  256 outstanding (queued + in flight + retrying); past that a touch is dropped (`on_error`). Every source string is cut
+  256 outstanding (queued + in flight + retrying); past that a touch is dropped. Repeats of one (decoy, source) within
+  `coalesce_ms` (5000; 0 = every touch) are not sent again (the console already has that touch); at most 5,000 (decoy,
+  source) pairs in that window, 312 from one IPv4 /24 or IPv6 /48 and 500 from one /16 or /32 (past that a touch is
+  sent without coalescing, rate-bounded: 2/s per /24 | /48 with a burst of 4, 50/s in all with a burst of 50, plus
+  10/s kept for a quiet network's first touch, dropped past that); at most 16 outstanding from one /24 | /48 and 25
+  from one /16 | /32 (with `coalesce_ms` 0 too), the last 16 of the 256 slots only for a network with none open; a non-IP source is never coalesced with
+  another. Drops reach `on_error` at most once a second with a count, from the sender thread (never the request
+  thread). The touch path is built from the raw target with `;params` (raw or encoded `%3B` / `%253B`) cut before
+  decoding: `/a;token=x%2FS3CR3T/.env` is sent as `/a/.env`. Every source string is cut
   before it is sent: ip 64, country 8, user agent 512, method 16, path 512 characters.
 - **Answers** apply only when `x-xtarwall-defend-signature` verifies (HMAC-SHA256 over the exact body, within 5 minutes,
   key `HMAC-SHA256(trip key, "dh-defend-v1")`), the body is at most 1 MB, it names your org; each field it carries (mode,
