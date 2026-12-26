@@ -200,6 +200,14 @@ talks to the network. With a reporter set (`new Options().reporter(r)`):
 `conformance/slam-cases.json` (written from the JS guard) is replayed whole in `ReporterTest`, with a test that the core
 never imports the console plug-in and opens no sockets.
 
+**The console plug-in** is the separate artifact `com.xtarwall:xdefend-console` (`jvm/console/`, package
+`com.xtarwall.xdefend.console`, JDK `java.net.http` only, no proxy, no redirects):
+`XDefend.create(new Options().reporter(new Console(new Console.Settings().consoleUrl(url).orgId(org).tripKey(key))))`.
+It signs events, pulls and trap events, verifies console answers (one signature header, ±300 s, 1 MB, HMAC over the
+exact body, your org, the newest signed answer per field), coalesces on the guard's source key with the two-tier network
+share, keeps one slot for the pull, and reports decoy touches with `DecoyReporter` (`onEvent(decoys::trip)`). Reported
+paths never carry `;params`. Guide: [console/README.md](console/README.md).
+
 ## Contain hooks and tarpit (opt-in, default off)
 
 Opt-in, off by default: nothing runs unless contain is on, the guard's OWN mode is block (allow-block not false) and

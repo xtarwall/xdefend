@@ -10,8 +10,18 @@
   refusals, a slam method limits its rule, observe-mode body refusals under a slammed body-reading rule incl. a body
   the adapter left unread or an opaque multipart part, `slam_ineffective` once per slam, trap events coalesced with
   drops told once a second). Still no network code: a test asserts the core never imports the console plug-in and
-  opens no sockets. `conformance/slam-cases.json` is replayed whole (116 slam paths, 104 decisions). The separate
-  `xdefend-console` artifact (the HTTP reporter) is the next part.
+  opens no sockets. `conformance/slam-cases.json` is replayed whole (116 slam paths, 104 decisions). A slam also reads
+  every decoded path view and the raw path with `;params` cut before decoding (`/admin;%2Fx` hits a `/admin` slam);
+  paths sent to the reporter drop `;params`; an opaque binary body is unread under a slammed body-reading rule.
+- **JVM: the `xdefend-console` artifact (XD034, part 2).** New Maven artifact `com.xtarwall:xdefend-console`
+  (`jvm/console/`, depends on `com.xtarwall:xdefend`; JDK `java.net.http` only, no proxy, no redirects): signed events,
+  pulls and trap events; answers verified exactly as console.js / go/console (one signature header, ±300 s, 1 MB declared
+  and actual, HMAC over the exact body in constant time, own bounded JSON, org check) with per-field watermarks and one
+  early re-pull; coalescing on the guard source key with the two-tier network share (312 per /24 or /48, 500 per /16
+  or /32), maxInFlight-1 event slots plus a reserved pull slot, FIFO slot hand-off, one batch per entry in flight,
+  retries keep the event id, drops told once a second; `DecoyReporter` for decoy touches. Tests with a fake transport
+  and one loopback server; built and tested in the CI jvm job. **Publish order:** the core `xdefend` release that
+  carries the `Reporter` interface first, then `xdefend-console` (its pom names that core version).
 
 - **Contain fixes before 0.1.10 (XDefend 0.1.10 list items 1, 9 MEDIUM and 12), in .NET, PHP and Python.** .NET:
   `XDefendMiddleware` no longer holds the inspection (the multipart body spool, a temporary file past 1 MiB, and the
