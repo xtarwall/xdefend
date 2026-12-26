@@ -340,10 +340,14 @@ export function createConsoleReporter(opts) {
     pull: () => { lastPull = -Infinity; return maybePull() ?? pulling ?? undefined; },
     /** wait for every report still queued, waiting to retry or in flight (tests; a graceful shutdown). */
     async drain() {
-      for (let i = 0; i < 200 && (entries.size || inFlight || waitQ.length || pulling || traps || work.size); i++) {
-        await Promise.all([...work].concat(pulling ? [pulling] : []));
-        await later(5);
-      }
+      // the reporter's own timers are unref'd (they never keep a process alive); a drain does, until it returns
+      const keep = setInterval(() => {}, 1000);
+      try {
+        for (let i = 0; i < 200 && (entries.size || inFlight || waitQ.length || pulling || traps || work.size); i++) {
+          await Promise.all([...work].concat(pulling ? [pulling] : []));
+          await later(5);
+        }
+      } finally { clearInterval(keep); }
     },
     /** optional; the guard calls it only when present (older guards never do). Slam events only. */
     trap,
