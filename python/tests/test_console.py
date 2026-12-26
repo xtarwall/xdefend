@@ -509,10 +509,14 @@ def test_one_network_cannot_fill_the_coalescing_table():
     share = xdefend_console._NET_SHARE
     for i in range(share + 10):  # distinct /64s, all in 2001:db8:7::/48
         r.event("probe.secret-file", "observed", {"ip": "2001:db8:7:%x::1" % i})
-    assert len([e for e in errs if "one network" in str(e)]) == 10
+    assert not errs  # never told on the request thread: counted, then once a second with the count
     r.event("probe.secret-file", "observed", {"ip": "2001:db8:8::1"})  # another network still gets in
     r.event("probe.secret-file", "observed", {"ip": "198.51.100.9"})
-    assert len(errs) == 10 and len(r._entries) == share + 2
+    assert len(r._entries) == share + 2
+    end = time.monotonic() + 5
+    while not errs and time.monotonic() < end:
+        time.sleep(0.02)
+    assert [str(e) for e in errs] == ["console reporter: too many sources waiting from one network; 10 events dropped"]
 
 
 def _answer_at(t):
@@ -773,3 +777,143 @@ def test_xd031d_slam_ineffective_warned_once_per_slam_when_inspection_off():
     g2 = _slam_guard([{"ruleId": "money.negative-amount", "method": "POST"}], on_error=lambda e: errs2.append(str(e)))
     g2.decide(dict(info, body={"amount": 5}))
     assert errs2 == []
+
+
+# ---- XD032: FIFO hand-off, pull priority, two-tier share, event retry id, drops once a second --------------------------
+class Gate(object):
+    """a console that holds every POST until released; records paths in arrival order and the peak in flight."""
+
+    def __init__(self):
+        self.release, self.lock, self.cur, self.peak, self.order = threading.Event(), threading.Lock(), 0, 0, []
+
+    def __call__(self, url, headers, body, timeout_s):
+        with self.lock:
+            self.cur += 1
+            self.peak = max(self.peak, self.cur)
+            self.order.append(url.rsplit("/api/defend/", 1)[-1])
+        self.release.wait(20)
+        with self.lock:
+            self.cur -= 1
+        return 200, {}, b""
+
+
+def test_slow_console_with_coalesce_zero_and_a_full_cap_never_busy_loops():
+    gate, reads = Gate(), [0]
+
+    def clock():
+        reads[0] += 1
+        return time.time() * 1000
+    r = reporter(gate, max_in_flight=1, now=clock)
+    for i in range(200):
+        r.event("probe.secret-file", "observed", {"ip": "10.%d.0.1" % i, "path": "/.env"})
+    time.sleep(0.3)
+    reads[0] = 0
+    time.sleep(1.0)
+    assert reads[0] < 2000, reads[0]  # the old timer re-arm read the clock without pause
+    assert len(r._waitq) == 199 and gate.peak == 1
+    gate.release.set()
+    assert r.drain(20.0)
+    assert gate.order.count("event") == 200
+
+
+def test_pull_never_waits_behind_queued_events_or_traps():
+    gate = Gate()
+    r = reporter(gate, max_in_flight=4, pull_seconds=30)
+    for i in range(200):
+        r.event("probe.secret-file", "observed", {"ip": "10.%d.0.1" % i, "path": "/.env"})
+    for i in range(20):
+        r.trap("slam_blocked", {"ip": "203.0.113.%d" % i})
+    time.sleep(0.3)
+    assert len(r._waitq) > 100 and gate.peak == 3  # events + traps hold max_in_flight - 1
+    r.pull()
+    end = time.monotonic() + 2
+    while "pull" not in gate.order and time.monotonic() < end:
+        time.sleep(0.01)
+    assert "pull" in gate.order and gate.peak <= 4
+    gate.release.set()
+    assert r.drain(20.0)
+
+
+def test_pull_takes_the_head_of_the_queue_with_one_slot():
+    order = []
+
+    def slow(url, headers, body, timeout_s):
+        order.append(url.rsplit("/api/defend/", 1)[-1])
+        time.sleep(0.05)
+        return 200, {}, b""
+    r = reporter(slow, max_in_flight=1, pull_seconds=30)
+    for i in range(10):
+        r.event("probe.secret-file", "observed", {"ip": "10.%d.0.1" % i, "path": "/.env"})
+    time.sleep(0.02)
+    r.pull()
+    assert r.drain(10.0)
+    assert len(order) == 11 and order[1] == "pull", order
+
+
+def test_many_48s_of_one_32_stop_at_the_wide_share():
+    r = reporter(Gate(), coalesce_ms=60000, on_error=lambda e: None)
+    for j in range(18):
+        for i in range(30):
+            r.event("probe.secret-file", "observed", {"ip": "2001:db8:%x:%x::1" % (j, i), "path": "/.env"})
+    assert r._wides["2001:db8::/32"] == 500 and len(r._entries) == 500
+    assert r._drops == {"too many sources waiting from one wide network": 40}
+    assert max(r._nets.values()) == 30
+
+
+def test_event_retry_keeps_its_event_id_and_an_answer_resets_the_retries():
+    fake = FakeConsole(statuses=[503, 200, 503, 503, 503, 200])
+    errs = []
+    r = reporter(fake, on_error=errs.append)
+    info = {"ip": "203.0.113.9", "path": "/.env"}
+    r.event("probe.secret-file", "observed", info)
+    assert r.drain(5.0)
+    r.event("probe.secret-file", "observed", info)
+    assert r.drain(5.0)
+    ids = [c[1]["eventId"] for c in fake.calls]
+    assert len(ids) == 6 and not errs  # the second batch's 3 retries need the reset after the first one landed
+    assert ids[0] == ids[1] and ids[2] == ids[3] == ids[4] == ids[5] and ids[1] != ids[2]
+
+
+def test_trap_drops_told_once_a_second_with_a_count():
+    gate, errs = Gate(), []
+    r = reporter(gate, on_error=errs.append)
+    for i in range(300):
+        r.trap("slam_blocked", {"ip": "203.0.113.9"})
+    assert not errs
+    end = time.monotonic() + 5
+    while not errs and time.monotonic() < end:
+        time.sleep(0.02)
+    assert [str(e) for e in errs] == ["console reporter: too many trap events waiting; 44 events dropped"]
+    gate.release.set()
+    assert r.drain(20.0)
+
+
+def test_guard_trap_source_drops_told_once_a_second():
+    import xdefend.guard as gmod
+    errs = []
+
+    class Rep(object):
+        def attach(self, s):
+            pass
+
+        def event(self, *a):
+            pass
+
+        def tick(self):
+            pass
+
+        def pull(self):
+            pass
+
+        def drain(self, t=5.0):
+            return True
+
+        def trap(self, kind, info):
+            pass
+    g = create_guard(reporter=Rep(), hints=False, on_error=errs.append)
+    for i in range(gmod.TRAP_SOURCES + 50):
+        g._trap_event("slam_blocked", {"ip": "10.%d.%d.1" % (i // 250, i % 250)}, "/x", None)
+    assert len(errs) == 1 and "1 trap events dropped" in str(errs[0])  # the first drop is told; the next 49 wait a second
+    g._trap_drop_at -= 1000
+    g._trap_event("slam_blocked", {"ip": "10.99.0.1"}, "/x", None)
+    assert len(errs) == 2 and "50 trap events dropped" in str(errs[1])

@@ -17,8 +17,12 @@ Two reporters, each passed into the guard that uses it (dependency injection):
       again after a fork), every send has a timeout (timeout_ms), at most max_in_flight run at once, repeats of one
       (rule, action, source) within coalesce_ms ride along as one event with a count (the source is the guard's source
       key: an IPv6 address by its /64, IPv4-mapped as IPv4; at most 5,000 sources waiting, at most 312 of them from one
-      IPv4 /24 or IPv6 /48), every source string is capped (ip 64, country 8, user agent 512, method 16, path 512),
-      and a 429 / 5xx / unreachable console is retried at most 3 times, then dropped (on_error).
+      IPv4 /24 or IPv6 /48 and 500 from one IPv4 /16 or IPv6 /32), every source string is capped (ip 64, country 8,
+      user agent 512, method 16, path 512), and a 429 / 5xx / unreachable console is retried at most 3 times with the
+      same event id, then dropped (on_error). Events and trap events share max_in_flight - 1 slots (one FIFO, a
+      finishing post hands its slot to the next); the pull keeps the last slot, so a flood of events never delays a
+      policy update (with max_in_flight 1 the pull goes to the head of the FIFO). Events dropped at a cap reach
+      on_error at most once a second with a count, never on the request thread.
   create_decoy_reporter(report_url=, org_id=, trip_key=)     ->  create_decoy_guard(reporter=...)
     - each decoy touch becomes a signed report (ids, time, IP / ASN / country / user agent / method / path; no query
       string, never a body) POSTed to report_url; a 429 / 5xx / unreachable answer is retried with backoff, re-signed
@@ -30,6 +34,7 @@ no environment proxy and no redirect followed. The trip key stays on your server
 """
 
 import base64
+import collections
 import hashlib
 import hmac
 import json
@@ -72,6 +77,8 @@ _CAPS = {"ip": 64, "country": 8, "userAgent": 512, "method": 16, "path": 512}
 #: network (IPv4 /24, IPv6 /48; addresses that are not IPs share one bucket), so one network can never fill the table
 MAX_SOURCES = 5000
 _NET_SHARE = MAX_SOURCES // 16
+#: and at most this many from one wide network (IPv4 /16, IPv6 /32): many /48s of one /32 cannot fill the table either
+_WIDE_SHARE = 500
 #: decoy touches outstanding at once (queued + in flight + waiting to retry); past it a touch is dropped (on_error)
 MAX_DECOY_OUTSTANDING = 256
 
@@ -266,12 +273,16 @@ class _Sender(object):
         t.start()  # a raise (thread limit) leaves _pid unset: the next submit tries again (the caller's _fire catches)
         self._pid = os.getpid()
 
-    def submit(self, fn, delay_ms=0):
+    def submit(self, fn, delay_ms=0, front=False):
+        """run fn after delay_ms; front (the pull): ahead of every task already due."""
         with self._lock:
             if self._pid != os.getpid():
                 self._start()
-            self._seq += 1
-            heapq.heappush(self._heap, (time.monotonic() + max(0.0, delay_ms) / 1000.0, self._seq, fn))
+            if front:
+                self._ready.insert(0, fn)
+            else:
+                self._seq += 1
+                heapq.heappush(self._heap, (time.monotonic() + max(0.0, delay_ms) / 1000.0, self._seq, fn))
             self._lock.notify_all()
 
     def idle(self):
@@ -361,12 +372,18 @@ class ConsoleReporter(object):
         self._answer_lock = threading.Lock()  # only around the newest-answer check + apply (never held with self._lock)
         self._applied_t = None  # the signed time of the newest answer applied: an older one is never applied
         self._entries = {}
-        self._nets = {}  # network -> entries waiting from it (the per-network share)
-        self._in_flight = 0
+        self._nets = {}  # network (/24, /48) -> entries waiting from it (the per-network share)
+        self._wides = {}  # wide network (/16, /32) -> entries waiting from it (the wide share)
+        self._in_flight = 0  # events and trap events in flight (at most _ev_cap; the pull has its own slot)
+        # one slot is kept for the pull when there are two or more; with one, the pull goes to the head of the FIFO
+        self._ev_cap = max(1, self._max_in_flight - 1)
+        self._waitq = collections.deque()  # work waiting for a slot; a finishing POST hands its slot to the head
+        self._drops, self._drop_timer = {}, False  # dropped events since the last report: on_error once a second
         self._last_pull = float("-inf")
         self._pulling = False
         self._traps = 0
-        self._sender = _Sender(self._max_in_flight, self._on_error)
+        # one worker more than the POSTs that can hold a slot, so timers and the pull never wait behind posts
+        self._sender = _Sender(self._max_in_flight + 1, self._on_error)
         _LIVE.add(self)
 
     def _reset_after_fork(self):
@@ -374,8 +391,10 @@ class ConsoleReporter(object):
         starting empty never reports anything twice; the newest applied answer time stays (the guard's state did too)."""
         self._lock = threading.RLock()
         self._answer_lock = threading.Lock()
-        self._entries, self._nets = {}, {}
+        self._entries, self._nets, self._wides = {}, {}, {}
         self._in_flight, self._pulling, self._traps = 0, False, 0
+        self._waitq = collections.deque()
+        self._drops, self._drop_timer = {}, False
         self._last_pull = float("-inf")
         self._sender._reset_after_fork()
 
@@ -450,43 +469,134 @@ class ConsoleReporter(object):
             self._on_error(e)
             return 0
 
-    # ---- events (coalesced per rule, action and source) -----------------------------------------------------------
-    def _send(self, e, n):
+    # ---- in-flight slots (events and trap events share them; the pull has its own) --------------------------------
+    def _acquire(self, fn, front=False):
+        """take a slot for one POST (True), or queue fn to run holding the slot a finishing POST hands over (False)."""
         with self._lock:
-            if self._in_flight >= self._max_in_flight:
-                e["pending"] += n
-                self._schedule(e)
+            if self._in_flight < self._ev_cap:
+                self._in_flight += 1
+                return True
+            if front:
+                self._waitq.appendleft(fn)
+            else:
+                self._waitq.append(fn)
+            return False
+
+    def _release(self):
+        """end one POST: its slot goes straight to the oldest waiting work (FIFO hand-off, never a timer re-arm), or back."""
+        with self._lock:
+            if not self._waitq:
+                self._in_flight -= 1
+                return
+            fn = self._waitq.popleft()
+        self._sender.submit(fn)
+
+    def _drop(self, why):
+        """(self._lock held) count one dropped event; the first drop of a quiet spell arms one report a second later, so
+        a flood reaches on_error at most once a second with a count, never on the request thread."""
+        self._drops[why] = self._drops.get(why, 0) + 1
+        if not self._drop_timer:
+            self._drop_timer = True
+            self._sender.submit(self._report_drops, 1000)
+
+    def _report_drops(self):
+        with self._lock:
+            d, self._drops, self._drop_timer = self._drops, {}, False
+        for why in ("too many distinct sources waiting", "too many sources waiting from one network",
+                    "too many sources waiting from one wide network", "too many trap events waiting"):
+            if d.get(why):
+                self._on_error(RuntimeError("console reporter: %s; %d events dropped" % (why, d[why])))
+
+    # ---- events (coalesced per rule, action and source) -----------------------------------------------------------
+    def _take(self, e, t):
+        """(self._lock held) the next batch of e: the failed one as it was (same event id, count and time), else what is
+        pending as a new batch (a new id). Matches that came in during a retry wait go in the batch after it."""
+        b = e["retry"]
+        if b is not None:
+            e["retry"] = None
+            e["sentAt"] = t
+            return b
+        b = {"id": str(uuid.uuid4()), "n": e["pending"], "first": t, "sent": False}
+        e["pending"] = 0
+        e["sentAt"] = e["firstAt"] = t
+        return b
+
+    def _send(self, e, b):
+        """post batch b now when a slot is free; with every slot taken it waits in e (and e once in the FIFO) until a
+        finishing POST hands its slot over (_send_held). No timer re-arms meanwhile: no busy loop with coalesce_ms 0."""
+        with self._lock:
+            if self._in_flight >= self._ev_cap:
+                if b["sent"]:
+                    e["retry"] = b  # a retry waits as it was
+                else:
+                    e["pending"] += b["n"]  # never posted: its matches form the next batch
+                if not e["waiting"]:
+                    e["waiting"] = True
+                    self._waitq.append(lambda: self._send_held(e))
                 return
             self._in_flight += 1
+            e["sending"] += 1
+        self._post_event(e, b)
+
+    def _send_held(self, e):
+        """runs holding a slot handed over by _release: sends what e collected while it waited, or passes the slot on."""
+        with self._lock:
+            e["waiting"] = False
+            t = self._now()
+            if (e["pending"] <= 0 and e["retry"] is None) or t < e["notBefore"]:
+                b = None
+            else:
+                b = self._take(e, t)
+                e["sending"] += 1
+        if b is None:
+            self._release()
+        else:
+            self._post_event(e, b)
+        self._schedule(e)
+
+    def _post_event(self, e, b):
+        """post batch b of e holding a slot, then release it. A retryable failure re-sends b as it was after the JS
+        2/4/8 s backoff (same event id: a send that timed out but landed is counted once); an answer resets the retries."""
         status = 0
         try:
             i = e["info"]
             status = self._post(self._event_url, {
-                "v": 1, "orgId": self._org, "eventId": str(uuid.uuid4()), "ruleId": e["ruleId"], "action": e["action"], "count": n,
-                "observedAt": _iso(e["firstAt"]),
+                "v": 1, "orgId": self._org, "eventId": b["id"], "ruleId": e["ruleId"], "action": e["action"], "count": b["n"],
+                "observedAt": _iso(b["first"]),
                 "source": _src(ip=i.get("ip") or None, asn=i.get("asn") if isinstance(i.get("asn"), (int, float)) and not isinstance(i.get("asn"), bool) else None,
                                country=i.get("country") or None, userAgent=i.get("userAgent") or None, method=i.get("method") or None, path=i.get("path")),
             })
         finally:
+            self._release()
             with self._lock:
-                self._in_flight -= 1
+                e["sending"] -= 1
         if status == 429 or status == 0 or status >= 500:
             with self._lock:
                 e["retries"] += 1
                 retry = e["retries"] <= 3
                 if retry:
-                    e["pending"] += n
-                    self._schedule(e, 1000 * 2 ** e["retries"])
-            if not retry:
-                self._on_error(RuntimeError("console reporter: event not accepted (status %d); %d dropped" % (status, n)))
-        elif status != 200:
-            self._on_error(RuntimeError("console reporter: event refused (status %d)" % status))
+                    b["sent"] = True
+                    e["retry"] = b
+                    # notBefore, not a timer: a timer armed meanwhile (or coalesce_ms 0) must not retry early
+                    e["notBefore"] = self._now() + 1000 * 2 ** e["retries"] * _DELAY_SCALE
+                else:
+                    e["retries"] = 0  # the next batch gets its own 3 retries
+            if retry:
+                self._schedule(e)
+            else:
+                self._on_error(RuntimeError("console reporter: event not accepted (status %d); %d dropped" % (status, b["n"])))
+        else:
+            with self._lock:
+                e["retries"] = 0  # answered: the next batch gets its own 3 retries
+            if status != 200:
+                self._on_error(RuntimeError("console reporter: event refused (status %d)" % status))
 
     def _schedule(self, e, min_ms=0):
         with self._lock:
-            if e["timer"]:
+            if e["timer"] or e["waiting"]:
                 return
-            wait = max(min_ms * _DELAY_SCALE if min_ms else 0, e["sentAt"] + self._coalesce_ms - self._now(), 0)
+            t = self._now()
+            wait = max(min_ms * _DELAY_SCALE if min_ms else 0, e["sentAt"] + self._coalesce_ms - t, e["notBefore"] - t, 0)
             e["timer"] = True
 
         def fire():
@@ -497,19 +607,23 @@ class ConsoleReporter(object):
 
     def _flush(self, e):
         with self._lock:
-            if e["pending"] > 0:
-                n, e["pending"] = e["pending"], 0
-                e["sentAt"] = e["firstAt"] = self._now()
-            else:
-                if self._entries.get(e["k"]) is e:
+            if e["pending"] <= 0 and e["retry"] is None:
+                if e["sending"] == 0 and self._entries.get(e["k"]) is e:
                     del self._entries[e["k"]]
-                    left = self._nets.get(e["net"], 1) - 1
-                    if left > 0:
-                        self._nets[e["net"]] = left
-                    else:
-                        self._nets.pop(e["net"], None)
+                    for tab, k in ((self._nets, e["net"]), (self._wides, e["wide"])):
+                        left = tab.get(k, 1) - 1
+                        if left > 0:
+                            tab[k] = left
+                        else:
+                            tab.pop(k, None)
                 return
-        self._send(e, n)
+            t = self._now()
+            if t < e["notBefore"]:
+                b = None  # a timer armed before a failed send fired early: keep the retry backoff
+            else:
+                b = self._take(e, t)
+        if b is not None:
+            self._send(e, b)
         self._schedule(e)
 
     def event(self, rule_id, action, info):
@@ -517,27 +631,35 @@ class ConsoleReporter(object):
         along later as a count. Queues only; never blocks the caller."""
         if not isinstance(info, dict):
             return None
-        # keyed on the guard's source key (an IPv6 address by its /64, IPv4-mapped IPv6 as IPv4), never the raw address
+        # keyed on the guard's source key (an IPv6 address by its /64, IPv4-mapped IPv6 as IPv4), never the raw address;
+        # two shares: its /24 or /48 (312) and its /16 or /32 (500); every non-IP source is one bucket in both
         keys = source_keys(info.get("ip"))
-        net = keys[1] if keys else "-"
+        net, wide = (keys[1], keys[2]) if keys else ("-", "-")
         k = "%s|%s|%s" % (rule_id, action, keys[0] if keys else "-")
         with self._lock:
             e = self._entries.get(k)
             if e is None:
                 if len(self._entries) >= MAX_SOURCES:
-                    self._on_error(RuntimeError("console reporter: too many distinct sources waiting; event dropped"))
+                    self._drop("too many distinct sources waiting")
                     return None
                 if self._nets.get(net, 0) >= _NET_SHARE:
-                    self._on_error(RuntimeError("console reporter: too many sources waiting from one network; event dropped"))
+                    self._drop("too many sources waiting from one network")
+                    return None
+                if self._wides.get(wide, 0) >= _WIDE_SHARE:
+                    self._drop("too many sources waiting from one wide network")
                     return None
                 t = self._now()
-                e = {"k": k, "net": net, "ruleId": str(rule_id), "action": str(action), "info": dict(info), "pending": 0, "retries": 0,
-                     "timer": False, "sentAt": t, "firstAt": t}
+                e = {"k": k, "net": net, "wide": wide, "ruleId": str(rule_id), "action": str(action), "info": dict(info), "pending": 0,
+                     "retries": 0, "retry": None, "timer": True, "waiting": False, "sending": 0, "notBefore": 0.0, "sentAt": t, "firstAt": t}
                 self._entries[k] = e
                 self._nets[net] = self._nets.get(net, 0) + 1
+                self._wides[wide] = self._wides.get(wide, 0) + 1
+                b = {"id": str(uuid.uuid4()), "n": 1, "first": t, "sent": False}
 
-                def first():  # JS: send(e, 1).then(() => schedule(e)); a backoff timer _send set is kept
-                    self._send(e, 1)
+                def first():
+                    self._send(e, b)
+                    with self._lock:
+                        e["timer"] = False
                     self._schedule(e)  # closes the entry (or flushes what came in meanwhile) after coalesce_ms
                 self._sender.submit(first)
                 return None
@@ -554,6 +676,10 @@ class ConsoleReporter(object):
                 return None
             self._last_pull = self._now()
             self._pulling = True
+        # the pull carries policy updates: never behind events or trap events an attacker can fill the queue with. With
+        # max_in_flight > 1 it has its own slot (events and trap events take max_in_flight - 1; _pulling keeps it to
+        # one) and goes to the front of the sender; with max_in_flight 1 it takes the slot or the head of the FIFO.
+        reserved = self._max_in_flight > 1
 
         def run():
             try:
@@ -561,7 +687,10 @@ class ConsoleReporter(object):
             finally:
                 with self._lock:
                     self._pulling = False
-        self._sender.submit(run)
+                if not reserved:
+                    self._release()
+        if reserved or self._acquire(run, front=True):
+            self._sender.submit(run, front=True)
         return None
 
     def tick(self):
@@ -585,7 +714,7 @@ class ConsoleReporter(object):
 
         with self._lock:
             if self._traps >= 256:
-                self._on_error(RuntimeError("console reporter: too many trap events waiting; event dropped"))
+                self._drop("too many trap events waiting")
                 return None
             self._traps += 1
         asn = info.get("asn")
@@ -597,8 +726,11 @@ class ConsoleReporter(object):
                                country=_cap(info.get("country"), "country"), userAgent=_cap(info.get("userAgent"), "userAgent"),
                                method=_cap(info.get("method"), "method"), path=_cap(info.get("path"), "path"))}
 
-        def attempt(i):
-            status = self._post(self._trap_url, body)
+        def post(i):  # holding a slot
+            try:
+                status = self._post(self._trap_url, body)
+            finally:
+                self._release()
             if not (status == 429 or status == 0 or status >= 500):
                 if status != 200:
                     self._on_error(RuntimeError("console reporter: trap event refused (status %d)" % status))
@@ -609,6 +741,10 @@ class ConsoleReporter(object):
                 self._on_error(RuntimeError("console reporter: trap event not accepted; dropped"))
             with self._lock:
                 self._traps -= 1
+
+        def attempt(i):  # a slot like every event (a new one per retry)
+            if self._acquire(lambda: post(i)):
+                post(i)
         self._sender.submit(lambda: attempt(0))
         return None
 
@@ -626,7 +762,7 @@ class ConsoleReporter(object):
         end = time.monotonic() + float(timeout)
         while time.monotonic() < end:
             with self._lock:
-                busy = bool(self._entries or self._in_flight or self._pulling or self._traps)
+                busy = bool(self._entries or self._in_flight or self._waitq or self._pulling or self._traps)
             if not busy and self._sender.idle():
                 return True
             time.sleep(0.005)
