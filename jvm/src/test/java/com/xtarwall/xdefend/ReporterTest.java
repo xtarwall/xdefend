@@ -306,6 +306,68 @@ class ReporterTest {
         assertTrue(rep3.events.contains("body.unscanned|blocked"), rep3.events.toString());
     }
 
+    /** REVIEW-AUTO-XD034 1: a slam compares every path view and the raw path with ';params' cut before decoding */
+    @Test
+    void slamReadsEveryPathViewAndTheRawParamsPath() {
+        Fake rep = new Fake();
+        XDefend g = XDefend.create(new Options().reporter(rep).hints(false).trap(new Trap().slam(true)));
+        rep.apply(slams(slam("/admin", "GET")));
+        // a container routes /admin;%2Fx to /admin (params cut before decoding); decoding first reads /admin/x
+        assertEquals(403, g.decide(get("/admin;%2Fx")).respond().status());
+        assertEquals(403, g.decide(get("http://h/admin;%2Fx?y=1")).respond().status(), "absolute form too");
+        assertEquals(403, g.decide(get("/admin%3Bx")).respond().status(), "a decoded ';' still strips (R1)");
+        assertNull(g.decide(get("/admin;%2Fx/below")).respond(), "never the paths below it");
+        // a decoded view the framework routes on (decide() callers set it through Info.pathView)
+        assertEquals(403, g.decide(get("/elsewhere").pathView("/Admin/")).respond().status());
+        assertNull(g.decide(get("/elsewhere").pathView("/admin/x")).respond());
+        // the inspect() path carries its views too
+        XDefend.Inspection ins = g.inspect(new XDefend.Request("GET", "/zz").pathView("/admin").peer("203.0.113.9"));
+        assertEquals(403, g.answer(ins).status());
+        assertEquals(List.of("/admin"), Slam.readings(Slam.rawParamsReading("/admin;%2Fx")));
+        assertNull(Slam.rawParamsReading("/admin%3Bx"));
+    }
+
+    /** REVIEW-AUTO-XD034 2: what reaches the reporter (events and trap events) never carries ;params */
+    @Test
+    void reportedPathsDropParams() {
+        Fake rep = new Fake();
+        XDefend g = XDefend.create(new Options().reporter(rep).hints(false).trap(new Trap().slam(true)));
+        g.decide(get("/a;jsessionid=S3CR3T/.env;x=1"));
+        assertEquals(1, rep.infos.size(), rep.events.toString());
+        assertEquals("/a/.env", rep.infos.get(0).path());
+        rep.apply(slams(slam("/admin", "GET")));
+        assertEquals(403, g.decide(get("/admin;jsessionid=S3CR3T")).respond().status());
+        assertEquals("slam_blocked", rep.kinds.get(rep.kinds.size() - 1));
+        assertEquals("/admin", rep.traps.get(rep.traps.size() - 1).path());
+        assertEquals("/a/b", XDefend.reportPath("/a;p=1/b;q"));
+        assertEquals("/", XDefend.reportPath(";x"));
+    }
+
+    /** REVIEW-AUTO-XD034 3: opaque binary bytes (never inspected) are unread for a slammed body-reading rule */
+    @Test
+    void opaqueBinaryBodyIsUnreadUnderASlammedBodyRule() {
+        Fake rep = new Fake();
+        XDefend g = XDefend.create(new Options().reporter(rep).hints(false).trap(new Trap().slam(true)));
+        rep.apply(slams("{\"id\":\"" + SLAM_ID + "\",\"seconds\":3600,\"ruleId\":\"money.negative-amount\",\"method\":\"POST\"}"));
+        byte[] bin = {'a', 'm', 'o', 'u', 'n', 't', '=', '-', '5', 0x01, 0x02}; // a control byte: the sniff finds no text
+        XDefend.Inspection ins = g.inspect(new XDefend.Request("POST", "/pay").header("content-type", List.of("application/octet-stream"))
+                .body(new java.io.ByteArrayInputStream(bin), bin.length).peer("203.0.113.9"));
+        Response r = g.answer(ins);
+        assertNotNull(r, "observe mode refuses the opaque body under the slammed body rule");
+        assertEquals(403, r.status());
+        assertTrue(rep.events.contains("body.unscanned|blocked"), rep.events.toString());
+        // without the slam the same body passes (never inspected, never refused)
+        XDefend g2 = XDefend.create(new Options().hints(false));
+        XDefend.Inspection ins2 = g2.inspect(new XDefend.Request("POST", "/pay").header("content-type", List.of("application/octet-stream"))
+                .body(new java.io.ByteArrayInputStream(bin), bin.length).peer("203.0.113.9"));
+        assertNull(g2.answer(ins2));
+        // a text body declared octet-stream is read as text: no unread mark, no refusal
+        byte[] txt = "{\"amount\":5}".getBytes(StandardCharsets.UTF_8);
+        XDefend.Inspection ins3 = g.inspect(new XDefend.Request("POST", "/pay").header("content-type", List.of("application/octet-stream"))
+                .body(new java.io.ByteArrayInputStream(txt), txt.length).peer("203.0.113.9"));
+        assertNull(g.answer(ins3));
+    }
+
     @Test
     void slamIneffectiveWarnsOnce() {
         Fake rep = new Fake();

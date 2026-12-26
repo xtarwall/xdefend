@@ -316,6 +316,15 @@ public final class XDefend {
     }
 
     /**
+     * The path a reporter / trap event sends to the console: each segment's ';params' cut first (a jsessionid or other
+     * path parameter never leaves the server; REVIEW-AUTO-XD034 2), then {@link #eventPath}. The local onEvent feed keeps
+     * eventPath as the other ports do.
+     */
+    static String reportPath(String p) {
+        return eventPath(p == null ? null : Slam.stripParams(p));
+    }
+
+    /**
      * Hands one security event to the local onEvent sink (if set). When no sink is set, {@code build} is NEVER called —
      * no event is allocated, no clock is read and no request field is touched, so the match path has zero overhead.
      * BOTH building the event and calling the sink are inside this method's own broad catch: a throw while building it
@@ -885,7 +894,7 @@ public final class XDefend {
         Reporter rep = reporter;
         if (rep == null || ctx == null) return;
         final ReportInfo ri = new ReportInfo(info.ip, info.asn, info.country, Rules.slice(ctx.header("user-agent"), 512),
-                ctx.method, eventPath(ctx.path));
+                ctx.method, reportPath(ctx.path));
         fire(() -> rep.event(ruleId, action, ri));
     }
 
@@ -1144,12 +1153,12 @@ public final class XDefend {
         final Console.State st = cstate;
         final List<Slam.Entry> sl = activeSlams(st);
         final Rules.Ctx ctx0 = !sl.isEmpty() || reporter != null ? Rules.context(info, false, maxBody) : null;
+        final String url = info.url == null ? "" : info.url;
         final java.util.concurrent.atomic.AtomicReference<List<String[]>> sfBox = new java.util.concurrent.atomic.AtomicReference<>();
         Supplier<List<String[]>> slamForms = () -> { // once per request, only when a slam needs it
-            if (sfBox.get() == null) sfBox.set(Slam.requestForms(ctx0.path, slamCase));
+            if (sfBox.get() == null) sfBox.set(Slam.requestForms(ctx0.path, info.pathViews, url, slamCase));
             return sfBox.get();
         };
-        final String url = info.url == null ? "" : info.url;
         Set<String> sr = Collections.emptySet();
         if (!sl.isEmpty()) {
             // a target a slam cannot read whole (a raw '#', or a raw path past the path cap) is refused while any slam is
@@ -1236,7 +1245,7 @@ public final class XDefend {
 
     private Decision slamRefuse(Info info, Rules.Ctx ctx0, String ref) {
         emit(() -> buildEvent("slam_blocked", "blocked", "", ref, info));
-        trapEvent("slam_blocked", info, eventPath(ctx0.path), ref);
+        trapEvent("slam_blocked", info, reportPath(ctx0.path), ref);
         return new Decision(BLOCKED, null);
     }
 
@@ -1570,6 +1579,8 @@ public final class XDefend {
         ins.whole = whole;
         ins.replay = new SequenceInputStream(new ByteArrayInputStream(data), rest);
         Body.Info bi = Body.bodyInfo(kind, enc, data, whole, ct, maxRead);
+        // opaque binary bytes were never inspected: unread for a slammed body-reading rule (REVIEW-AUTO-XD034 3)
+        if (bi.opaque) ins.partUnscanned = true;
         return new Object[] {new BodyViews(bi.views, !bi.ok), bi.unread};
     }
 

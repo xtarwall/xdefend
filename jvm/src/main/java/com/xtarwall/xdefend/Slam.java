@@ -165,6 +165,60 @@ public final class Slam {
         return out;
     }
 
+    /** each segment cut at its first ';' (a raw ';' only: an encoded %3B is not a delimiter here) */
+    static String stripParams(String p) {
+        if (p.indexOf(';') < 0) return p;
+        StringBuilder b = new StringBuilder(p.length());
+        boolean skip = false;
+        for (int i = 0; i < p.length(); i++) {
+            char c = p.charAt(i);
+            if (c == '/') skip = false;
+            else if (c == ';') skip = true;
+            if (!skip) b.append(c);
+        }
+        return b.toString();
+    }
+
+    /**
+     * The extra reading a servlet container routes on (REVIEW-AUTO-XD034 1): the RAW path (absolute form handled, query
+     * and fragment removed) with each segment's ';params' cut BEFORE percent-decoding, so {@code /admin;%2Fx} reads as
+     * {@code /admin} (decoding first makes it {@code /admin;/x} -> {@code /admin/x}). null when the target has no ';'.
+     */
+    static String rawParamsReading(String url) {
+        String raw = url == null || url.isEmpty() ? "/" : url;
+        if (Hosts.isAbsoluteTarget(raw)) raw = Hosts.absolutePathSearch(raw);
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c == '?' || c == '#') { raw = raw.substring(0, i); break; }
+        }
+        if (raw.indexOf(';') < 0) return null;
+        return Js.lenientDecode(stripParams(raw));
+    }
+
+    /**
+     * Every reading of a request under every fold (once per request): the rules' decoded path, each decoded path view
+     * the adapter routes on (Info.pathView), and the raw path with ';params' cut before decoding. A slam only ever denies
+     * more, so the union is compared (REVIEW-AUTO-XD034 1).
+     */
+    static List<String[]> requestForms(String decodedPath, List<String> views, String rawUrl, boolean caseSensitive) {
+        List<String> seen = new ArrayList<>();
+        List<String[]> out = new ArrayList<>();
+        List<String> sources = new ArrayList<>();
+        sources.add(decodedPath);
+        if (views != null) sources.addAll(views);
+        String rr = rawParamsReading(rawUrl);
+        if (rr != null) sources.add(rr);
+        for (String s : sources) {
+            if (s == null) continue;
+            for (String r : readings(s)) {
+                if (seen.contains(r)) continue;
+                seen.add(r);
+                out.add(folds(r, caseSensitive));
+            }
+        }
+        return out;
+    }
+
     static boolean foldHit(List<String[]> forms, Entry s) {
         for (String[] f : forms) {
             for (int i = 0; i < f.length && i < s.folds.length; i++) if (f[i].equals(s.folds[i])) return true;
