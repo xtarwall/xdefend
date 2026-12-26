@@ -369,8 +369,11 @@ class ConsoleReporter(object):
         self._user_on_error = o["on_error"] if callable(o["on_error"]) else None
         self._sink = None
         self._lock = threading.RLock()
-        self._answer_lock = threading.Lock()  # only around the newest-answer check + apply (never held with self._lock)
-        self._applied_t = None  # the signed time of the newest answer applied: an older one is never applied
+        self._answer_lock = threading.Lock()  # only around the newest-answer checks + apply (never held with self._lock)
+        # per field (mode, disable, block with its blockSeconds, slam): the signed time of the newest answer that carried
+        # it; an answer's field older than that is never applied
+        self._newest = {}
+        self._repulled = self._early_next = False  # one early re-pull per pull cycle after a stale pull answer
         self._entries = {}
         self._nets = {}  # network (/24, /48) -> entries waiting from it (the per-network share)
         self._wides = {}  # wide network (/16, /32) -> entries waiting from it (the wide share)
@@ -417,7 +420,9 @@ class ConsoleReporter(object):
                 pass
 
     def _apply_answer(self, status, headers, body):
-        """verify a console answer (signature over the exact body, inside +-5 minutes, our org); hand it to the guard."""
+        """verify a console answer (signature over the exact body, inside +-5 minutes, our org); hand the guard each field
+        that is not older than the newest answer that carried it. Returns {"stale": a carried field was dropped as older},
+        or None when the answer was refused."""
         m = _SIG.match((headers or {}).get(DEFEND_SIGNATURE_HEADER.lower()) or "")
         if not m or body is None:
             return None
@@ -441,18 +446,28 @@ class ConsoleReporter(object):
         if not isinstance(j, dict) or j.get("orgId") != self._org:
             return None
         with self._answer_lock:
-            # never apply an answer older than the newest one applied (a replayed or reordered answer inside the window
-            # would roll the guard back); the same signed second re-applies (a re-sent answer is idempotent)
-            if self._applied_t is not None and t < self._applied_t:
-                return None
-            self._applied_t = t
+            # per field: never apply a field older than the newest answer that carried it (a replayed or reordered answer
+            # inside the window would roll it back); the fields it carries that are not older are applied and advance;
+            # the same signed second re-applies (a re-sent answer is idempotent)
+            out, stale = {}, False
+            for f in ("mode", "disable", "block", "slam"):
+                if f not in j:
+                    continue
+                if f in self._newest and t < self._newest[f]:
+                    stale = True
+                    continue
+                self._newest[f] = t
+                out[f] = j[f]
+                if f == "block" and "blockSeconds" in j:
+                    out["blockSeconds"] = j["blockSeconds"]
             sink = self._sink
-            if sink:
-                sink["apply"]({k: j[k] for k in ("mode", "disable", "block", "blockSeconds", "slam") if k in j})
-        return j
+            if sink and out:
+                sink["apply"](out)
+        return {"stale": stale}
 
-    def _post(self, url, obj):
-        """one signed POST; returns its status (0 = unreachable / timed out). Never raises."""
+    def _post(self, url, obj, on_answer=None):
+        """one signed POST; returns its status (0 = unreachable / timed out). Never raises. on_answer gets what
+        _apply_answer returned (pulls: a stale answer asks for an early re-pull)."""
         body = _dumps(obj)
         t = int(self._now() // 1000)
         try:
@@ -461,7 +476,9 @@ class ConsoleReporter(object):
             status = int(status)
             if status == 200:
                 try:
-                    self._apply_answer(status, headers, rbody)
+                    a = self._apply_answer(status, headers, rbody)
+                    if a is not None and on_answer is not None:
+                        on_answer(a)
                 except Exception as e:
                     self._on_error(e)
             return status
@@ -522,10 +539,12 @@ class ConsoleReporter(object):
         return b
 
     def _send(self, e, b):
-        """post batch b now when a slot is free; with every slot taken it waits in e (and e once in the FIFO) until a
-        finishing POST hands its slot over (_send_held). No timer re-arms meanwhile: no busy loop with coalesce_ms 0."""
+        """post batch b now when a slot is free (the caller claimed e: sending += 1 in the step that took b); with every
+        slot taken it waits in e (and e once in the FIFO) until a finishing POST hands its slot over (_send_held). No timer
+        re-arms meanwhile: no busy loop with coalesce_ms 0."""
         with self._lock:
             if self._in_flight >= self._ev_cap:
+                e["sending"] -= 1  # not sent: unclaimed
                 if b["sent"]:
                     e["retry"] = b  # a retry waits as it was
                 else:
@@ -535,7 +554,6 @@ class ConsoleReporter(object):
                     self._waitq.append(lambda: self._send_held(e))
                 return
             self._in_flight += 1
-            e["sending"] += 1
         self._post_event(e, b)
 
     def _send_held(self, e):
@@ -556,7 +574,8 @@ class ConsoleReporter(object):
 
     def _post_event(self, e, b):
         """post batch b of e holding a slot, then release it. A retryable failure re-sends b as it was after the JS
-        2/4/8 s backoff (same event id: a send that timed out but landed is counted once); an answer resets the retries."""
+        2/4/8 s backoff (same event id: a send that timed out but landed is counted once); an answer resets the retries.
+        The end of the send and the retry bookkeeping are one locked step (no other batch of e can start between them)."""
         status = 0
         try:
             i = e["info"]
@@ -568,10 +587,10 @@ class ConsoleReporter(object):
             })
         finally:
             self._release()
-            with self._lock:
-                e["sending"] -= 1
+        retry = False
         if status == 429 or status == 0 or status >= 500:
             with self._lock:
+                e["sending"] -= 1
                 e["retries"] += 1
                 retry = e["retries"] <= 3
                 if retry:
@@ -587,13 +606,16 @@ class ConsoleReporter(object):
                 self._on_error(RuntimeError("console reporter: event not accepted (status %d); %d dropped" % (status, b["n"])))
         else:
             with self._lock:
+                e["sending"] -= 1
                 e["retries"] = 0  # answered: the next batch gets its own 3 retries
             if status != 200:
                 self._on_error(RuntimeError("console reporter: event refused (status %d)" % status))
 
     def _schedule(self, e, min_ms=0):
+        """arm e's timer. Nothing while e is sending or waiting for a slot: one batch of an entry in flight at a time,
+        and that send's caller schedules again once it is done."""
         with self._lock:
-            if e["timer"] or e["waiting"]:
+            if e["timer"] or e["waiting"] or e["sending"]:
                 return
             t = self._now()
             wait = max(min_ms * _DELAY_SCALE if min_ms else 0, e["sentAt"] + self._coalesce_ms - t, e["notBefore"] - t, 0)
@@ -607,8 +629,10 @@ class ConsoleReporter(object):
 
     def _flush(self, e):
         with self._lock:
+            if e["sending"] or e["waiting"]:
+                return  # one batch of an entry in flight: its caller schedules again when it is done
             if e["pending"] <= 0 and e["retry"] is None:
-                if e["sending"] == 0 and self._entries.get(e["k"]) is e:
+                if self._entries.get(e["k"]) is e:
                     del self._entries[e["k"]]
                     for tab, k in ((self._nets, e["net"]), (self._wides, e["wide"])):
                         left = tab.get(k, 1) - 1
@@ -622,6 +646,7 @@ class ConsoleReporter(object):
                 b = None  # a timer armed before a failed send fired early: keep the retry backoff
             else:
                 b = self._take(e, t)
+                e["sending"] += 1  # claimed in the step that took b
         if b is not None:
             self._send(e, b)
         self._schedule(e)
@@ -650,13 +675,13 @@ class ConsoleReporter(object):
                     return None
                 t = self._now()
                 e = {"k": k, "net": net, "wide": wide, "ruleId": str(rule_id), "action": str(action), "info": dict(info), "pending": 0,
-                     "retries": 0, "retry": None, "timer": True, "waiting": False, "sending": 0, "notBefore": 0.0, "sentAt": t, "firstAt": t}
+                     "retries": 0, "retry": None, "timer": True, "waiting": False, "sending": 1, "notBefore": 0.0, "sentAt": t, "firstAt": t}
                 self._entries[k] = e
                 self._nets[net] = self._nets.get(net, 0) + 1
                 self._wides[wide] = self._wides.get(wide, 0) + 1
                 b = {"id": str(uuid.uuid4()), "n": 1, "first": t, "sent": False}
 
-                def first():
+                def first():  # e was created claimed (sending 1)
                     self._send(e, b)
                     with self._lock:
                         e["timer"] = False
@@ -676,6 +701,10 @@ class ConsoleReporter(object):
                 return None
             self._last_pull = self._now()
             self._pulling = True
+            if self._early_next:
+                self._early_next = False  # this is the early re-pull: its own stale answer asks for none
+            else:
+                self._repulled = False  # a regular cycle may ask for one early re-pull again
         # the pull carries policy updates: never behind events or trap events an attacker can fill the queue with. With
         # max_in_flight > 1 it has its own slot (events and trap events take max_in_flight - 1; _pulling keeps it to
         # one) and goes to the front of the sender; with max_in_flight 1 it takes the slot or the head of the FIFO.
@@ -683,7 +712,7 @@ class ConsoleReporter(object):
 
         def run():
             try:
-                self._post(self._pull_url, {"v": 1, "orgId": self._org, "kind": "pull"})
+                self._post(self._pull_url, {"v": 1, "orgId": self._org, "kind": "pull"}, self._on_pull_answer)
             finally:
                 with self._lock:
                     self._pulling = False
@@ -692,6 +721,17 @@ class ConsoleReporter(object):
         if reserved or self._acquire(run, front=True):
             self._sender.submit(run, front=True)
         return None
+
+    def _on_pull_answer(self, a):
+        """a pull answer with a field older than the newest applied (an event answer signed later won the race): pull
+        again in 1 s instead of pull_seconds; once per pull cycle (never chained), so a stale console cannot storm."""
+        if not a.get("stale"):
+            return
+        with self._lock:
+            if self._repulled:
+                return
+            self._repulled = self._early_next = True
+            self._last_pull = min(self._last_pull, self._now() - self._pull_ms + min(1000, self._pull_ms))
 
     def tick(self):
         """called by the guard on each request: queues a pull when one is due."""

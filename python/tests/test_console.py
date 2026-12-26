@@ -946,3 +946,90 @@ def test_xd032_asgi_unscanned_part_refused_under_slam(opts):
         g = _slam_guard(slams, **opts)
         sent = run_asgi(g.asgi(echo_app), path=b"/pay", method="POST", headers=hdr, body=_ONLY)
         assert sent[0]["status"] == want, (slams, sent[0])
+
+
+# ---- XD032B: one batch of an entry in flight, freshness per field, one early re-pull --------------------------------
+
+
+def test_xd032b_one_batch_of_an_entry_in_flight_failed_batches_never_overwrite(monkeypatch):
+    monkeypatch.setattr(xdefend_console, "_DELAY_SCALE", 0.01)  # backoff 2/4 s -> 20/40 ms
+    lock, ok, state, errs = threading.Lock(), {}, {"n": 0, "cur": 0, "peak": 0}, []
+
+    def slow(url, headers, body, timeout_s):
+        with lock:
+            state["n"] += 1
+            n = state["n"]
+            state["cur"] += 1
+            state["peak"] = max(state["peak"], state["cur"])
+        time.sleep(0.1)
+        b = json.loads(body.decode())
+        with lock:
+            state["cur"] -= 1
+            if n in (2, 3):  # on 5be0003 these two overlap
+                return 503, {}, b""
+            ok[b["eventId"]] = b["count"]
+        return 200, {}, b""
+    r = reporter(slow, max_in_flight=4, on_error=errs.append)
+    calls, end = 0, time.monotonic() + 0.3
+    while time.monotonic() < end:
+        r.event("probe.secret-file", "observed", {"ip": "203.0.113.77", "path": "/.env"})
+        calls += 1
+        time.sleep(0.005)
+    assert r.drain(20.0)
+    assert not errs, errs
+    assert sum(ok.values()) == calls  # every match counted once by an answered event
+    assert state["peak"] == 1  # one POST of the entry at a time
+
+
+def _signed_at(j, t):
+    out = json.dumps(dict(j, orgId=ORG)).encode()
+    return 200, {DEFEND_SIGNATURE_HEADER: sign(out, t=t)}, out
+
+
+def test_xd032b_freshness_per_field_an_older_pull_still_applies_fields_no_newer_answer_carried():
+    now, applied, gate = int(time.time()), [], threading.Event()
+
+    def console(url, headers, body, timeout_s):
+        if url.endswith("/pull"):
+            gate.wait(5)  # lands after the event answer
+            return _signed_at({"mode": "block", "slam": [], "block": ["198.51.100.2"]}, now - 10)
+        out = _signed_at({"block": ["198.51.100.1"], "blockSeconds": 60}, now)
+        return out
+    r = reporter(console, max_in_flight=4, pull_seconds=30)
+    r.attach({"apply": applied.append})
+    r.pull()
+    r.event("probe.secret-file", "observed", {"ip": "203.0.113.1", "path": "/.env"})
+    end = time.monotonic() + 5
+    while not applied and time.monotonic() < end:
+        time.sleep(0.01)
+    gate.set()
+    assert r.drain(5.0)
+    assert applied == [{"block": ["198.51.100.1"], "blockSeconds": 60}, {"mode": "block", "slam": []}]
+
+
+def test_xd032b_a_stale_pull_answer_asks_for_one_early_re_pull_never_a_chain():
+    T = 1700000000
+    clock, paths = [T * 1000.0], []
+
+    def console(url, headers, body, timeout_s):
+        p = url.rsplit("/api/defend/", 1)[-1]
+        paths.append(p)
+        return _signed_at({"mode": "block"}, T) if p == "event" else _signed_at({"mode": "observe"}, T - 5)
+    r = reporter(console, pull_seconds=30, now=lambda: clock[0])
+    r.attach({"apply": lambda a: None})
+    r.event("probe.secret-file", "observed", {"ip": "203.0.113.1", "path": "/.env"})
+    assert r.drain(5.0)
+    r.pull()
+    assert r.drain(5.0)
+    clock[0] += 1000
+    r.tick()  # the early re-pull
+    assert r.drain(5.0)
+    for _ in range(10):
+        clock[0] += 1000
+        r.tick()  # its stale answer asks for none
+        assert r.drain(5.0)
+    assert paths == ["event", "pull", "pull"]
+    clock[0] += 30000
+    r.tick()
+    assert r.drain(5.0)
+    assert paths == ["event", "pull", "pull", "pull"]  # the regular cycle goes on
