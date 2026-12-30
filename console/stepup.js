@@ -1,4 +1,4 @@
-// The approval gate and the shrinking read limit behind ./approvals.js. Pure logic: node:crypto only, no network. Most apps
+// The approval gate and the shrinking read limit behind ./approvals.js. Pure logic, no network. Most apps
 // want createApprovals() from approvals.js, which connects this gate to your Xtarwall console.
 //
 //   createStepUpGate   check(req, action): the action needs an approval made for exactly that identity, that action and that
@@ -15,6 +15,7 @@
 // Call the gate AFTER your body parser. A body it cannot read (multipart or any uploaded file, a raw stream nobody parsed, an
 // empty {} left by a parser that skipped the type; a real JSON {} has one) has no digest, so no approval can match it and block mode refuses the request.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { quiet, safely } from "./console.js";
 export const STEPUP_VERSION = "xsu1";
 export const STEPUP_HEADER = "x-xtarwall-step-up";
 export const STEPUP_MAX_TTL_S = 900;
@@ -148,13 +149,13 @@ export function createStepUpGate(o = {}) {
   const ttlMs = Math.min(STEPUP_MAX_TTL_S, Math.max(30, Math.floor(Number(o.ttlSeconds ?? 300)) || 300)) * 1000;
   const store = o.store ?? createMemoryGrantStore();
   const storeTimeoutMs = Math.min(10_000, Math.max(50, Number(o.storeTimeoutMs ?? 750) || 750));
-  const now = o.now ?? Date.now, onError = o.onError ?? (() => {}), onEvidence = o.onEvidence ?? (() => {});
-  const block = () => { const m = typeof o.mode === "function" ? o.mode() : o.mode; return m === "block"; };
+  const now = o.now ?? Date.now, onError = (e) => { safely(() => o.onError?.(e)); };
+  const block = () => { const m = typeof o.mode === "function" ? quiet(o.mode(), onError) : o.mode; return m === "block"; };
   const key = hmac(secret, `${STEPUP_VERSION}|key`);
   const tagOf = (identity) => hmac(secret, `${STEPUP_VERSION}|id|${identity}`).toString("hex");
   const scopeHash = (scope) => sha256hex(`${STEPUP_VERSION}|scope|${scope}`);
   const macOf = (gid, exp, tag, action, sh) => hmac(key, `${STEPUP_VERSION}|${gid}|${exp}|${tag}|${action}|${sh}`).toString("base64url");
-  const tenantOf = (req) => { try { return tenantName(o.tenant(req)); } catch (e) { onError(e); return null; } };
+  const tenantOf = (req) => { try { return tenantName(quiet(o.tenant(req), onError)); } catch (e) { onError(e); return null; } };
   const describeScope = (req) => {
     const tenant = o.tenant ? tenantOf(req) : "";
     return tenant === null ? null : describeStepUpScope(req, { app: o.app, tenant });
@@ -162,7 +163,7 @@ export function createStepUpGate(o = {}) {
   const scopeOf = (req) => describeScope(req)?.scope ?? null;
   const identityOf = (req) => {
     let id;
-    try { id = o.identify?.(req); } catch (e) { onError(e); return null; }
+    try { id = quiet(o.identify?.(req), onError); } catch (e) { onError(e); return null; }
     const u = id?.userId, s = id?.sessionId;
     if (typeof u === "string" && u) return `u:${u}`; if (typeof u === "number" && Number.isFinite(u)) return `u:${u}`;
     if (typeof s === "string" && s) return `s:${s}`;
@@ -177,7 +178,7 @@ export function createStepUpGate(o = {}) {
     const token = `${STEPUP_VERSION}.${gid}.${exp.toString(36)}.${macOf(gid, exp, tagOf(a.identity), a.action, scopeHash(a.scope))}`;
     return { token, grantId: gid, expiresAtMs: exp };
   }
-  const ev = (action, payload) => { try { onEvidence({ action, payload: { v: 1, ...payload } }); } catch (e) { onError(e); } };
+  const ev = (action, payload) => { safely(() => o.onEvidence?.({ action, payload: { v: 1, ...payload } }), onError); };
   async function check(req, action) {
     validAction(action);
     const t = now(), scope = scopeOf(req);
@@ -225,8 +226,8 @@ export function createDriftCap(o = {}) {
   const floor = Math.max(0, Math.min(base, Math.floor(Number(o.floor ?? 5))));
   const memMs = Math.max(windowMs, Math.floor(Number(o.driftMemoryMs ?? 86_400_000)) || 86_400_000);
   const max = Math.max(16, Math.floor(Number(o.maxIdentities ?? 50_000)) || 50_000);
-  const now = o.now ?? Date.now, onError = o.onError ?? (() => {});
-  const ev = (action, payload) => { try { o.onEvidence?.({ action, payload: { v: 1, ...payload } }); } catch (e) { onError(e); } };
+  const now = o.now ?? Date.now, onError = (e) => { safely(() => o.onError?.(e)); };
+  const ev = (action, payload) => { safely(() => o.onEvidence?.({ action, payload: { v: 1, ...payload } }), onError); };
   const tagOf = (identity) => hmac(secret, `xw-cap-v1|id|${identity}`).toString("hex");
   const table = new Map();
   const ceil = (e, t) => {

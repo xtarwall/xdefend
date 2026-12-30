@@ -34,7 +34,7 @@ export interface ApprovalsOptions {
   caseSensitive?: boolean;
   /** reads per signed-in user per hour on routes with reads(); drift() halves it for that user (kept in this process) */
   readLimit?: { perHour: number };
-  /** per console call, 200 to 9000 (default 3000). A held action waits for at most two calls */
+  /** per console call, 200 to 9000 (default 3000). A held action waits for at most two calls, three until the console has answered once */
   timeoutMs?: number;
   /** one line when approvals are off and why, each reason once (default console.warn) */
   onStatus?: (message: string) => void;
@@ -59,8 +59,10 @@ export interface Approvals {
   drift(who: string | number | ApprovalIdentity, kind: "owner_scope_miss" | "canary" | "route" | "record"): void;
   /** the private tag the Approvals page shows for this user */
   tag(who: string | number | ApprovalIdentity): string | null;
-  /** the decision of hold() without a response, for other frameworks: call it right before the action (Node requests, or
-   *  { method, url, headers, body, httpVersionMajor }) and do not run the action when held is true */
+  /** the decision of hold() without a response, for other frameworks: call it once, right before the action (Node requests, or
+   *  { method, url, headers, body, httpVersionMajor }) and do not run the action when held is true. One approval is one call: a
+   *  second call with the same object needs another. For a websocket or a queue pass an object for each message, with the message
+   *  as body. In block mode the request that opened a websocket is refused */
   check(req: any, action: string): Promise<ApprovalVerdict>;
 }
 export declare function createApprovals(opts: ApprovalsOptions): Approvals;

@@ -16,7 +16,7 @@
 // (made for that app name, so the same user in another app or environment is somebody else), the kind of event, and for each stopped request the time, method, a keyed tag of the path, the status and the size. Never the id itself,
 // the path, the query, the body, a header or the IP.
 import { createHmac, randomBytes } from "node:crypto";
-import { DEFEND_KEY_CONTEXT, requireSecureUrl } from "./console.js";
+import { DEFEND_KEY_CONTEXT, quiet, requireSecureUrl, safely } from "./console.js";
 import { createSignedCall, readConnection, signedAt } from "./signed-call.js";
 import { readSigned, writeSigned } from "./contained-file.js";
 import { APP_RE } from "./stepup.js";
@@ -49,9 +49,9 @@ function spellings(id) {
 
 export function createContainment(o = {}) {
   const onStatus = typeof o.onStatus === "function" ? o.onStatus : (m) => console.warn(`[xdefend contain] ${m}`);
-  const onError = (e) => { try { o.onError?.(e); } catch { /* a throwing onError changes nothing */ } };
+  const onError = (e) => { safely(() => o.onError?.(e)); };   // a failing onError changes nothing
   const said = new Set();
-  const say = (m) => { if (!said.has(m)) { said.add(m); try { onStatus(m); } catch (e) { onError(e); } } };
+  const say = (m) => { if (!said.has(m)) { said.add(m); safely(() => onStatus(m), onError); } };
   const off = (why) => {
     say(why);
     return Object.freeze({ enabled: false, middleware: () => (_req, _res, next) => next(), upgrade: (handler) => handler, check: async () => ({ contained: false }), caught: async () => {}, checkOrder: () => {}, ready: async () => {}, close: async () => {}, tag: () => null });
@@ -121,8 +121,12 @@ export function createContainment(o = {}) {
   else if (block) say("no file is set, so after a restart nobody is contained until the console answers. Set file to keep the list on this server");
   /** contain mode and nobody ever told us who is contained: neither the console since the start nor the file. */
   const unknown = () => block && !haveList;
-  /** your staff and allow list. A never() that throws starts nothing (starting = true) and lets nobody out. */
-  function isNever(id, starting) { try { return spellings(id).some((x) => o.never(x) === true); } catch (e) { onError(e); return starting; } }
+  /** your staff and allow list. A never() that throws or returns a promise starts nothing (starting = true) and lets nobody out. */
+  function isNever(id, starting) {
+    try {
+      return spellings(id).some((x) => { const v = quiet(o.never(x)); if (typeof v?.then === "function") throw new Error("contain: never returned a promise: it must return true or false directly"); return v === true; });
+    } catch (e) { onError(e); return starting; }
+  }
   function entryFor(id) {
     if (!inside.size) return null;
     const t = now();
@@ -131,8 +135,8 @@ export function createContainment(o = {}) {
   }
   function signedIn(req, identify = o.identify) {
     try {
-      const id = identify(req);
-      if (typeof id?.then === "function") { id.then(undefined, () => {}); say("identify returned a promise, so nobody is recognised: it must return the signed-in user directly"); return null; }
+      const id = quiet(identify(req), onError);
+      if (typeof id?.then === "function") { say("identify returned a promise, so nobody is recognised: it must return the signed-in user directly"); return null; }
       return formsOf(id) ? id : null;
     } catch (e) { onError(e); return null; }
   }

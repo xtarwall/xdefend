@@ -183,25 +183,29 @@ What happens when something is wrong:
 |---|---|---|
 | Console unreachable, slow, not serving approvals or its answer is not signed | runs | refused (`store_error`) |
 | Nobody signed in | runs | refused (`no_identity`) |
-| A body that cannot be read: a file upload, `multipart/form-data`, a body nobody parsed, an empty `{}` sent without a length. Or the host is named twice and the two differ (`Host`, HTTP/2 `:authority`, a full address) | runs | refused (`unreadable_request`) |
+| A body that cannot be read: a file upload, `multipart/form-data`, a body nobody parsed, an empty `{}` sent without a length | runs, said once for each action and listed in the console | refused (`unreadable_request`), said once for each action |
+| The host is named twice and the two differ (`Host`, HTTP/2 `:authority`, a full address) | runs | refused (`unreadable_request`) |
+| One of your functions fails (`identify`, `tenant`, `describe`, `onEvidence`, `onStatus`, `onError`), also when it returns a promise | runs | your app keeps running; without a user or a tenant the action is refused |
 | An address in `dangerous` was reached and no hold ran | runs, said once and listed in the console | the same: it runs |
 | `consoleUrl`, `orgId` and `tripKey` not set | off, said once | off, said once |
 | The console says, signed, that the organization is not on XDefeat | off, said once | off, said once |
 
 The table is about the held handler. In `block` mode it waits for at most two console calls (`timeoutMs` each, 3 seconds by
-default). A refused request gets one `403` and its handler never runs. When approvals are off the handler runs as if the hold were not there.
+default), or three until the console has answered once. A refused request gets one `403` and its handler never runs. When approvals are off the handler runs as if the hold were not there.
 In `block` mode check at start-up that `approvals.enabled` is `true`.
 
 The app asks for your plan when it starts. Until the console has answered once, the app cannot know whether you are on XDefeat, so in
-`block` mode a held action is refused while the console cannot be reached. After a signed "not on XDefeat" nothing waits and an outage
-changes nothing. The app looks again at the next held action a minute later, so restart it after you move to XDefeat.
+`block` mode a held action is refused while the console cannot be reached. The app says so once (`onStatus`) and again when the console
+is back. After a signed "not on XDefeat" nothing waits and an outage changes nothing. The app asks for your plan again about once a
+minute, also when nobody uses it. After you move to XDefeat actions are held within 90 seconds, as long as the app can reach the
+console. Restart the app if you do not want to wait. An answer that fails never replaces the last signed one.
 
 An approval cannot say which file it is for, so a held action must not take an upload: upload first, then ask for the action by
 the file's id.
 
 **Addresses you know are dangerous.** List them in `dangerous` and mount `approvals.middleware()` before your routes. When one of
-them is answered and no hold ran, the app says so once and the console lists it as "No hold in your app". This only
-watches: in either mode the request has gone through. With `block` and an address that has no hold, the app names the missing holds when it starts.
+them is answered and no hold ran, the app says so once and the console lists it as "No hold in your app". A redirect counts too when
+somebody is signed in, an error does not. This only watches: in either mode the request has gone through. With `block` and an address that has no hold, the app names the missing holds when it starts.
 
 **What is not covered.** Only the handlers you hold. Code that does the action somewhere else is not stopped: a scheduled job, a queue
 worker, a script, another service, a second handler without a hold or a direct database connection. Work a middleware does before
@@ -210,6 +214,8 @@ request it was given for.
 
 One person can open 10 new requests an hour and an organization 200. Past that the action is refused with `too_many_requests`,
 the Approvals page says who was turned away and your owners get one email an hour about each limit. One person's limit does not touch the others.
+Requests that reached a listed address without a hold are counted apart, with the same numbers. Past them the requests still go
+through, the page and one email say that not all of them were recorded.
 
 **Read limit.** `readLimit` counts reads per signed-in user on routes with `approvals.reads()`. A warning sign halves that
 user's limit, down to 5, and it grows back only after 24 hours with no new sign. In `block` mode a read past the limit gets
@@ -218,8 +224,10 @@ user's limit, down to 5, and it grows back only after 24 hours with no new sign.
 console cannot be reached. Only a signed answer that the organization is not on XDefeat switches it off. Counts live in each process: several servers each keep
 their own and a restart clears them.
 
-`approvals.check(req, action)` gives the same decision without a response, for other frameworks: call it right before the action and do
-not run the action when `held` is `true`. `createStepUpGate`, `createMemoryGrantStore`
+`approvals.check(req, action)` gives the same decision without a response, for other frameworks: call it once, right before the action, and
+do not run the action when `held` is `true`. One approval is one call: a second `check` with the same object needs another approval.
+For a websocket or a queue pass an object for each message, `{ method, url, headers, body }` with the message as `body`, and make
+`identify` read the user from it. The request that opened a websocket does not say what a message asks for, so `block` mode refuses it. `createStepUpGate`, `createMemoryGrantStore`
 and `createDriftCap` are the parts underneath, for an approval flow of your own.
 
 ## Contained: keep a caught user away from your app and data
@@ -274,7 +282,7 @@ How a real user stays safe:
 - `app` is part of the private tag. User 5 of your staging app is not user 5 of your production app, and the console shows which
   app it was. Without `app` containment stays off and says so.
 - Identities only, never an IP address. Nobody is contained for sharing an office or a network with someone who was caught.
-- `never(identity)` is asked before a containment starts and again on every request, with a numeric id both as a number and as
+- `never(identity)` must answer directly, not with a promise. It is asked before a containment starts and again on every request, with a numeric id both as a number and as
   text. Whoever it names always gets through.
 - At most 20 containments an hour start by themselves. Past that the console lists who was caught (up to 100 an hour), tells
   your owners by email and lets them contain by hand.

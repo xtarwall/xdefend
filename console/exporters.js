@@ -29,6 +29,7 @@
 // ip, timestamp, expires, identity.hash). Pass the formatters of @xtarwall/xdefend for the richer shapes:
 // { describe: describeFeedEvent, severity: feedSeverity, fields: toSiemEvent }.
 
+import { quiet, safely } from "./console.js";
 import { connect as tlsConnect } from "node:tls";
 import { connect as netConnect } from "node:net";
 import { hostname as osHostname } from "node:os";
@@ -57,7 +58,7 @@ const defaultDescribe = (ev) => `${ev.type || "event"}${ev.action ? ` ${ev.actio
 function makeQueue(o, name, send) {
   const maxQueue = clampInt(o.maxQueue, LIMITS.maxQueue), batchSize = clampInt(o.batchSize, LIMITS.batchSize), flushMs = clampInt(o.flushMs, LIMITS.flushMs);
   const userErr = typeof o.onError === "function" ? o.onError : null;
-  const onError = (e) => { if (userErr) try { userErr(e); } catch { /* never break the caller */ } };
+  const onError = (e) => { if (userErr) safely(() => userErr(e)); };
   const describe = typeof o.describe === "function" ? o.describe : defaultDescribe;
   const severity = typeof o.severity === "function" ? o.severity : defaultSeverity;
   const fields = typeof o.fields === "function" ? o.fields : defaultFields;
@@ -100,7 +101,7 @@ function makeQueue(o, name, send) {
       // formatters (default and yours) see the path cut from the RAW target (reportPath: no ';jsessionid=...'), never the raw path
       const safe = typeof ev.reportPath === "string" ? { ...ev, path: ev.reportPath } : ev;
       let sev = "low", f = {}, msg = "";
-      try { sev = String(severity(safe) || "low").toLowerCase(); f = fields(safe) || {}; msg = String(describe(safe) ?? ""); }
+      try { sev = String(quiet(severity(safe)) || "low").toLowerCase(); f = quiet(fields(safe)) || {}; msg = String(quiet(describe(safe)) ?? ""); }
       catch (e) { stats.dropped++; onError(new Error(`${name}: formatter threw; event dropped`)); return false; }
       const ts = typeof ev.timestamp === "number" && Number.isFinite(ev.timestamp) ? ev.timestamp : Date.now();
       q.push({ ts, sev: SEV[sev] ? sev : "low", fields: f, msg: inert(msg, 2048) });

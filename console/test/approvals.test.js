@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import * as api from "../approvals.js";
 import { defendKey, signAnswer, DEFEND_SIGNATURE_HEADER } from "./console-helpers.js";
 const { createApprovals } = api;
@@ -134,7 +135,7 @@ test("plan ended: a signed off stands aside and says so once; it comes back on i
   for (let i = 0; i < 3; i++) assert.equal((await a.check(req(), EXPORT)).held, false);
   assert.equal((await a.check(req({ user: null }), EXPORT)).held, false);
   assert.deepEqual(said, ["off: this organization is not on XDefeat, so dangerous actions are not held"]);
-  assert.deepEqual(c.calls.map((x) => x.kind), ["status", "ask"], "asked at the start and once by the first action, not on every request");
+  assert.deepEqual(c.calls.map((x) => x.kind), ["status"], "asked once at the start; without the plan no action is asked about");
   c.down = true; t += 61_000;
   for (let i = 0; i < 3; i++) { assert.equal((await a.check(req(), EXPORT)).held, false, "a console that is down does not change the last signed word"); await tick(); }
   c.down = false; c.plan = true;
@@ -329,6 +330,7 @@ test("address rules only list: nothing is refused, the forgotten hold is said on
   assert.deepEqual(await get("/items"), [200, "ran"]); assert.equal((await get("/api/export/none"))[0], 404); await tick();
   assert.equal(said.length, 2); assert.match(said[0], /^Addresses in dangerous are only watched\. No approvals\.hold\(\) for: customers\.export, items\.delete$/); assert.match(said[1], /"customers\.export" was reached without a hold/);
   assert.deepEqual(c.rows.map((r) => [r.path, r.status, r.observed, r.noHold]), [["/api/export", "observed", true, true], ["/api/export", "observed", true, true], ["/api/export", "observed", true, true]]);
+  assert.equal((await get("/api/export/moved", { redirect: "manual" }))[0], 302); await tick(); assert.deepEqual([c.rows.at(-1).path, c.rows.at(-1).noHold], ["/api/export/moved", true], "a form app answers with a redirect");
   assert.equal((await get("/api/export/held"))[0], 403); await tick(); assert.equal(c.rows.at(-1).noHold, false);
   const alone = []; app(fakeConsole(), { onStatus: (m) => alone.push(m), dangerous: [{ action: EXPORT, path: "/x" }] }).middleware()(req(), { once() {} }, () => {});
   assert.match(alone[0], /^mode is block but nothing is blocked\. .*No approvals\.hold\(\) for: customers\.export$/);
@@ -365,4 +367,95 @@ test("identify, tenant or describe that returns a failing promise: refused in bl
     assert.equal(said.filter((m) => /returned a promise/.test(m)).length, 1);
   }
   await tick(); assert.deepEqual(lost, []);
+});
+
+/** collects what would have ended the process. */
+function unhandled(t) { const lost = [], on = (e) => lost.push(e); process.on("unhandledRejection", on); t.after(() => process.off("unhandledRejection", on)); return lost; }
+
+test("one approval is one call: check() twice on one object, at once, or after the user changed needs another approval", async () => {
+  const c = fakeConsole(), a = app(c), one = req({ user: { userId: "alice" } }), approve = () => { for (const r of c.rows) if (r.status === "waiting") r.status = "approved"; };
+  await a.check(one, EXPORT); approve(); await new Promise((r) => setTimeout(r, 2_050));
+  assert.equal((await a.check(one, EXPORT)).held, false);
+  let after = 0; await a.hold(EXPORT, () => { after++; })(one, { headersSent: false, setHeader() {}, end() {} }, () => {}); assert.equal(after, 0, "a hold does not live on a check()");
+  for (let i = 0; i < 5; i++) assert.equal((await a.check(one, EXPORT)).held, true);
+  approve(); await new Promise((r) => setTimeout(r, 2_050));
+  assert.equal((await Promise.all([a.check(one, EXPORT), a.check(one, EXPORT), a.check(one, EXPORT)])).filter((v) => !v.held).length, 1, "three at once");
+  one.user = { userId: "mallory" }; assert.equal((await a.check(one, EXPORT)).reason, "approval_required");
+  // a hold that passed says nothing about a later check(), nor about another user on the same object
+  const c2 = fakeConsole(), b = app(c2), q = req({ user: { userId: "alice" } }), res = { headersSent: false, setHeader() {}, end() {} }; let ran = 0; const run = b.hold(EXPORT, () => { ran++; });
+  await run(q, res, () => {}); c2.rows[0].status = "approved"; await new Promise((r) => setTimeout(r, 2_050));
+  await run(q, res, () => {}); await run(q, res, () => {}); assert.equal(ran, 2, "two holds of one request");
+  assert.equal((await b.check(q, EXPORT)).held, true); q.user = { userId: "mallory" }; await run(q, res, () => {}); assert.equal(ran, 2);
+});
+
+test("websocket: the request that opened it is refused and said once; an object for each message is approved message by message", async () => {
+  const c = fakeConsole(), said = [], up = req({ url: "/socket", headers: { upgrade: "WebSocket", connection: "Upgrade" } }), msg = (body) => ({ ...up, body });
+  const a = app(c, { onStatus: (m) => said.push(m) });
+  for (const body of [undefined, {}]) assert.equal((await a.check(msg(body), EXPORT)).reason, "unreadable_request");
+  assert.equal(c.rows.length, 0); assert.equal(said.length, 1); assert.match(said[0], /Pass an object for each message/);
+  assert.equal((await a.check(msg("delete 5"), EXPORT)).reason, "approval_required"); c.rows[0].status = "approved";
+  assert.equal((await a.check(msg("delete 9"), EXPORT)).reason, "approval_required", "another message"); assert.equal((await app(c).check(msg("delete 5"), EXPORT)).held, false);
+  assert.equal((await app(c, { mode: "observe" }).check(up, EXPORT)).held, false);
+});
+
+test("onEvidence, onError and onStatus that throw or return a failing promise never end the app, in both modes", async (t) => {
+  const lost = unhandled(t), fail = { sync: () => { throw new Error("log service down"); }, async: async () => { throw new Error("log service down"); } };
+  for (const f of Object.values(fail)) for (const name of ["onEvidence", "onError", "onStatus"]) for (const mode of ["block", "observe"]) for (const down of [false, true]) {
+    const c = fakeConsole(); c.down = down;
+    const o = { onError: () => {}, mode, readLimit: { perHour: 1 }, dangerous: [{ action: EXPORT, path: "/api/export" }], [name]: f }, a = app(c, o), res = () => ({ headersSent: true, statusCode: 200, setHeader() {}, once(_n, g) { setTimeout(g, 0); }, end() {} });
+    for (const user of [null, { userId: 1 }]) assert.equal((await a.check(req({ user }), EXPORT)).held, mode === "block");
+    a.drift("1", "canary"); let n = 0; for (let i = 0; i < 3; i++) a.reads()(req(), res(), () => n++); a.middleware()(req(), res(), () => n++); assert.ok(n >= 2);
+    if (name === "onStatus") createApprovals({ onStatus: f });
+  }
+  const g = api.createStepUpGate({ enabled: true, app: "shop", mode: "block", secret: Buffer.alloc(32, 1), store: { spend: fail.async }, identify: fail.async, tenant: fail.async, onError: fail.async, onEvidence: fail.async });
+  assert.equal((await g.check(req(), EXPORT)).reason, "no_identity");
+  await tick(); await tick(); assert.deepEqual(lost, []);
+});
+
+test("block mode with a console that cannot be reached says so once, and says when it is back", async () => {
+  const c = fakeConsole(), said = [], BACK = /^the console answers again/; c.down = true;
+  const a = app(c, { onStatus: (m) => said.push(m) }); await tick();
+  assert.deepEqual(said, ["block mode: the console cannot be reached, so held actions are refused until it answers, also if you are not on XDefeat"], "at the start, before any action");
+  for (let i = 0; i < 3; i++) assert.equal((await a.check(req(), EXPORT)).reason, "store_error"); assert.equal(said.length, 1);
+  c.down = false; assert.equal((await a.check(req(), EXPORT)).reason, "approval_required"); assert.equal(said.length, 2); assert.match(said[1], BACK);
+  const quiet = [], o = fakeConsole(); o.down = true; app(o, { mode: "observe", onStatus: (m) => quiet.push(m) }).check(req(), EXPORT); await tick(); assert.deepEqual(quiet, [], "observe refuses nothing, so it says nothing");
+});
+
+test("a body that cannot be read is said once for each action in both modes, and observe lists it in the console", async () => {
+  const up = (o = {}) => req({ method: "POST", url: "/api/import", headers: { "content-type": "multipart/form-data; boundary=x", "content-length": "9" }, ...o }), raw = () => up({ headers: { "content-length": "9" } });
+  for (const mode of ["observe", "block"]) {
+    const c = fakeConsole(), said = [], a = app(c, { mode, onStatus: (m) => said.push(m) });
+    for (const q of [up(), raw(), up({ user: null })]) assert.equal((await a.check(q, "customers.import")).held, mode === "block"); await tick();
+    assert.deepEqual(said, ['"customers.import" got a body that cannot be read (an upload, or no parser before the hold): block mode refuses it'], mode);
+    assert.deepEqual(c.rows.map((r) => [r.path, r.status, r.hasBody, r.note]), mode === "block" ? [] : [["/api/import", "observed", true, "Its body could not be read (an upload, or no parser before the hold). Block mode refuses it."]]);
+  }
+  const c = fakeConsole(), said = []; c.plan = false; app(c, { mode: "observe", onStatus: (m) => said.push(m) }).check(up(), EXPORT); await tick(); assert.ok(!said.some((m) => /cannot be read/.test(m)), "nothing without the plan");
+  const two = fakeConsole(), told = []; await app(two, { onStatus: (m) => told.push(m) }).check(req({ url: "http://b.example/x", headers: { host: "a.example" } }), EXPORT); assert.deepEqual(told, [], "two hosts are not a body");
+});
+
+test("without the plan nobody is refused in the first moment, however many requests come at once", async () => {
+  const c = fakeConsole(); c.plan = false; const slow = c.fetch;
+  const a = app(c, { fetch: async (...x) => { await new Promise((r) => setTimeout(r, 100)); return slow(...x); } });
+  assert.ok((await Promise.all(Array.from({ length: 100 }, (_, i) => a.check(req({ url: `/api/export?n=${i}` }), EXPORT)))).every((v) => !v.held)); assert.equal(c.calls.length, 1);
+});
+
+test("the plan is read about once a minute without traffic; a failed or older read never replaces a signed on", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() }); const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
+  const c = fakeConsole(); c.plan = false; const a = app(c, { onError: () => {} }); await settle();
+  const minute = async () => { t.mock.timers.tick(72_000); await settle(); };
+  assert.equal(c.calls.length, 1); t.mock.timers.tick(47_000); await settle(); assert.equal(c.calls.length, 1, "not more often than every 48 seconds");
+  c.plan = true; await minute();
+  assert.equal((await a.check(req(), EXPORT)).reason, "approval_required", "the first dangerous request after buying is held");
+  for (const bad of [() => { c.down = true; }, () => { c.down = false; c.tamper = (r) => { r.sig = ""; r.text = r.text.replace(/"state":"\w+"/, '"state":"off"'); }; }]) { bad(); await minute(); await minute(); assert.equal((await a.check(req({ url: "/api/export?later" }), EXPORT)).reason, "store_error"); }
+  // two reads at once: "off" was signed first and arrives last
+  const d = fakeConsole(), slow = d.fetch, open = []; d.plan = false;
+  const b = app(d, { fetch: async (...x) => { const r = await slow(...x); if (JSON.parse(x[1].body).kind === "status") await new Promise((go) => open.push(go)); return r; } }); await settle();
+  open.shift()(); await settle(); assert.equal((await b.check(req(), EXPORT)).held, false);
+  d.plan = true; await minute(); open.shift()(); await settle(); d.plan = false; await minute(); d.plan = true; await b.check(req(), EXPORT); open.shift()?.(); await settle();
+  assert.equal((await b.check(req(), EXPORT)).held, true);
+});
+
+test("the plan timer never keeps the app's process open", () => {
+  const code = `import { createApprovals } from ${JSON.stringify(new URL("../approvals.js", import.meta.url).href)}; createApprovals({ enabled: true, app: "shop", mode: "block", consoleUrl: "https://console.test", orgId: "${ORG}", tripKey: "${TRIP.toString("base64url")}", identify: () => null, onStatus: () => {}, fetch: async () => { throw new Error("down"); } });`;
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", code], { timeout: 10_000 }); assert.deepEqual([r.status, r.signal, String(r.stderr)], [0, null, ""]);
 });

@@ -312,3 +312,13 @@ test("never() matches staff kept as numbers when an event names them as text; up
   await a.k.caught({ userId: "07" }, CANARY); assert.equal(c.caught.length, 1, "another id");
   assert.throws(() => a.k.upgrade(() => {}), /raw upgrade request/);
 });
+
+test("onStatus, onError, never and identify that throw or return a failing promise never end the app; a never() that promises starts nothing", async (t) => {
+  const lost = [], on = (e) => lost.push(e); process.on("unhandledRejection", on); t.after(() => process.off("unhandledRejection", on));
+  for (const f of [() => { throw new Error("down"); }, async () => { throw new Error("down"); }]) for (const name of ["onStatus", "onError", "never", "identify"]) for (const mode of ["observe", "contain"]) {
+    const kinds = [], o = { enabled: true, app: "shop", consoleUrl: "https://console.test", orgId: ORG, tripKey: TRIP.toString("base64url"), mode, automatic: true, never: () => false, identify: () => ({ userId: "1" }), onError: () => {}, onStatus: () => {}, fetch: async (_u, i) => { kinds.push(JSON.parse(i.body).kind); throw new Error("down"); }, [name]: f };
+    const k = createContainment(o); await k.ready(); await k.caught({ userId: "1" }, { reason: "canary_key" });
+    assert.equal(kinds.includes("caught"), name !== "never", `${name} ${mode}`); assert.deepEqual(await k.check({ headers: {} }), { contained: false }); await k.close();
+  }
+  await new Promise((r) => setTimeout(r, 20)); assert.deepEqual(lost, []);
+});
