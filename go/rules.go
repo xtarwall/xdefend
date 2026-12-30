@@ -94,6 +94,7 @@ var spec struct {
 // the compiled patterns the code uses (portable forms, or the RE2 routes)
 var pat struct {
 	sqliTautology, sqliUnionSelect, sqliStackedQuery, sqliTimeDelay, xssScriptOrJsUrl, bearerPrefix, jwtAlgNone,
+	storedScript, xssContentKey, xssNeverMarkupKey,
 	moneyNegativeBody, scannerUa, traversal, overlong, metadataNameText, metadataLiteral,
 	urlStart, authorityEnd, slashlessEnd, hostParseHint, nonASCII, portTail, wsRun, jsonEscape, ipToken, keyFile,
 	handler, backstop, decOctet *regexp.Regexp
@@ -121,6 +122,9 @@ func compilePattern(name string, anchored bool) *regexp.Regexp {
 type Rule struct {
 	ID, Family, Title string
 	test              func(c *requestContext) bool
+	// soft (optional): when set and it returns true for a matching request, this is a REPORT-only hit that yields to any
+	// LATER rule and is never refused (reported in both modes). Only xss.stored-script sets it (a content-field hit).
+	soft func(c *requestContext) bool
 }
 
 // allRules is every rule, in match order (the first rule that matches decides).
@@ -169,6 +173,78 @@ func moneyNegativeQueryHit(c *requestContext) bool {
 	return false
 }
 
+// ---- the stored-XSS rule's key-aware body walk (rules.js storedScriptScan) ------------------------------------------
+// storedScriptSig: a <script tag OR an inline event handler (the shared xssUnit tokenizer / backstop); NO javascript:
+// branch (free text like "JavaScript: The Good Parts" must not fire).
+func storedScriptSig(s string) bool { return pat.storedScript.MatchString(s) || xssUnit(s) }
+
+// a content field (REPORT only, never refuse); checked FIRST so it wins when a key matches both classes.
+func storedContentKey(k string) bool { return pat.xssContentKey.MatchString(k) }
+
+// a never-markup field (REFUSE), only when NOT a content field.
+func storedNeverMarkupKey(k string) bool {
+	return !storedContentKey(k) && pat.xssNeverMarkupKey.MatchString(k)
+}
+
+type storedScan struct{ fired, refuseKey bool }
+
+type storedFrame struct {
+	v      any
+	key    string
+	hasKey bool // a keyless / top-level string has hasKey=false
+}
+
+// storedScriptWalk walks a parsed body keeping each string's immediate object key (an array element inherits the nearest
+// object key). fired = any value has the signature; refuseKey = at least one firing value sits under a never-markup key.
+// Iterative; the parsed JSON (jsObject / []any) is a tree, so no cycle guard is needed.
+func storedScriptWalk(root any) storedScan {
+	var res storedScan
+	stack := []storedFrame{{v: root}}
+	for len(stack) > 0 {
+		f := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		switch x := f.v.(type) {
+		case string:
+			if storedScriptSig(x) {
+				res.fired = true
+				if f.hasKey && storedNeverMarkupKey(f.key) {
+					res.refuseKey = true
+				}
+			}
+		case []any:
+			for i := len(x) - 1; i >= 0; i-- {
+				stack = append(stack, storedFrame{v: x[i], key: f.key, hasKey: f.hasKey})
+			}
+		case jsObject:
+			for _, p := range x {
+				stack = append(stack, storedFrame{v: p.v, key: p.k, hasKey: true})
+			}
+		}
+	}
+	return res
+}
+
+// storedScriptScan: a body the app parsed into a container (bodyObj) is walked whole; otherwise the body TEXT is
+// JSON-parsed ONLY when it was read whole (not truncated) — a cut or non-JSON body never fires.
+func storedScriptScan(c *requestContext) storedScan {
+	if c.bodyObj != nil {
+		return storedScriptWalk(c.bodyObj)
+	}
+	if c.body != "" && !c.truncated {
+		if doc, err := jsonParse(c.body); err == nil {
+			return storedScriptWalk(doc)
+		}
+	}
+	return storedScan{}
+}
+
+// storedScriptSoft: the hit is REPORT-only (a content field, not a never-markup key, and not an opted-in route), so it
+// yields to any later hard rule and is never refused.
+func storedScriptSoft(c *requestContext) bool {
+	s := storedScriptScan(c)
+	return s.fired && !s.refuseKey && !c.xssRefuseRoute
+}
+
 func isAllDigits(s string) bool {
 	if s == "" {
 		return false
@@ -193,6 +269,9 @@ func init() {
 	pat.sqliStackedQuery = compilePattern("sqliStackedQuery", false)
 	pat.sqliTimeDelay = compilePattern("sqliTimeDelay", false)
 	pat.xssScriptOrJsUrl = compilePattern("xssScriptOrJsUrl", false)
+	pat.storedScript = compilePattern("storedScript", false)
+	pat.xssContentKey = compilePattern("xssContentKey", false)
+	pat.xssNeverMarkupKey = compilePattern("xssNeverMarkupKey", false)
 	pat.bearerPrefix = compilePattern("bearerPrefix", false)
 	pat.jwtAlgNone = compilePattern("jwtAlgNone", false)
 	pat.moneyNegativeBody = compilePattern("moneyNegativeBody", false)
@@ -235,7 +314,7 @@ func init() {
 			missing = append(missing, r.ID)
 			continue
 		}
-		allRules = append(allRules, Rule{ID: r.ID, Family: r.Family, Title: r.Title, test: t})
+		allRules = append(allRules, Rule{ID: r.ID, Family: r.Family, Title: r.Title, test: t, soft: ruleSofts[r.ID]})
 	}
 	if len(missing) > 0 {
 		panic(fmt.Sprintf("xdefend: rules.json names rules this version does not implement: %s", strings.Join(missing, ", ")))
@@ -736,6 +815,11 @@ func jwtAlgNone(c *requestContext) bool {
 
 func pq(c *requestContext) string { return c.path + " " + c.query }
 
+// ruleSofts maps a rule id to its soft (report-only) predicate; only xss.stored-script has one (a content-field hit).
+var ruleSofts = map[string]func(c *requestContext) bool{
+	"xss.stored-script": storedScriptSoft,
+}
+
 var ruleTests = map[string]func(c *requestContext) bool{
 	"probe.secret-file":  func(c *requestContext) bool { return secretPath(c.path) },
 	"sqli.tautology":     func(c *requestContext) bool { return sqliTautology(pq(c)) },
@@ -774,6 +858,7 @@ var ruleTests = map[string]func(c *requestContext) bool{
 		}
 		return false
 	},
+	"xss.stored-script":  func(c *requestContext) bool { return storedScriptScan(c).fired },
 	"authz.jwt-alg-none": jwtAlgNone,
 	"encoding.overlong":  func(c *requestContext) bool { return c.malformed },
 	"money.negative-amount": func(c *requestContext) bool {
@@ -798,6 +883,7 @@ type requestContext struct {
 	body                string
 	bodyObj             any  // a parsed JSON object or array, walked whole by the SSRF rule
 	truncated           bool // the body text was cut at maxBody, or not read as text at all (rules.js requestContext truncated)
+	xssRefuseRoute      bool // the guard set this for a canonically-matched xss-stored-refuse route (a content hit refuses there)
 }
 
 // headerOf is headers[name] (as given, lower case, or canonical); a list's first value; "" when missing.
@@ -970,10 +1056,18 @@ func newRequestContext(info *Info, inspectBody bool, maxBody int) *requestContex
 }
 
 func matchRules(c *requestContext, rules []Rule) *Rule {
+	var soft *Rule
 	for i := range rules {
-		if rules[i].test(c) {
-			return &rules[i]
+		if !rules[i].test(c) {
+			continue
 		}
+		// a REPORT-only xss.stored-script content hit is remembered but YIELDS to any later hard match; it is the
+		// decision only when nothing after it matches (rules.js matchRules provisional soft).
+		if soft == nil && rules[i].soft != nil && rules[i].soft(c) {
+			soft = &rules[i]
+			continue
+		}
+		return &rules[i]
 	}
-	return nil
+	return soft
 }

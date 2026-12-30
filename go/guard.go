@@ -102,6 +102,9 @@ type Options struct {
 	AllowBlock *bool
 	// Disable: rule ids that are switched off.
 	Disable []string
+	// XSSStoredRefuseRoutes: the exact request paths (canonicalised) where xss.stored-script may REFUSE a content-field
+	// hit too ("this route never takes HTML"). Each must start with "/". Default none: a content field is only reported.
+	XSSStoredRefuseRoutes []string
 	// Decoys: your decoy routes and canary keys (NewDecoys). A touch answers 404 / 401 and, in block mode, blocks the
 	// source for BlockSeconds.
 	Decoys *DecoyGuard
@@ -437,6 +440,9 @@ type Guard struct {
 	unscannedOn             bool
 	strictUploads           bool // opt-in, default off: refuse a multipart part the guard could not fully inspect
 	failClosedUnknownLength bool // opt-in, default off (0.1.10 item 21): a body with no Content-Length is unread under a slammed body rule
+	xssRefuseRoutes         []string        // raw xss-stored-refuse opt-in routes (validated, start with "/"); nil = none
+	xssRefuseRoutesCanon    map[string]bool // the same routes canonicalised with the slam case fold (built once, lazily)
+	xssRouteOnce            sync.Once
 	proxyHops               int
 	ipOf                    func(*http.Request) string
 	maxSources              float64
@@ -509,6 +515,14 @@ func New(o Options) *Guard {
 		if !off[r.ID] {
 			g.rules = append(g.rules, r)
 		}
+	}
+	for _, p := range o.XSSStoredRefuseRoutes {
+		if !strings.HasPrefix(p, "/") {
+			panic(`xdefend: XSSStoredRefuseRoutes must be request paths starting with "/"`)
+		}
+	}
+	if len(o.XSSStoredRefuseRoutes) > 0 {
+		g.xssRefuseRoutes = o.XSSStoredRefuseRoutes
 	}
 	if o.RateLimit == nil || !o.RateLimit.Off {
 		rl := o.RateLimit
@@ -939,6 +953,21 @@ func (g *Guard) Sources() Sources {
 func respond(r responseSpec) *Response { return &Response{Status: r.Status, Text: r.Text} }
 
 // Decide decides one request. It never panics: any error inside the guard lets the request through (OnError is told).
+// xssRouteHit reports whether a request path canonically matches a configured xss-stored-refuse route (both sides
+// canonicalised with the slam case fold, so trailing / duplicate slashes, dot segments, ';params' and case cannot slip it).
+func (g *Guard) xssRouteHit(path string) bool {
+	if g.xssRefuseRoutes == nil {
+		return false
+	}
+	g.xssRouteOnce.Do(func() {
+		g.xssRefuseRoutesCanon = make(map[string]bool, len(g.xssRefuseRoutes))
+		for _, p := range g.xssRefuseRoutes {
+			g.xssRefuseRoutesCanon[CanonPath(p, g.console.slamCase)] = true
+		}
+	})
+	return g.xssRefuseRoutesCanon[CanonPath(path, g.console.slamCase)]
+}
+
 func (g *Guard) Decide(info Info) (d Decision) {
 	defer func() {
 		if e := recover(); e != nil {
@@ -1124,31 +1153,57 @@ func (g *Guard) Decide(info Info) (d Decision) {
 	if slamBody && g.inspectBody && g.failClosedUnknownLength && !info.lengthKnown && unknownLength(info.Headers, info.Body) {
 		bodyCut = true
 	}
+	var matchedCtx *requestContext // the context the last successful match came from (for the stored-XSS report-only re-check)
+	ctxFor := func(one Info, ib bool) *requestContext {
+		c := newRequestContext(&one, ib, g.maxBody)
+		c.xssRefuseRoute = g.xssRouteHit(c.path)
+		return c
+	}
 	match := func(rs []Rule) *Rule {
 		if isViews {
 			// the middleware's body views: each runs through the rules whole and on its own, never joined to another
 			// and cut; the first view that matches decides (one block, never counted twice)
 			one := info
 			one.Body = nil
-			c := newRequestContext(&one, false, g.maxBody)
+			c := ctxFor(one, false)
 			if len(bv.views) == 0 {
-				return matchRules(c, rs)
+				if r := matchRules(c, rs); r != nil {
+					matchedCtx = c
+					return r
+				}
+				return nil
 			}
 			for _, v := range bv.views {
 				c.body, c.bodyObj = wholeView(v)
 				if r := matchRules(c, rs); r != nil {
+					matchedCtx = c
 					return r
 				}
 			}
 			return nil
 		}
-		return matchRules(newRequestContext(&info, g.inspectBody, g.maxBody), rs)
+		c := ctxFor(info, g.inspectBody)
+		if r := matchRules(c, rs); r != nil {
+			matchedCtx = c
+			return r
+		}
+		return nil
+	}
+	// a REPORT-only xss.stored-script content hit in a slam / rising (forced) pass is PROVISIONAL and non-suppressing:
+	// reset it so the full pass (which includes xss.stored-script and any later hard rule) decides. A content field is
+	// never refused, even under a slam / rising rule. Only a HARD forced match sets forced.
+	softYield := func(r *Rule) bool {
+		return r != nil && r.soft != nil && matchedCtx != nil && r.soft(matchedCtx)
 	}
 	var r *Rule
 	forced := false
 	if !blocking && len(forcedRules) > 0 {
 		r = match(forcedRules)
-		forced = r != nil
+		if softYield(r) {
+			r = nil
+		} else {
+			forced = r != nil
+		}
 	}
 	// RISING block rules (W13U-x5): tried first, as a slammed rule is, so an earlier rule's observe-only match never
 	// hides them; they block in observe mode too (an org's allow-block choice), never with AllowBlock false
@@ -1162,7 +1217,11 @@ func (g *Guard) Decide(info Info) (d Decision) {
 			}
 			if len(rr) > 0 {
 				r = match(rr)
-				forced = r != nil
+				if softYield(r) {
+					r = nil
+				} else {
+					forced = r != nil
+				}
 			}
 		}
 	}
@@ -1184,13 +1243,21 @@ func (g *Guard) Decide(info Info) (d Decision) {
 	if r == nil {
 		return Decision{forcedBody: forcedBody}
 	}
+	// a REPORT-only match (xss.stored-script on a content field): reported in BOTH modes, never a 403. Only true when r
+	// is the provisional soft match (no hard rule matched); read r.soft defensively so a synthetic rule never fires it.
+	reportOnly := r.soft != nil && matchedCtx != nil && r.soft(matchedCtx)
+	unscannedHit := isViews && bv.uninspectable && g.uninspectOn
 	// an observe-only match of another rule never skips the body refusal a slammed body-reading rule forces (a body
-	// read the wrong way, or cut at maxBody): 403, the matched rule kept and reported as observed. The middleware's
-	// unread refusals (too large, encoding, unscanned) already apply whatever rule matched (check).
-	bodyRefused := !blocking && !forced && r != &uninspectableRule &&
-		(forcedBody && isViews && bv.uninspectable && g.uninspectOn || bodyCut)
+	// read the wrong way, or cut at maxBody): 403, the matched rule kept and reported as observed. A REPORT-only decision
+	// must not suppress it either: a cut body in ANY mode, and an unread body in block / forced mode, still answer.
+	var bodyRefused bool
+	if reportOnly {
+		bodyRefused = bodyCut || (unscannedHit && (blocking || forcedBody))
+	} else {
+		bodyRefused = !blocking && !forced && r != &uninspectableRule && (forcedBody && unscannedHit || bodyCut)
+	}
 	action := "observed"
-	if blocking || forced {
+	if (blocking || forced) && !reportOnly {
 		action = "blocked"
 	}
 	if g.console.reporter == nil && g.hints && !hinted.Load() {
@@ -1217,6 +1284,10 @@ func (g *Guard) Decide(info Info) (d Decision) {
 	}
 	if forced || bodyRefused {
 		return Decision{Respond: respond(R.Blocked), Rule: r.ID, forcedBody: forcedBody}
+	}
+	// report-only: the event was emitted (observed) above; never a 403, never counted toward the repeat-source limit
+	if reportOnly {
+		return Decision{Rule: r.ID, forcedBody: forcedBody}
 	}
 	if !blocking {
 		return Decision{Rule: r.ID, forcedBody: forcedBody}

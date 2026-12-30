@@ -56,9 +56,12 @@ func TestSlamBodyRulesMatchRulesJSON(t *testing.T) {
 	if err := json.Unmarshal(rulesJSON, &s); err != nil {
 		t.Fatal(err)
 	}
+	// xss.stored-script reads the body but is DELIBERATELY not a slam-body rule: a slam-body rule fails CLOSED on an
+	// unread or cut body (403), and stored-script must do the opposite — a cut CMS body must never fire (false alarm).
+	notSlammed := map[string]bool{"xss.stored-script": true}
 	var want []string
 	for _, r := range s.Rules {
-		if regexp.MustCompile(`\bbody\b`).MatchString(r.Procedure) {
+		if regexp.MustCompile(`\bbody\b`).MatchString(r.Procedure) && !notSlammed[r.ID] {
 			want = append(want, r.ID)
 		}
 	}
