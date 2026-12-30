@@ -35,6 +35,31 @@ test("GCP Cloud Functions: block answers 403 before the function; observe runs i
   assert.equal(logs.at(-1).ip, "203.0.113.64");
 });
 
+test("match log lines never carry a path parameter or query value (automated review 30 Dec 2026, sensitive data in logs)", async () => {
+  const url = "/a;token=S3CR3T/.env?api_key=K3Y";
+  const out = [];
+  const orig = console.log;
+  console.log = (...a) => { out.push(a.join(" ")); };
+  let gres, ares;
+  try {
+    gres = fakeRes();
+    await gcp((_q, res) => res.end("fn ran"), { mode: "block" })({ method: "GET", url, headers: {}, ip: "203.0.113.70" }, gres);
+    ares = await azure(async () => ({ status: 200 }), { mode: "block" })(new Request("https://app.azurewebsites.net" + url), { log() {} });
+  } finally { console.log = orig; }
+  assert.equal(gres.statusCode, 403, "GCP still blocks");
+  assert.equal(ares.status, 403, "Azure still blocks");
+  const text = out.join("\n");
+  const recs = out.filter((l) => l.startsWith("{")).map((l) => JSON.parse(l));
+  assert.equal(recs.length, 2, text);
+  for (const r of recs) { assert.equal(r.xdefend, "blocked"); assert.equal(r.path, "/a/.env"); }
+  assert.ok(!text.includes("S3CR3T") && !text.includes("K3Y"), text);
+  const { logPath } = await import("../shared.js");
+  assert.equal(logPath("https://h.example/b%3Bk=S3CR3T/c?q=K3Y#f"), "/b/c");
+  assert.equal(logPath("/a;token=x%2FS3CR3T/.env"), "/a/.env");
+  assert.equal(logPath("/x/%253Bk=S3CR3T"), "/x/");
+  assert.equal(logPath(undefined), "/");
+});
+
 test("Azure Functions v4 (request, context): 403 response object in block mode; body read from a clone, original intact", async () => {
   let ran = 0, seenBody = null;
   const h = azure(async (request) => { ran++; seenBody = await request.text(); return { status: 200, body: "fn ran" }; }, { mode: "block", log: false });

@@ -119,6 +119,29 @@ class GcpFunctionsFramework(unittest.TestCase):
         self.assertTrue(rec["t"].endswith("Z"))
         self.assertNotIn("passwd", out.getvalue(), "never the query")
 
+    def test_log_never_carries_path_params_or_query(self):
+        # automated review 30 Dec 2026 (MEDIUM, sensitive data in logs): the raw path reached Cloud Logging
+        import contextlib
+        import io
+        from functions_framework import create_app
+        c = create_app(target="hello", source=self.src, signature_type="http").test_client()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            r = c.get("/a;token=S3CR3T/.env?api_key=K3Y")
+        self.assertEqual(r.status_code, 403, "still blocked")
+        lines = [json.loads(x) for x in out.getvalue().splitlines() if x.startswith("{")]
+        self.assertEqual(len(lines), 1, out.getvalue())
+        self.assertEqual(lines[0]["xdefend"], "blocked")
+        self.assertEqual(lines[0]["path"], "/a/.env")
+        self.assertNotIn("S3CR3T", out.getvalue())
+        self.assertNotIn("K3Y", out.getvalue())
+        from _xdefend_front import log_path
+        self.assertEqual(log_path({"path": "/a;token=x/S3CR3T/.env"}), "/a")
+        self.assertEqual(log_path({"path": "/x", "reportPath": "/a/.env"}), "/a/.env")
+        self.assertEqual(log_path({"path": "/b%3Bk=S3CR3T/c?q=K3Y#f"}), "/b/c")
+        self.assertEqual(log_path({"path": None}), "/")
+        self.assertEqual(len(log_path({"path": "/" + "a" * 2000})), 512)
+
     def test_log_off(self):
         from xdefend_gcp import with_xdefend
         for kw, env in (({"log": False}, {}), ({}, {"XDEFEND_LOG": "off"})):

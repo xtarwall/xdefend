@@ -336,12 +336,16 @@ export function parseList(v) {
   return String(v ?? "").split(",").map((s) => s.trim()).filter(Boolean);
 }
 
-/** the path without its query, printable ASCII only, at most 512 characters: what a match log line carries */
+const LOG_RAW_PARAM = /;|%(?:25)*3b/i;
+/** what a match log line carries: the path without its query or fragment, each raw segment cut at its first raw or
+ *  encoded ';' (the guard's reportPath cut, so '/a;token=S3CR3T/.env?api_key=K3Y' logs '/a/.env': a path parameter or
+ *  query value never reaches stdout / Cloud Logging), printable ASCII only, at most 512 characters */
 export function logPath(url) {
   const s = String(url ?? "/");
   let p = s;
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) { try { p = new URL(s).pathname; } catch { p = "/"; } }
-  return (p.split("?")[0].replace(/[^!-~]/g, "").slice(0, 512)) || "/";
+  p = p.split(/[?#]/, 1)[0].slice(0, 8192).split("/").map((seg) => { const m = LOG_RAW_PARAM.exec(seg); return m ? seg.slice(0, m.index) : seg; }).join("/");
+  return (p.replace(/[^!-~]/g, "").slice(0, 512)) || "/";
 }
 
 /** one log line per rule match: time, rule id, action, method, path without query, client IP. Never headers or bodies. */

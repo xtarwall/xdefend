@@ -3,6 +3,7 @@ own WSGI middleware on the request's WSGI environ (the same body policy, rules a
 reports whether it passed; never raises (fails open, as every XDefend guard does)."""
 import json
 import os
+import re
 import sys
 import time
 
@@ -20,15 +21,33 @@ def env_key(name):
     return "HTTP_" + name.upper().replace("-", "_")
 
 
+_RAW_PARAM = re.compile(r";|%(?:25)*3b", re.I)
+_NONPRINT = re.compile(r"[^!-~]")
+
+
+def log_path(event):
+    """the path a log line may carry: the guard's reportPath when it supplies one (cut from the raw target), else the
+    event path; either way query and fragment cut, each segment cut at its first raw or encoded ';', printable ASCII,
+    at most 512 characters ('/a;token=S3CR3T/.env?api_key=K3Y' logs '/a/.env'; front/shared.js logPath)"""
+    p = event.get("reportPath")
+    if not isinstance(p, str):
+        # the decoded path: an encoded '/' inside a parameter is already a '/', so everything from the first ';' is cut
+        p = event.get("path")
+        p = p.split(";", 1)[0] if isinstance(p, str) else "/"
+    p = re.split(r"[?#]", p, 1)[0][:8192]
+    p = "/".join(seg[:m.start()] if m else seg for seg, m in ((s, _RAW_PARAM.search(s)) for s in p.split("/")))
+    return _NONPRINT.sub("", p)[:512] or "/"
+
+
 def json_log(event):
     """one JSON line per security event on stdout (Cloud Logging / Azure Monitor pick it up), the same fields as the Node
-    wrappers' line: time, observed or blocked, rule, method, the path without its query, client IP. Never headers, never
-    bodies, never the user-agent."""
+    wrappers' line: time, observed or blocked, rule, method, the path without its query or ';params' (log_path), client
+    IP. Never headers, never bodies, never the user-agent."""
     try:
         t = event.get("timestamp")
         t = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t / 1000)) + ".%03dZ" % (int(t) % 1000) if isinstance(t, (int, float)) else None
         rec = {"t": t, "xdefend": event.get("action"), "rule": event.get("ruleId") or event.get("type"),
-               "method": event.get("method"), "path": event.get("path"), "ip": event.get("ip")}
+               "method": event.get("method"), "path": log_path(event), "ip": event.get("ip")}
         sys.stdout.write(json.dumps(rec, separators=(",", ":")) + "\n")
         sys.stdout.flush()
     except Exception:  # never into the request path

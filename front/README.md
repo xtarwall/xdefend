@@ -40,7 +40,7 @@ and decoys, in your own process or container, under your control. Run both.
 ## What every piece logs
 
 In observe mode nothing is blocked, so each piece writes **one JSON line per rule match** (stdout, CloudWatch, Workers
-logs): time, rule id, observed or blocked, method, the path **without its query**, and the client IP. Never headers,
+logs): time, rule id, observed or blocked, method, the path **without its query or `;` path parameters**, and the client IP. Never headers,
 never bodies. Nothing is sent anywhere: the lines stay in your own logs. `XDEFEND_LOG=off` (proxy and the Python
 function wrappers) or `log: false` (`log=False` in Python) turns them off. The Go function wrappers write no line yet:
 pass your own guard built with `OnEvent` to see matches. One exception, opt-in: an [agent honeytoken](#agent-honeytokens-fake-ai-model-api-keys-proxy-only-off-by-default)

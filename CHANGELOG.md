@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Front door, every wrapper's match log line (Node: proxy, auth, AWS Lambda, Google Cloud, Azure, Cloudflare; Python:
+  Cloud Functions, Azure Functions): the logged path is now cut like the guard's `reportPath`: query and fragment
+  removed and each segment cut at its first raw or encoded `;`, so `/a;token=S3CR3T/.env?api_key=K3Y` logs `/a/.env`.
+  A path parameter or query value no longer reaches stdout or Cloud Logging (automated review, sensitive data in logs).
 - Front door, Python function wrappers (Cloud Functions, Azure Functions): each match is now logged as one JSON line on
   stdout, the same fields as the Node wrappers (time, observed or blocked, rule, method, path without its query, client
   IP); `log=False` or `XDEFEND_LOG=off` turns it off, your own `on_event` replaces it. Found on a real Cloud Function,
