@@ -363,6 +363,21 @@ test("finding 2: a report-only content view never hides a later view's hard refu
   assert.equal(d.respond?.status, 403);
 });
 
+test("per-route opt-in refusal fires across passes: a never-markup hit on an opted-in route is 403 even when it is only in a LATER view", async () => {
+  // on an opted-in route a stored-script hit is HARD (soft=false), so every view gets a full decide and the refusal is
+  // never skipped by the slam-only later-view scan. Proves the opt-in is fully wired, not only in the first/ full pass.
+  const g = createLiveGuard({ mode: "block", hints: false, xssStoredRefuseRoutes: ["/api/notes"] });
+  const views = [{ title: "ordinary" }, { name: "<script>x</script>" }]; // the hit is only in view 2
+  const info = { method: "POST", url: "/api/notes", headers: {}, ip: "203.0.113.9", body: views[0] };
+  const d = await decideViews(g, info, views, { inspectBody: true, maxBody: MAX_BODY });
+  assert.equal(d.respond?.status, 403, "the opt-in refusal fires on the later view");
+  assert.equal(d.rule, "xss.stored-script");
+  // and a non-opted route only reports (report-only default), even multi-view
+  const g2 = createLiveGuard({ mode: "block", hints: false });
+  const d2 = await decideViews(g2, { ...info, url: "/api/other", body: views[0] }, views, { inspectBody: true, maxBody: MAX_BODY });
+  assert.equal(d2.respond, null, "a non-opted route reports, never refuses");
+});
+
 test("finding 10: a two-view body reports the same content hit ONCE, not once per view (de-dupe)", async () => {
   const events = [];
   const g = createLiveGuard({ mode: "block", hints: false, rateLimit: false, onEvent: (e) => events.push(e) });

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- `xss.stored-script`: a stored `<script>` in a never-markup field (`title`, `name`, `author`, `address`, `page_title`,
+  `email`, `phone`, …) now REPORTS by default instead of refusing. A title or name may legitimately mention `<script>`
+  (for example "Why does `<script async>` block rendering?"), so refusing it was a false alarm. Refusing such a field is
+  now a per-route opt-in: list the routes that never take any HTML in `xssStoredRefuseRoutes`, and a stored-script hit on
+  those paths is refused (403 in block mode) as before. Content fields (`body`, `html`, …) were always report-only and
+  are unchanged. The report (telemetry) still fires for every field.
+- `money.negative-amount`: fewer false alarms on ordinary list and shop requests. A money name used as a sort or filter
+  bound (`?sort[price]=-1`, `?filter[total]=-5`, `?min.price=-1`) is no longer read as a negative quantity, and a new
+  money name (`tip`, `gratuity`, seat counts) fires only when the whole value is a number, so free text such as
+  `{"tip":"- 1 cup flour"}` no longer fires. A real negative quantity still fires, nested or indexed included
+  (`?items[0][quantity]=-5`, `{"tip":-5}`).
 - Docs: the quick start examples (JavaScript, Go, Java, Rust) log `reportPath` when it is set. They logged the decoded
   path, which can hold a path parameter such as `;token=...`. If you copied one of them, change that line in your app too.
 - Docs: README and SECURITY.md list the official sources (registries, container image, repository). SECURITY.md says how to

@@ -44,7 +44,7 @@ fn rule_test(id: &str) -> Option<fn(&Ctx) -> bool> {
         "xss.stored-script" => |c| stored_script_scan(c).0,
         "authz.jwt-alg-none" => jwt_alg_none,
         "encoding.overlong" => |c| c.malformed,
-        "money.negative-amount" => |c| pat().money_negative_body.is_match(&c.body) || money_neg_query(c),
+        "money.negative-amount" => |c| pat().money_negative_body.is_match(&c.body) || pat().money_negative_body_strict.is_match(&c.body) || money_neg_query(c),
         "probe.scanner-ua" => |c| pat().scanner_ua.is_match(c.header("user-agent")),
         _ => return None,
     };
@@ -81,41 +81,93 @@ fn money_field_set() -> &'static std::collections::HashSet<String> {
     S.get_or_init(|| spec().money_fields.iter().cloned().collect())
 }
 
-/// whether a query value is a negative number: '-', then ASCII whitespace, then an ASCII digit (the JS `^-\s*[0-9]`).
-fn is_neg_value(v: &str) -> bool {
-    let mut it = v.chars();
-    if it.next() != Some('-') {
-        return false;
-    }
-    for ch in it {
-        if ch.is_whitespace() {
-            continue;
-        }
-        return ch.is_ascii_digit();
-    }
-    false
+// the portable whitespace class (scripts/export-rules.mjs JS_WS): matches JS \s EXACTLY, so the value tests catch a
+// no-break space between the minus and the digit, and never Rust's extra Unicode whitespace members (e.g. U+0085).
+const MONEY_WS: &str = r"[\t\n\x0b\x0c\r \x{00a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}\x{feff}]";
+fn money_re(parts: &[&str]) -> regex::Regex {
+    regex::Regex::new(&parts.concat()).unwrap()
+}
+fn money_neg_prefix() -> &'static regex::Regex {
+    static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    R.get_or_init(|| money_re(&["^-", MONEY_WS, "*[0-9]"]))
+}
+fn money_neg_whole() -> &'static regex::Regex {
+    static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    R.get_or_init(|| money_re(&["^-", MONEY_WS, "*[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?", MONEY_WS, "*$"]))
+}
+fn money_neg_one() -> &'static regex::Regex {
+    static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    R.get_or_init(|| money_re(&["^-", MONEY_WS, r"*0*1(?:\.0+)?", MONEY_WS, "*$"]))
+}
+fn str_set(xs: &[String]) -> std::collections::HashSet<String> {
+    xs.iter().cloned().collect()
+}
+fn new_money_set() -> &'static std::collections::HashSet<String> {
+    static S: std::sync::OnceLock<std::collections::HashSet<String>> = std::sync::OnceLock::new();
+    S.get_or_init(|| str_set(&spec().new_money_fields))
+}
+fn money_bound_parents() -> &'static std::collections::HashSet<String> {
+    static S: std::sync::OnceLock<std::collections::HashSet<String>> = std::sync::OnceLock::new();
+    S.get_or_init(|| str_set(&spec().money_bound_parents))
+}
+fn money_order_sortable() -> &'static std::collections::HashSet<String> {
+    static S: std::sync::OnceLock<std::collections::HashSet<String>> = std::sync::OnceLock::new();
+    S.get_or_init(|| str_set(&spec().money_order_sortable))
 }
 
-/// The negative-money QUERY detection by parameter iteration (no regex over the key, so no backtracking and no
-/// separator blind spot): for each query param whose value is a negative number, split the key on '[' ']' '.', take
-/// the last non-empty non-numeric segment (array indices like items[0] are numeric, skipped), and fire when that whole
-/// segment (ASCII-lower) is a money field. Fires if ANY param qualifies.
+/// The negative-money QUERY detection by parameter iteration (no backtracking, no separator blind spot). The LEAF is
+/// the last non-empty non-numeric key segment; the DIRECT parent is the nearest non-empty segment before it. Fire when
+/// the leaf (ASCII-lower) is a money field AND its value passes that name's test (NEW: the whole value is a negative
+/// number; ORIGINAL: it begins with one) — UNLESS the leaf sits directly under a NAMED sort/filter/range bound parent
+/// (for 'order' only a sortable leaf at value -1). A numeric index directly before the leaf (items[0][quantity]=-5,
+/// order[0][quantity]=-1) is a real quantity and FIRES.
 fn money_neg_query(c: &Ctx) -> bool {
     let fields = money_field_set();
     for p in &c.params {
-        match &p.v {
-            Some(v) if is_neg_value(v) => {}
-            _ => continue,
-        }
-        for s in p.k.rsplit(['[', ']', '.']) {
+        let v = match &p.v {
+            Some(v) => v,
+            None => continue,
+        };
+        let segs: Vec<&str> = p.k.split(['[', ']', '.']).collect();
+        let mut leaf_idx: Option<usize> = None;
+        for i in (0..segs.len()).rev() {
+            let s = segs[i];
             if s.is_empty() || s.bytes().all(|b| b.is_ascii_digit()) {
-                continue; // empty or an array index: not the field name
+                continue;
             }
-            if fields.contains(&s.to_ascii_lowercase()) {
-                return true;
-            }
-            break; // this param's last named segment is not a money field; try the next param
+            leaf_idx = Some(i);
+            break;
         }
+        let Some(li) = leaf_idx else { continue };
+        let name = segs[li].to_ascii_lowercase();
+        if !fields.contains(&name) {
+            continue;
+        }
+        let test = if new_money_set().contains(&name) { money_neg_whole() } else { money_neg_prefix() };
+        if !test.is_match(v) {
+            continue;
+        }
+        let mut parent: Option<&str> = None;
+        for s in segs[..li].iter().rev() {
+            if !s.is_empty() {
+                parent = Some(s);
+                break;
+            }
+        }
+        if let Some(par) = parent {
+            if !par.bytes().all(|b| b.is_ascii_digit()) {
+                let pl = par.to_ascii_lowercase();
+                if money_bound_parents().contains(&pl) {
+                    if pl != "order" {
+                        continue; // a sort/filter/range bound
+                    }
+                    if money_order_sortable().contains(&name) && money_neg_one().is_match(v) {
+                        continue; // order[price]=-1 is a sort direction
+                    }
+                }
+            }
+        }
+        return true;
     }
     false
 }
@@ -605,8 +657,9 @@ fn stored_script_scan(c: &Ctx) -> (bool, bool) {
 /// the hit is REPORT-only (a content field, not a never-markup key, and not an opted-in route): it yields to any later
 /// hard rule and is never refused.
 fn stored_script_soft(c: &Ctx) -> bool {
-    let (fired, refuse) = stored_script_scan(c);
-    fired && !refuse && !c.xss_refuse_route
+    // report-only by DEFAULT for every key (a title/name may mention <script>); refusing is the per-route opt-in only.
+    let (fired, _refuse) = stored_script_scan(c);
+    fired && !c.xss_refuse_route
 }
 
 fn xss_unit(s: &str) -> bool {

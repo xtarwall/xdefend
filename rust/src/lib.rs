@@ -1847,9 +1847,9 @@ mod guard_misses_views_tests {
         for i in 0..40u32 {
             let g1 = g.clone();
             hs.push(thread::spawn(move || {
-                // never-markup refusal: a <script> under "name" is refused (hard), expect 403 xss.stored-script
-                let d = g1.decide(&views_info(&format!("198.{}.100.1", i % 200 + 1), vec![doc(r#"{"name":"<script>x</script>"}"#)]));
-                assert_eq!(d.rule.as_deref(), Some("xss.stored-script"));
+                // hard refusal: an SSRF to the metadata host is refused (hard), expect 403 ssrf.metadata-host
+                let d = g1.decide(&views_info(&format!("198.{}.100.1", i % 200 + 1), vec![doc(r#"{"u":"http://169.254.169.254/latest/meta-data/"}"#)]));
+                assert_eq!(d.rule.as_deref(), Some("ssrf.metadata-host"));
                 assert_eq!(d.respond.map(|r| r.status), Some(403));
             }));
             let g2 = g.clone();
