@@ -69,8 +69,8 @@ class GuardMissesViewsTest {
         for (int i = 0; i < n; i++) {
             final int k = i;
             ts.add(new Thread(() -> {
-                Decision d = decideViews(g, "198." + (k % 200 + 1) + ".100.1", List.of(doc("{\"name\":\"<script>x</script>\"}")));
-                if (d.respond() == null || d.respond().status() != 403 || !"xss.stored-script".equals(d.rule())) {
+                Decision d = decideViews(g, "198." + (k % 200 + 1) + ".100.1", List.of(doc("{\"u\":\"http://169.254.169.254/latest/meta-data/\"}")));
+                if (d.respond() == null || d.respond().status() != 403 || !"ssrf.metadata-host".equals(d.rule())) {
                     leak.compareAndSet(null, "refusal leaked: rule=" + d.rule() + " respond=" + d.respond());
                 }
             }));

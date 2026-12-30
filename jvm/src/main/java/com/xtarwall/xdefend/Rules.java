@@ -24,7 +24,7 @@ final class Rules {
     static final class Pats {
         Pattern sqliTautology, sqliUnionSelect, sqliStackedQuery, sqliTimeDelay, xssScriptOrJsUrl, bearerPrefix, jwtAlgNone,
                 storedScript, xssContentKey, xssNeverMarkupKey,
-                moneyNegativeBody, scannerUa, traversal, overlong, metadataNameText, metadataLiteral,
+                moneyNegativeBody, moneyNegativeBodyStrict, scannerUa, traversal, overlong, metadataNameText, metadataLiteral,
                 urlStart, authorityEnd, slashlessEnd, hostParseHint, nonAscii, portTail, wsRun, jsonEscape, ipToken, keyFile,
                 handler, backstop;
     }
@@ -61,6 +61,16 @@ final class Rules {
     // the field names a web app only ever sends non-negative (money and counts); read whole and ASCII-lower. BOTH the
     // body and the query detection use it, so they cannot drift.
     static final Set<String> MONEY_FIELDS = new HashSet<>();
+    static final Set<String> NEW_MONEY = new HashSet<>();
+    static final Set<String> MONEY_BOUND_PARENTS = new HashSet<>();
+    static final Set<String> MONEY_ORDER_SORTABLE = new HashSet<>();
+    // the portable whitespace class (scripts/export-rules.mjs JS_WS): matches JS \s EXACTLY (RE2J \s and Java
+    // Character.isWhitespace are ASCII / exclude U+00A0, so they would miss a no-break space — F6).
+    private static final String MONEY_WS =
+            "[\\t\\n\\x0b\\f\\r \\x{00a0}\\x{1680}\\x{2000}-\\x{200a}\\x{2028}\\x{2029}\\x{202f}\\x{205f}\\x{3000}\\x{feff}]";
+    private static final Pattern MONEY_NEG_PREFIX = Pattern.compile("^-" + MONEY_WS + "*[0-9]");
+    private static final Pattern MONEY_NEG_NEW = Pattern.compile("^" + MONEY_WS + "*-[0-9]");
+    private static final Pattern MONEY_NEG_ONE = Pattern.compile("^-" + MONEY_WS + "*0*1(?:\\.0+)?" + MONEY_WS + "*$");
     static final int JWT_HEADER_MAX, URL_PARSE_MAX, SLASHLESS_MAX, MAX_BODY_DEFAULT, MAX_BODY_CAP, PATH_MAX, QUERY_MAX;
 
     static {
@@ -75,6 +85,7 @@ final class Rules {
         pat.bearerPrefix = compile("bearerPrefix", false);
         pat.jwtAlgNone = compile("jwtAlgNone", false);
         pat.moneyNegativeBody = compile("moneyNegativeBody", false);
+        pat.moneyNegativeBodyStrict = compile("moneyNegativeBodyStrict", false);
         pat.scannerUa = compile("scannerUa", false);
         pat.traversal = compile("traversal", false);
         pat.overlong = compile("overlong", false);
@@ -104,6 +115,9 @@ final class Rules {
         Hosts.init(Spec.at("constants"));
         for (String s : Spec.strings(Spec.at("constants").get("dotSegmentOk"))) DOT_SEGMENT_OK.add(s);
         for (String s : Spec.strings(Spec.at("constants").get("moneyFields"))) MONEY_FIELDS.add(s);
+        for (String s : Spec.strings(Spec.at("constants").get("newMoneyFields"))) NEW_MONEY.add(s);
+        for (String s : Spec.strings(Spec.at("constants").get("moneyBoundParents"))) MONEY_BOUND_PARENTS.add(s);
+        for (String s : Spec.strings(Spec.at("constants").get("moneyOrderSortable"))) MONEY_ORDER_SORTABLE.add(s);
         Map<String, Predicate<Ctx>> tests = tests();
         Map<String, Predicate<Ctx>> softs = softs();
         List<Js.JsObject> rs = new ArrayList<>();
@@ -518,7 +532,7 @@ final class Rules {
         t.put("xss.stored-script", c -> storedScriptScan(c)[0]);
         t.put("authz.jwt-alg-none", Rules::jwtAlgNone);
         t.put("encoding.overlong", c -> c.malformed);
-        t.put("money.negative-amount", c -> find(pat.moneyNegativeBody, c.body) || moneyNegativeQueryHit(c));
+        t.put("money.negative-amount", c -> find(pat.moneyNegativeBody, c.body) || find(pat.moneyNegativeBodyStrict, c.body) || moneyNegativeQueryHit(c));
         t.put("probe.scanner-ua", c -> find(pat.scannerUa, c.header("user-agent")));
         return t;
     }
@@ -591,8 +605,9 @@ final class Rules {
 
     /** the hit is REPORT-only (a content field, not a never-markup key, and not an opted-in route). */
     static boolean storedScriptSoft(Ctx c) {
+        // report-only by DEFAULT for every key (a title/name may mention <script>); refusing is the per-route opt-in only.
         boolean[] s = storedScriptScan(c);
-        return s[0] && !s[1] && !c.xssRefuseRoute;
+        return s[0] && !c.xssRefuseRoute;
     }
 
     /**
@@ -605,25 +620,34 @@ final class Rules {
     static boolean moneyNegativeQueryHit(Ctx c) {
         for (String[] p : c.params) {
             String v = p[1];
-            if (v == null || !negValue(v)) continue;
+            if (v == null) continue;
             String[] segs = p[0].split("[\\[\\].]", -1);
+            int leafIdx = -1;
             for (int i = segs.length - 1; i >= 0; i--) {
-                String s = segs[i];
-                if (s.isEmpty() || allAsciiDigits(s)) continue;
-                if (MONEY_FIELDS.contains(asciiLower(s))) return true;
-                break; // this param's last named segment is not a money field; try the next param
+                if (segs[i].isEmpty() || allAsciiDigits(segs[i])) continue;
+                leafIdx = i;
+                break;
             }
+            if (leafIdx < 0) continue;
+            String name = asciiLower(segs[leafIdx]);
+            if (!MONEY_FIELDS.contains(name)) continue;
+            Pattern test = NEW_MONEY.contains(name) ? MONEY_NEG_NEW : MONEY_NEG_PREFIX;
+            if (!find(test, v)) continue;
+            // the DIRECT parent is the nearest non-empty segment before the leaf (a numeric index counts: not a bound)
+            String parent = null;
+            for (int i = leafIdx - 1; i >= 0; i--) {
+                if (!segs[i].isEmpty()) { parent = segs[i]; break; }
+            }
+            if (parent != null && !allAsciiDigits(parent)) {
+                String pl = asciiLower(parent);
+                if (MONEY_BOUND_PARENTS.contains(pl)) {
+                    if (!pl.equals("order")) continue; // a sort/filter/range bound
+                    if (MONEY_ORDER_SORTABLE.contains(name) && find(MONEY_NEG_ONE, v)) continue; // order[price]=-1
+                }
+            }
+            return true;
         }
         return false;
-    }
-
-    /** a negative number: '-', then whitespace, then an ASCII digit (the JS {@code ^-\s*[0-9]}). */
-    private static boolean negValue(String v) {
-        int n = v.length();
-        if (n == 0 || v.charAt(0) != '-') return false;
-        int i = 1;
-        while (i < n && Character.isWhitespace(v.charAt(i))) i++;
-        return i < n && v.charAt(i) >= '0' && v.charAt(i) <= '9';
     }
 
     private static boolean allAsciiDigits(String s) {
