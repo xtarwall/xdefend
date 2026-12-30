@@ -62,7 +62,7 @@ export function createOriginWorker(opts = {}) {
         onEvent: (ev) => {
           if (!log || ev?.type !== "response_tripwire") return;
           const action = ev.action === "blocked" ? "blocked" : ev.action === "observed" ? "observed" : "not_scannable";
-          try { log({ t: new Date().toISOString(), xdefend: action, rule: "response.tripwire", ...(ev.reason ? { reason: ev.reason } : {}), status: action === "blocked" ? 403 : null, method: String(ev.method || "").slice(0, 16), path: ev.path, ip: ev.ip ?? null, markers: Number(ev.ref) || 0 }); } catch { /* fail open */ }
+          try { log({ t: new Date().toISOString(), xdefend: action, rule: "response.tripwire", ...(ev.reason ? { reason: ev.reason } : {}), status: action === "blocked" ? 403 : null, method: String(ev.method || "").slice(0, 16), path: logPathOf(ev.reportPath ?? ev.path), ip: ev.ip ?? null, markers: Number(ev.ref) || 0 }); } catch { /* fail open */ }
         } }).worker((request) => tripForward(request, mode === "block"));
       const tripForward = async (request, blocking) => {
         const r = await forward(request, new URL(request.url));

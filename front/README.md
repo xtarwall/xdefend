@@ -40,9 +40,11 @@ and decoys, in your own process or container, under your control. Run both.
 ## What every piece logs
 
 In observe mode nothing is blocked, so each piece writes **one JSON line per rule match** (stdout, CloudWatch, Workers
-logs): time, rule id, observed or blocked, method, the path **without its query**, and the client IP. Never headers,
-never bodies. Nothing is sent anywhere: the lines stay in your own logs. `XDEFEND_LOG=off` (proxy) or `log: false`
-turns them off. One exception, opt-in: an [agent honeytoken](#agent-honeytokens-fake-ai-model-api-keys-proxy-only-off-by-default)
+logs): time, rule id, observed or blocked, method, the path **without its query or `;` path parameters**, and the client IP. Never headers,
+never bodies. Nothing is sent anywhere: the lines stay in your own logs. `XDEFEND_LOG=off` (proxy and the Python
+function wrappers) or `log: false` (`log=False` in Python) turns them off. The Go function wrappers write no line yet:
+pass options with your own `OnEvent` to see matches, and log `ev.ReportPath` when it is set (`ev.Path` is the decoded path
+and can hold a `;` path parameter). One exception, opt-in: an [agent honeytoken](#agent-honeytokens-fake-ai-model-api-keys-proxy-only-off-by-default)
 hit is answered `401` in observe mode too, and its `decoy_hit` line carries header names and the values of client and
 SDK headers (never a credential).
 
@@ -414,12 +416,33 @@ hold the guard (its code limit is far below `guard.js` + `rules.js`).
 [`gcp/cloudrun-sidecar.example.yaml`](gcp/cloudrun-sidecar.example.yaml). The same image runs on GKE (a sidecar
 container in the pod, or a separate Deployment in front of the Service) and on Compute Engine.
 
-**Cloud Functions / Cloud Run functions (Node.js):**
+**Cloud Functions / Cloud Run functions (Node.js):** `front/gcp/index.js` is not in the npm package yet: take it from
+this repository (the tag of the version you install). It imports `../shared.js` and `../traps.js`, so keep the
+folder shape below; those two and `traps-core.js` are in the package already, at
+`node_modules/@xtarwall/xdefend/front/`. The adapter is an ES module: set `"type": "module"`.
+
+```text
+index.js            your function (below)
+package.json        { "type": "module", "main": "index.js", "dependencies": { "@xtarwall/xdefend": "<version>" } }
+front/gcp/index.js  from this repository
+front/shared.js     cp node_modules/@xtarwall/xdefend/front/{shared,traps,traps-core}.js front/
+front/traps.js
+front/traps-core.js
+```
 
 ```js
 import { withXDefend } from "./front/gcp/index.js";
 export const api = withXDefend((req, res) => { res.send("hello"); }, { mode: "block" });
 ```
+
+```sh
+gcloud functions deploy my-api --gen2 --region=us-central1 --runtime=nodejs22 --source=. --entry-point=api --trigger-http
+curl -i "$URL/?file=../../../../etc/passwd"      # 403; one {"xdefend":"blocked","rule":"traversal.parent-dir",...} line in the logs
+```
+
+Checked on a real Cloud Function (gen2, us-central1, Node 22 and Python 3.12) on 30 Dec 2026: a normal request `200`,
+`?file=../../../../etc/passwd`, a `UNION SELECT` query and a cloud-metadata URL in a JSON body `403`, and the logged
+`ip` was the caller's real address even with a forged `X-Forwarded-For`.
 
 The functions framework parses JSON bodies into `req.body` (decoded per its charset and `Content-Encoding`); the rules
 read that, or `req.rawBody` for other types. Options as on the proxy: `inspectBody`, `maxBody`, `oversizeBody`,
@@ -450,7 +473,8 @@ is put back; client forwarding headers are removed (X-Forwarded-Proto kept) and 
 IP the guard used. Mode from `XDEFEND_MODE`, rules off from `XDEFEND_DISABLE`.
 
 ```python
-# Google Cloud Functions (Python): pip install xdefend functions-framework; copy front/python/xdefend_gcp.py and _xdefend_front.py
+# Google Cloud Functions (Python): requirements.txt = xdefend + functions-framework; copy front/python/xdefend_gcp.py and _xdefend_front.py next to main.py
+# each match is one JSON line on stdout (Cloud Logging shows it as a structured entry); log=False or XDEFEND_LOG=off turns it off
 import functions_framework
 from xdefend_gcp import with_xdefend
 

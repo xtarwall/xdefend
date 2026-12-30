@@ -1,8 +1,11 @@
 """Shared by xdefend_gcp.py and xdefend_azure.py (copy this file next to the one you use). Runs the xdefend package's
 own WSGI middleware on the request's WSGI environ (the same body policy, rules and decoys as every Python adapter) and
 reports whether it passed; never raises (fails open, as every XDefend guard does)."""
+import json
 import os
+import re
 import sys
+import time
 
 from xdefend import create_guard
 
@@ -18,8 +21,44 @@ def env_key(name):
     return "HTTP_" + name.upper().replace("-", "_")
 
 
+_RAW_PARAM = re.compile(r";|%(?:25)*3b", re.I)
+_NONPRINT = re.compile(r"[^!-~]")
+
+
+def log_path(event):
+    """the path a log line may carry: the guard's reportPath when it supplies one (cut from the raw target), else the
+    event path; either way query and fragment cut, each segment cut at its first raw or encoded ';', printable ASCII,
+    at most 512 characters ('/a;token=S3CR3T/.env?api_key=K3Y' logs '/a/.env'; front/shared.js logPath)"""
+    p = event.get("reportPath")
+    if not isinstance(p, str):
+        # the decoded path: an encoded '/' inside a parameter is already a '/', so everything from the first ';' is cut
+        p = event.get("path")
+        p = p.split(";", 1)[0] if isinstance(p, str) else "/"
+    p = re.split(r"[?#]", p, 1)[0][:8192]
+    p = "/".join(seg[:m.start()] if m else seg for seg, m in ((s, _RAW_PARAM.search(s)) for s in p.split("/")))
+    return _NONPRINT.sub("", p)[:512] or "/"
+
+
+def json_log(event):
+    """one JSON line per security event on stdout (Cloud Logging / Azure Monitor pick it up), the same fields as the Node
+    wrappers' line: time, observed or blocked, rule, method, the path without its query or ';params' (log_path), client
+    IP. Never headers, never bodies, never the user-agent."""
+    try:
+        t = event.get("timestamp")
+        t = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t / 1000)) + ".%03dZ" % (int(t) % 1000) if isinstance(t, (int, float)) else None
+        rec = {"t": t, "xdefend": event.get("action"), "rule": event.get("ruleId") or event.get("type"),
+               "method": event.get("method"), "path": log_path(event), "ip": event.get("ip")}
+        sys.stdout.write(json.dumps(rec, separators=(",", ":")) + "\n")
+        sys.stdout.flush()
+    except Exception:  # never into the request path
+        pass
+
+
 def build_guard(guard, mode, env, guard_options):
-    """the guard: yours, or one from XDEFEND_MODE / XDEFEND_DISABLE (hints off: a function has no console)"""
+    """the guard: yours, or one from XDEFEND_MODE / XDEFEND_DISABLE (hints off: a function has no console). Each match
+    is logged as one JSON line on stdout (json_log) unless log=False, XDEFEND_LOG=off or your own on_event is passed."""
+    guard_options = dict(guard_options)
+    log = guard_options.pop("log", None)
     for name in ("response_tripwire", "responseTripwire"):
         if guard_options.get(name) not in (None, False):
             raise ValueError("xdefend: the function wrappers refuse %s: they never see the response as it is sent "
@@ -33,6 +72,9 @@ def build_guard(guard, mode, env, guard_options):
         m = "observe"
     opts = {"disable": [s.strip() for s in (env.get("XDEFEND_DISABLE") or "").split(",") if s.strip()], "hints": False}
     opts.update(guard_options)
+    if "on_event" not in opts and "onEvent" not in opts and log is not False \
+            and (env.get("XDEFEND_LOG") or "").strip().lower() != "off":
+        opts["on_event"] = log if callable(log) else json_log
     return create_guard(mode=m, **opts)
 
 
