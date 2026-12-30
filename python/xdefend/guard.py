@@ -596,7 +596,8 @@ class Guard(object):
                  "strict_uploads", "strictUploads", "fail_closed_unknown_length", "failClosedUnknownLength", "hints", "now", "on_error", "onError",
                  "on_event", "onEvent", "deny_list", "denyList", "identity_of", "identityOf", "identity_timeout_ms", "identityTimeoutMs", "event_identity", "eventIdentity",
                  "response_tripwire", "responseTripwire", "contain", "trap", "reporter",
-                 "identity_list", "identityList", "quarantine", "quarantine_identity", "quarantineIdentity"}
+                 "identity_list", "identityList", "quarantine", "quarantine_identity", "quarantineIdentity",
+                 "xss_stored_refuse_routes", "xssStoredRefuseRoutes"}
         unknown = [k for k in o if k not in known]
         if unknown:
             raise TypeError("xdefend: unknown option(s): " + ", ".join(sorted(unknown)))
