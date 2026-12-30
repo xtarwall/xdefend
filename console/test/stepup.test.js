@@ -49,7 +49,10 @@ test("gate: fails CLOSED in block mode on a store error or timeout; one grant id
   assert.equal(((await bad.check(req("/api/export", { [STEPUP_HEADER]: tok }), EXPORT))).reason, "store_error");
   const slow = createStepUpGate({ app: "shop", enabled: true, mode: "block", secret, identify, storeTimeoutMs: 50, store: { spend: () => new Promise(() => {}) }, onError: () => {} });
   const tok2 = slow.issue({ identity: "u:alice", action: EXPORT, scope: slow.scopeOf(req("/api/export")) }).token;
-  assert.equal(((await slow.check(req("/api/export", { [STEPUP_HEADER]: tok2 }), EXPORT))).reason, "store_error");
+  // the timeout never keeps an app alive by itself; an app has its server for that, this test has a timer
+  const alive = setTimeout(() => {}, 5_000);
+  try { assert.equal(((await slow.check(req("/api/export", { [STEPUP_HEADER]: tok2 }), EXPORT))).reason, "store_error"); }
+  finally { clearTimeout(alive); }
   const shared = createMemoryGrantStore();
   const g1 = createStepUpGate({ app: "shop", enabled: true, mode: "block", secret, identify, store: shared });
   const g2 = createStepUpGate({ app: "shop", enabled: true, mode: "block", secret, identify, store: shared });
