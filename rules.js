@@ -117,7 +117,7 @@ export const RULES = [
   // ---- business logic (money): parsed bodies and the query
   {
     id: "money.negative-amount", family: "business-logic",
-    title: "a negative amount, price, quantity or total (disable it if your API takes signed adjustments)",
+    title: "a negative amount, price, quantity, total, tip or seat count (disable it if your API takes signed adjustments)",
     test: (c) => P.moneyNegativeBody.test(c.body)
       || P.moneyNegativeQuery.test(c.query),
   },
@@ -509,8 +509,17 @@ const P = {
   // the value, or any element of a flat array value (a repeated form key: Django's QueryDict and Starlette's FormData
   // hand the app the LAST one, so amount=10&amount=-5 is -5 there). Array elements are whole JSON strings or bare
   // tokens, so a "]" or "," inside a string never ends the scan early, and no element can be read two ways (linear).
-  moneyNegativeBody: /"(?:amount|price|unit_?price|unitPrice|quantity|qty|total|subtotal)"\s*:\s*(?:\[\s*(?:(?:"(?:[^"\\]|\\[\s\S])*"|[^"\[\]{},\s]+)\s*,\s*)*)?"?-\s*\d/i,
-  moneyNegativeQuery: /(?:^|&)(?:amount|price|quantity|qty|total)=-\s*\d/i,
+  // The field names are the ones a web app only ever sends non-negative (money and counts): a negative there is an
+  // attack, not a signed adjustment (an API that posts signed deltas uses its own names — delta, adjustment, change,
+  // and the like, which are NOT listed, so they never fire). The name must be the whole JSON key (the closing '"'
+  // follows it), so "tip_adjustment" or "seat_delta" never matches "tip" or "seats". A key in the text runs over a body
+  // nested to any depth and over arrays of objects (the body is one stringified JSON text), so order[tip] and
+  // items[].quantity are read where they sit.
+  moneyNegativeBody: /"(?:amount|price|unit_?price|unitPrice|quantity|qty|total|subtotal|tip|gratuity|seats|seat_?count)"\s*:\s*(?:\[\s*(?:(?:"(?:[^"\\]|\\[\s\S])*"|[^"\[\]{},\s]+)\s*,\s*)*)?"?-\s*\d/i,
+  // the query form reads the same names, as a bare key (tip=-5), an array append (seats[]=-2) or a bracket path whose
+  // LAST segment is the name (order[tip]=-5, items[0][quantity]=-2): an optional container prefix ending in '[', the
+  // name, an optional ']' and any further [..] index/append segments, then the negative value.
+  moneyNegativeQuery: /(?:^|&)(?:[^&=]*\[)?(?:amount|price|quantity|qty|total|subtotal|tip|gratuity|seats|seat_?count)\]?(?:\[[^&=\]]*\])*=-\s*\d/i,
   scannerUa: /\b(?:sqlmap|nikto|nuclei|masscan|zgrab|wpscan|gobuster|dirbuster|ffuf)\b|nmap scripting engine/i,
 };
 export const PATTERNS = Object.freeze({
