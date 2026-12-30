@@ -13,6 +13,8 @@ switched on.
    the app to use the same computer again.
 5. Start it again with `CONTAIN_MODE=contain` and choose **Contain for 1 hour** in the console. Within seconds step 3 no longer
    returns the order for user 42. User 43 still gets it.
-6. Choose **Release**. User 42 is back within seconds.
+6. Optional: start it with `CONTAINED_FILE=/a/private/folder/contained.json` as well. Restart it while the console cannot be
+   reached: user 42 is still contained.
+7. Choose **Release**. User 42 is back within seconds.
 
 `x-demo-user` stands in for your sign-in. In a real app `identify` must return a user your app has verified.

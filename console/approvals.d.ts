@@ -9,7 +9,7 @@ export interface DangerousAction {
   /** default: every method (a GET rule covers HEAD) */
   methods?: string[];
 }
-export type HeldReason = "approval_required" | "refused" | "approval_used" | "approval_expired" | "approval_invalid" | "too_many_requests" | "no_identity" | "unreadable_request" | "store_error";
+export type HeldReason = "approval_required" | "refused" | "approval_used" | "approval_expired" | "approval_invalid" | "too_many_requests" | "no_identity" | "no_tenant" | "unreadable_request" | "store_error";
 export type ApprovalVerdict = { held: false; action: string | null; requestId?: string } | { held: true; status: 403; action: string | null; reason: HeldReason; requestId: string | null };
 export interface ApprovalsOptions {
   /** nothing happens unless this is true */
@@ -23,6 +23,9 @@ export interface ApprovalsOptions {
   app: string;
   dangerous?: DangerousAction[];
   identify: (req: any) => ApprovalIdentity | null | undefined;
+  /** the customer or workspace a request is for, when one app serves several: 1 to 100 characters, returned directly. The approver
+   *  sees it and an approval counts for that tenant only. Once set, block mode refuses a dangerous action that has none. */
+  tenant?: (req: any) => string | number | null | undefined;
   /** a short note for the approver (at most 200 characters), e.g. "Export 1,204 customers". It is sent to your console: leave personal data out. */
   describe?: (req: any, action: string) => string | null | undefined;
   /** true if your routes are case-sensitive */
@@ -40,7 +43,8 @@ export interface ApprovalsOptions {
 type Middleware = (req: any, res: any, next: (e?: unknown) => void) => void;
 export interface Approvals {
   readonly enabled: boolean;
-  /** holds the paths listed in dangerous; mount it after your sign-in check and your body parser */
+  /** holds the paths listed in dangerous; mount it after your sign-in check, your body parser and whatever rewrites addresses or
+   *  methods. A change to a dangerous address or method after it is refused in block mode (403, reason "rewritten"). */
   middleware(): Middleware;
   /** holds the one route it is mounted on, e.g. app.post("/customers/:id/delete", approvals.hold("customers.delete"), handler) */
   hold(action: string): Middleware;
@@ -50,7 +54,7 @@ export interface Approvals {
   drift(who: string | number | ApprovalIdentity, kind: "owner_scope_miss" | "canary" | "route" | "record"): void;
   /** the private tag the Approvals page shows for this user */
   tag(who: string | number | ApprovalIdentity): string | null;
-  /** the decision without a response, for other frameworks (Node requests, or { method, url, headers, body, httpVersionMajor }) */
+  /** the decision without a response, for other frameworks: call it once the address and the method are final (Node requests, or { method, url, headers, body, httpVersionMajor }) */
   check(req: any): Promise<ApprovalVerdict>;
 }
 export declare function createApprovals(opts: ApprovalsOptions): Approvals;
@@ -63,10 +67,12 @@ export interface StepUpGate {
   issue(a: { identity: string; action: string; scope: string; nowMs?: number }): { token: string; grantId: string; expiresAtMs: number };
   check(req: any): Promise<{ ok: true; action: string | null; observed?: string } | { ok: false; status: 403; action: string; reason: string; scope: string | null }>;
   scopeOf(req: any): string | null;
-  describeScope(req: any): { method: string; path: string; decodedPath: string; query: string; bodyDigest: string; scope: string } | null;
+  describeScope(req: any): { method: string; path: string; decodedPath: string; query: string; bodyDigest: string; host: string; tenant: string; scope: string } | null;
+  /** after req was let through: does this new address or method need an approval of its own? */
+  movedTo(req: any, to: { url: string; baseUrl?: string; method?: string }): boolean;
 }
 export declare function createStepUpGate(opts: { enabled?: boolean; /** required once enabled: this app and environment */ app?: string; mode?: "observe" | "block" | (() => unknown); secret?: Uint8Array; rules?: DangerousAction[]; ttlSeconds?: number; identify?: (req: any) => ApprovalIdentity | null | undefined;
-  scopeOf?: (req: any) => string | null; caseSensitive?: boolean; store?: GrantStore; storeTimeoutMs?: number; onEvidence?: (ev: any) => void; onError?: (e: unknown) => void; now?: () => number }): StepUpGate;
+  tenant?: (req: any) => string | number | null | undefined; scopeOf?: (req: any) => string | null; caseSensitive?: boolean; store?: GrantStore; storeTimeoutMs?: number; onEvidence?: (ev: any) => void; onError?: (e: unknown) => void; now?: () => number }): StepUpGate;
 export declare function createMemoryGrantStore(max?: number): GrantStore;
 export declare function createDriftCap(opts: { enabled?: boolean; secret?: Uint8Array; base?: number; windowMs?: number; shrink?: number; floor?: number; driftMemoryMs?: number; maxIdentities?: number;
   onEvidence?: (ev: any) => void; onError?: (e: unknown) => void; now?: () => number }): { enabled: boolean; drift(identity: string, kind: string): number; take(identity: string, n?: number): { ok: boolean; ceiling: number; remaining: number }; ceilingOf(identity: string): number };

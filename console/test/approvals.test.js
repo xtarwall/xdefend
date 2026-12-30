@@ -222,3 +222,78 @@ test("the read limit counts while the plan is not known yet; only a signed off s
   assert.deepEqual(await run((c) => { c.tamper = (r) => { r.sig = ""; r.text = r.text.replace(/"state":"\w+"/, '"state":"off"'); }; }), [200, 200, 200, 429, 429], "an unsigned off");
   assert.deepEqual(await run((c) => { c.plan = false; }), [200, 200, 200, 200, 200], "a signed off");
 });
+
+/** the parts of an Express router that matter here, step for step: how it reads the address (parseurl), enters a mount path and
+ *  leaves it again. layers: [mount path or null for a route, route path, handler]. */
+function router(...layers) {
+  const parse = (q) => { const url = q.url, was = q._parsedUrl; if (was && was._raw === url) return was; const i = url.indexOf("?"); return (q._parsedUrl = { pathname: url[0] === "/" ? (i < 0 ? url : url.slice(0, i)) : null, _raw: url }); };
+  return (q, r, done) => {
+    let i = 0, removed = "", slash = false; const parent = q.baseUrl || ""; q.baseUrl = parent;
+    const next = () => {
+      if (slash) { q.url = q.url.slice(1); slash = false; }
+      if (removed) { q.baseUrl = parent; q.url = removed + q.url; removed = ""; }
+      const path = parse(q).pathname; if (path === null) return done?.();
+      while (i < layers.length) {
+        const [mount, route, fn] = layers[i++];
+        if (route !== null ? path !== route : mount !== "" && path !== mount && !path.startsWith(`${mount}/`)) continue;
+        if (mount) { removed = mount; q.url = q.url.slice(mount.length); if (q.url[0] !== "/") { q.url = `/${q.url}`; slash = true; } q.baseUrl = parent + mount; }
+        return fn(q, r, next);
+      }
+      done?.();
+    };
+    next();
+  };
+}
+async function serve(t, a, ...layers) {
+  const reached = [], end = (name) => (_q, r) => { reached.push(name); r.setHeader("x-app", "1"); r.end(name); }, mw = a.middleware();
+  const handle = router(["", null, mw], ...layers.map(([m, p, f]) => [m, p, typeof f === "string" ? end(f) : f]), ["", null, end("404")]);
+  const server = createServer((q, r) => { q.user = { userId: 7 }; handle(q, r); });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r)); t.after(() => { server.closeAllConnections(); server.close(); });
+  return { reached, get: async (p, init) => { reached.length = 0; const r = await fetch(`http://127.0.0.1:${server.address().port}${p}`, init), text = await r.text(); return [r.status, r.status === 403 ? JSON.parse(text).reason : text]; } };
+}
+const to = (from, into) => ["", null, (q, _r, n) => { if (q.url.startsWith(from)) q.url = into + q.url.slice(from.length); n(); }];
+
+test("mounted before a rewrite: the final address is checked again, so the dangerous route is never reached unheld", async (t) => {
+  const c = fakeConsole(), said = [], a = app(c, { onStatus: (m) => said.push(m), dangerous: [...dangerous, { action: "items.delete", path: "/items", methods: ["DELETE"] }] });
+  const late = ["", null, async (q, _r, n) => { if (q.url.startsWith("/late")) { await tick(); q.url = q.url.slice(5); } n(); }], method = ["", null, (q, _r, n) => { q.method = q.headers["x-http-method-override"] ?? q.method; n(); }];
+  const ran = [], end = (name) => (_q, r) => { ran.push(name); r.end(name); }, inner = router([null, "/export", end("EXPORT")], [null, "/users", end("users")]), v1 = router([null, "/api/export", end("v1")]);
+  const s = await serve(t, a, to("/go/", "/api/"), to("/pre/", "/"), late, method, [null, "/alias", (q, _r, n) => { q.url = "/api/export"; n(); }], ["/v1", null, v1], ["/api", null, inner], [null, "/items", "items"]);
+  for (const p of ["/go/export", "/pre/api/export", "/late/api/export", "/alias", "/go/export?all=1"]) { assert.deepEqual(await s.get(p), [403, "rewritten"], p); assert.deepEqual(ran, [], p); }
+  assert.deepEqual(await s.get("/items", { method: "POST", headers: { "x-http-method-override": "DELETE" } }), [403, "rewritten"]);
+  assert.equal(said.length, 1); assert.match(said[0], /Mount approvals after whatever rewrites/);
+  assert.equal((await s.get("/api/export"))[1], "approval_required"); c.rows.at(-1).status = "approved"; await new Promise((r) => setTimeout(r, 2_050));
+  assert.deepEqual(await s.get("/api/export"), [200, "EXPORT"], "asked for by its real address it can be approved");
+  // nothing else changes: a router's own mount path is no rewrite, nor is a rewrite to an ordinary address
+  for (const [p, want] of [["/v1/api/export", "v1"], ["/go/users", "users"], ["/items", "items"], ["/nothing", "404"]]) assert.deepEqual(await s.get(p), [200, want], p);
+});
+
+test("a later rewrite in observe mode, or when the console said the plan is off, changes nothing", async (t) => {
+  for (const plan of [true, false]) {
+    const c = fakeConsole(), said = []; c.plan = plan;
+    const a = app(c, { mode: plan ? "observe" : "block", onStatus: (m) => said.push(m) }), s = await serve(t, a, to("/go/", "/api/"), to("/pre/", "/"), [null, "/api/export", "EXPORT"]);
+    if (!plan) await s.get("/api/export");   // the first signed word
+    for (const p of ["/go/export", "/pre/api/export"]) assert.deepEqual(await s.get(p), [200, "EXPORT"], p);
+    assert.match(said[0], plan ? /would be refused in block mode/ : /not on XDefeat/);
+  }
+});
+
+test("tenant: an approval for one customer is not one for another; without a tenant the action is refused, ordinary requests are not", async () => {
+  const c = fakeConsole(), errors = [], o = { tenant: (r) => r.headers["x-tenant-id"], onError: (e) => errors.push(e) }, at = (t, more = {}) => req({ headers: { host: "shop.example", ...(t ? { "x-tenant-id": t } : {}) }, ...more });
+  assert.equal((await app(c, o).check(at("A"))).reason, "approval_required");
+  assert.deepEqual([c.calls.at(-1).tenant, c.calls.at(-1).host], ["A", "shop.example"], "the approver sees both");
+  c.rows[0].status = "approved";
+  assert.equal((await app(c, o).check(at("B"))).reason, "approval_required"); assert.equal(c.rows[0].status, "approved");
+  const asked = c.calls.length;
+  for (const tenant of [() => undefined, () => "", () => "x".repeat(101), () => "a\nb", () => { throw new Error("db"); }, async () => "A"]) assert.equal((await app(c, { ...o, tenant }).check(at("A"))).reason, "no_tenant");
+  assert.equal((await app(c, o).check(at(null))).reason, "no_tenant"); assert.equal(c.calls.filter((x) => x.kind === "ask").length, asked, "never asked about");
+  assert.equal((await app(c, o).check(at(null, { url: "/api/customers" }))).held, false); assert.equal((await app(c, { ...o, mode: "observe" }).check(at(null))).held, false);
+  assert.equal((await app(c, o).check(at("A"))).held, false); assert.equal(errors.length, 1);
+  assert.throws(() => app(c, { tenant: "A" }), /tenant must be a function/);
+});
+
+test("one person's many open asks do not take the places of others", async () => {
+  const c = fakeConsole(); let release; const gate = new Promise((r) => { release = r; }), slow = c.fetch;
+  const a = app(c, { fetch: async (...x) => { await gate; return slow(...x); } }), flood = Array.from({ length: 64 }, (_, i) => a.check(req({ url: `/api/export?n=${i}` })));
+  const other = a.check(req({ user: { userId: "bob" } })); release();
+  assert.equal((await other).reason, "approval_required"); assert.equal((await Promise.all(flood)).filter((v) => v.reason === "too_many_requests").length, 56);
+});

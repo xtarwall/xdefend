@@ -4,7 +4,9 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, request } from "node:http";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import * as api from "../contain.js";
 import { defendKey, signAnswer, DEFEND_SIGNATURE_HEADER } from "./console-helpers.js";
 const { createContainment } = api;
@@ -51,11 +53,11 @@ function fakeConsole() {
 /** one app server: sign-in from a header (tests only), then containment, then a handler that counts what reaches it. */
 async function app(c, o = {}) {
   const s = { reached: [], said: [] };
-  s.k = createContainment({ enabled: true, consoleUrl: "https://console.test", orgId: ORG, tripKey: TRIP.toString("base64url"), mode: "contain", pullSeconds: 1, never: (id) => id.userId === "staff",
-    identify: (r) => (r.headers["x-user"] || r.headers["x-session"] ? { userId: r.headers["x-user"], sessionId: r.headers["x-session"] } : null), onStatus: (m) => s.said.push(m), fetch: c.fetch, ...o });
+  s.k = createContainment({ enabled: true, app: "shop", consoleUrl: "https://console.test", orgId: ORG, tripKey: TRIP.toString("base64url"), mode: "contain", pullSeconds: 1, never: (id) => id.userId === "staff",
+    identify: (r) => (r.headers["x-user"] || r.headers["x-session"] ? { userId: r.headers["x-user"], sessionId: r.headers["x-session"] } : null), onStatus: (m) => { if (!/^no file is set/.test(m)) s.said.push(m); }, fetch: c.fetch, ...o });
   const mw = s.k.middleware();
   const server = createServer((q, r) => mw(q, r, () => { s.reached.push(`${q.method} ${q.url}`); if (q.url === "/stream") { r.write("data"); s.stream = r; return; } r.end("real data"); }));
-  server.on("upgrade", s.k.upgrade((q, sock) => { s.reached.push(`UPGRADE ${q.url}`); sock.write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"); }));
+  server.on("upgrade", s.k.upgrade((q, sock) => { s.reached.push(`UPGRADE ${q.url}`); sock.write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"); }, (q) => (q.headers["x-user"] ? { userId: q.headers["x-user"] } : null)));
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const port = server.address().port;
   open.push(async () => { c.down = false; await s.k.close(); server.closeAllConnections(); server.close(); });
@@ -64,7 +66,7 @@ async function app(c, o = {}) {
     const q = request({ port, host: "127.0.0.1", path: "/ws", headers: { connection: "Upgrade", upgrade: "websocket", "x-user": user } });
     q.on("upgrade", (r, sock) => { open.push(() => sock.destroy()); ok({ status: 101, sock }); }); q.on("response", (r) => { r.resume(); ok({ status: r.statusCode }); }); q.on("error", no); q.end();
   });
-  s.tag = (user) => hex(createHmac("sha256", TRIP).update("xw-contain-tags-v1").digest(), `xw-contain-v1|id|u:${user}`);
+  s.tag = (user) => hex(createHmac("sha256", TRIP).update("xw-contain-tags-v1").digest(), `xw-contain-v1|id|shop|u:${user}`);
   await s.k.ready();
   return s;
 }
@@ -93,7 +95,7 @@ test("contained: no read, write, upload or websocket reaches the app; everybody 
 
 test("a new sign-in does not get out: known by the user id and by the session", async () => {
   const c = fakeConsole(), a = await app(c), secret = createHmac("sha256", TRIP).update("xw-contain-tags-v1").digest();
-  c.contain(a.tag("mallory")); c.contain(hex(secret, "xw-contain-v1|id|s:s1"));
+  c.contain(a.tag("mallory")); c.contain(hex(secret, "xw-contain-v1|id|shop|s:s1"));
   await until(async () => (await a.get("mallory")).status === 403, "contained");
   assert.equal((await a.get("mallory", "/", { headers: { "x-session": "new" } })).status, 403);
   assert.equal((await a.get("bob", "/", { headers: { "x-session": "s1" } })).status, 403, "the contained session, signed in as someone since");
@@ -129,10 +131,10 @@ test("console down or unsigned: whoever is contained stays, nobody new is; the e
 test("a restart waits for the first list, and starts within the timeout when the console is down", async () => {
   const c = fakeConsole(), slow = { ...c, fetch: async (...x) => { await new Promise((r) => setTimeout(r, 300)); return c.fetch(...x); } };
   const a = await app(c); c.contain(a.tag("mallory"));
-  const k = createContainment({ enabled: true, consoleUrl: "https://console.test", orgId: ORG, tripKey: TRIP.toString("base64url"), mode: "contain", never: () => false, identify: () => ({ userId: "mallory" }), fetch: slow.fetch, onStatus: () => {} });
+  const k = createContainment({ enabled: true, app: "shop", consoleUrl: "https://console.test", orgId: ORG, tripKey: TRIP.toString("base64url"), mode: "contain", never: () => false, identify: () => ({ userId: "mallory" }), fetch: slow.fetch, onStatus: () => {} });
   assert.deepEqual(await k.check({ method: "GET", url: "/" }), { contained: true, status: 403 }); await k.close();
   c.down = true;
-  const d = createContainment({ enabled: true, consoleUrl: "https://console.test", orgId: ORG, tripKey: TRIP.toString("base64url"), mode: "contain", never: () => false, identify: () => ({ userId: "alice" }), fetch: c.fetch, onStatus: () => {} });
+  const d = createContainment({ enabled: true, app: "shop", consoleUrl: "https://console.test", orgId: ORG, tripKey: TRIP.toString("base64url"), mode: "contain", never: () => false, identify: () => ({ userId: "alice" }), fetch: c.fetch, onStatus: () => {} });
   assert.deepEqual(await d.check({ method: "GET", url: "/" }), { contained: false }); await d.close();
 });
 
@@ -193,7 +195,7 @@ test("a lost answer is sent again and recorded once; past the hour's room every 
 
 test("wrong mount order: said at the third late sign-in, never for people simply signing in", async () => {
   const c = fakeConsole(), run = async (early) => {
-    const said = [], k = createContainment({ enabled: true, consoleUrl: "https://console.test", orgId: ORG, tripKey: TRIP.toString("base64url"), mode: "contain", never: () => false, identify: (r) => r.user, fetch: c.fetch, onStatus: (m) => said.push(m) });
+    const said = [], k = createContainment({ enabled: true, app: "shop", consoleUrl: "https://console.test", orgId: ORG, tripKey: TRIP.toString("base64url"), mode: "contain", never: () => false, identify: (r) => r.user, fetch: c.fetch, onStatus: (m) => { if (!/^no file is set/.test(m)) said.push(m); } });
     open.push(() => k.close()); await k.ready();
     const mw = k.middleware(), signIn = (q, _r, n) => { if (q.headers["x-user"] && q.url !== "/login") q.user = { userId: q.headers["x-user"] }; n(); };
     const server = createServer((q, r) => { const end = () => { if (q.url === "/login") q.user = { userId: "u" }; r.end("ok"); }; if (early) mw(q, r, () => signIn(q, r, end)); else signIn(q, r, () => mw(q, r, end)); });
@@ -260,10 +262,53 @@ test("a console whose hour is full, or that does not answer, is asked once a tur
 });
 
 test("off and bad settings: off passes everything and calls nobody; a missing never or identify throws", async () => {
-  const c = fakeConsole(), base = { enabled: true, consoleUrl: "https://console.test", orgId: ORG, tripKey: TRIP.toString("base64url"), identify: () => null, never: () => false, fetch: c.fetch, onStatus: () => {} };
+  const c = fakeConsole(), base = { enabled: true, app: "shop", consoleUrl: "https://console.test", orgId: ORG, tripKey: TRIP.toString("base64url"), identify: () => null, never: () => false, fetch: c.fetch, onStatus: () => {} };
   for (const o of [{ ...base, enabled: undefined }, { ...base, enabled: "true" }, { enabled: true, onStatus: () => {} }]) {
     const k = createContainment(o); let n = 0; k.middleware()({}, {}, () => n++); assert.deepEqual([k.enabled, n], [false, 1]); await k.caught({ userId: "x" }, CANARY); await k.close();
   }
   assert.equal(c.raw.length, 0);
-  for (const bad of [{ never: undefined }, { identify: undefined }, { mode: "block" }, { minutes: 1441 }, { minutes: 0 }, { pullSeconds: 60 }, { consoleUrl: "http://console.test" }, { orgId: "x" }, { tripKey: "short" }]) assert.throws(() => createContainment({ ...base, ...bad }), Error, JSON.stringify(bad));
+  for (const bad of [{ never: undefined }, { identify: undefined }, { mode: "block" }, { minutes: 1441 }, { minutes: 0 }, { pullSeconds: 60 }, { consoleUrl: "http://console.test" }, { orgId: "x" }, { tripKey: "short" }, { app: "My shop" }, { file: 1 }, { withoutList: "no" }]) assert.throws(() => createContainment({ ...base, ...bad }), Error, JSON.stringify(bad));
+});
+
+test("the same user id in two apps is two people: caught in staging, still served in production; no app name = off", async () => {
+  const c = fakeConsole(), prod = await app(c, { app: "shop-production", automatic: true }), staging = await app(c, { app: "shop-staging", automatic: true });
+  await staging.k.caught({ userId: "5" }, CANARY);
+  assert.equal(c.caught[0].app, "shop-staging"); assert.notEqual(prod.k.tag("5"), staging.k.tag("5"));
+  const p = c.pulls; await until(() => c.pulls >= p + 3, "both have the list");
+  assert.deepEqual([(await staging.get("5")).status, (await prod.get("5")).status], [403, 200]);
+  const said = [], k = createContainment({ enabled: true, consoleUrl: "https://console.test", orgId: ORG, tripKey: TRIP.toString("base64url"), identify: () => null, never: () => false, fetch: c.fetch, onStatus: (m) => said.push(m) });
+  assert.equal(k.enabled, false); assert.match(said[0], /^off: no app name/);
+});
+
+test("a restart while the console is down: the saved list still holds, only its owner can read it, and it has no user id", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "contained-")), file = join(dir, "list.json"), c = fakeConsole(), a = await app(c, { file }); open.push(() => rmSync(dir, { recursive: true, force: true }));
+  c.contain(a.tag("mallory")); c.contain(a.tag("short"), 3_000); await until(() => { try { return readFileSync(file, "utf8").includes(a.tag("short")); } catch { return false; } }, "saved");
+  assert.equal(statSync(file).mode & 0o777, 0o600); assert.doesNotMatch(readFileSync(file, "utf8"), /mallory/); assert.equal(readdirSync(dir).length, 1);
+  c.down = true;
+  const b = await app(c, { file }); assert.deepEqual([(await b.get("mallory")).status, (await b.get("alice")).status], [403, 200]);
+  await until(async () => (await b.get("short")).status === 200, "its time ends without the console");
+  c.down = false; c.inside.clear(); await until(async () => (await b.get("mallory")).status === 200, "released once the console is back");
+  await until(() => !readFileSync(file, "utf8").includes(a.tag("mallory")), "the file follows");
+});
+
+test("a saved list that was changed, is another organization's, is old or open to others is not used and said; then withoutList decides", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "contained-")), file = join(dir, "list.json"), c = fakeConsole(), a = await app(c); open.push(() => rmSync(dir, { recursive: true, force: true }));
+  c.down = true;
+  const entry = { h: a.tag("mallory"), exp: Date.now() + HOUR, q: "a".repeat(64) }, text = (o = {}) => JSON.stringify({ orgId: ORG, kind: "pull", nonce: "x", state: "on", entries: [entry], ...o });
+  const put = (t, at = Date.now(), key = KEY, mode = 0o600) => { rmSync(file, { force: true }); writeFileSync(file, JSON.stringify({ v: 1, text: t, sig: signAnswer(key, at, t) }), { mode }); chmodSync(file, mode); };
+  put(text()); const good = await app(c, { file }); assert.equal((await good.get("mallory")).status, 403);
+  for (const [why, set] of [[/not signed by your console/, () => put(text(), Date.now(), randomBytes(32))], [/not signed by your console/, () => put(text({ orgId: randomUUID() }))], [/not signed by your console/, () => put(text({ kind: "caught" }))], [/older than 24 hours/, () => put(text(), Date.now() - 25 * HOUR)],
+    [/mode 600/, () => put(text(), Date.now(), KEY, 0o644)], [/damaged/, () => { rmSync(file); writeFileSync(file, "{", { mode: 0o600 }); }], [/it is a link/, () => { rmSync(file); symlinkSync("/etc/hosts", file); }]]) {
+    set(); const s = await app(c, { file }); assert.match(s.said[0], why); assert.match(s.said[1], /Everybody is served until the console answers/); assert.equal((await s.get("mallory")).status, 200, "the default keeps serving");
+  }
+  const r = await app(c, { file, withoutList: "refuse" }); assert.deepEqual([(await r.get("alice")).status, (await r.get(null)).status, (await r.get("staff")).status, (await r.upgrade("alice")).status], [503, 200, 200, 503]);
+  assert.deepEqual(await r.k.check({ headers: { "x-user": "alice" } }), { contained: false, status: 503 });
+  c.down = false; await until(async () => (await r.get("alice")).status === 200, "the console answers");
+});
+
+test("never() matches staff kept as numbers when an event names them as text; upgrade needs its own reader", async () => {
+  const staff = new Set([7]), c = fakeConsole(), a = await app(c, { automatic: true, never: ({ userId }) => staff.has(userId) });
+  await a.k.caught({ userId: "7", sessionId: null }, CANARY); assert.equal(c.caught.length, 0);
+  await a.k.caught({ userId: "07" }, CANARY); assert.equal(c.caught.length, 1, "another id");
+  assert.throws(() => a.k.upgrade(() => {}), /raw upgrade request/);
 });

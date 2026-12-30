@@ -2,21 +2,21 @@
 // want createApprovals() from approvals.js, which connects this gate to your Xtarwall console.
 //
 //   createStepUpGate   a request that matches one of YOUR dangerous rules must carry an approval made for exactly that
-//                      identity, that action and that request (your app's name, the host, method, raw path, raw query and a
-//                      digest of the parsed body).
+//                      identity, that action and that request (your app's name, the host, the tenant when you name one, method,
+//                      raw path, raw query and a digest of the parsed body).
 //                      An approval is HMAC-signed, works once and lapses in at most 15 minutes. mode "observe" (the default)
 //                      never refuses; "block" does. In block mode it FAILS CLOSED: no valid approval, a store error or a
-//                      timeout means refused. Once a rule exists, block mode also refuses a request whose path cannot be
-//                      read safely (double slash, backslash, dot segments, control bytes, bad percent-encoding) on ANY
-//                      route it is mounted on, because such a path could hide a dangerous one. A request whose address was
-//                      rewritten before the gate is checked under both addresses: if either is dangerous it is refused.
+//                      timeout means refused. An address that cannot be read safely (double slash, backslash, dot segments,
+//                      control bytes, bad percent-encoding) is read every way a server might read it: refused when one of
+//                      them is dangerous, let through when none is. A request whose address was rewritten before the gate
+//                      is checked under both addresses: if either is dangerous it is refused.
 //   createDriftCap     a ceiling on reads per identity and window. Each warning sign halves it, down to a floor. It grows
 //                      back only after driftMemoryMs (24 hours) with no new sign. It FAILS OPEN on an internal error.
 //
 // Both are off unless enabled: true. Identities appear in evidence only as keyed tags (HMAC), never as raw ids.
 //
 // Mount the gate AFTER your body parser. A body it cannot read (multipart or any uploaded file, a raw stream nobody parsed, an
-// empty {} left by a parser that skipped the type) has no digest, so no approval can match it and block mode refuses the request.
+// empty {} left by a parser that skipped the type; a real JSON {} has one) has no digest, so no approval can match it and block mode refuses the request.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 export const STEPUP_VERSION = "xsu1";
 export const STEPUP_HEADER = "x-xtarwall-step-up";
@@ -47,6 +47,12 @@ function header(h, name) {
   return typeof v === "string" ? v : null;
 }
 const hasHeader = (h, name) => !!h && ((typeof h.get === "function" ? h.get(name) : h[name] ?? h[name.toLowerCase()]) ?? null) !== null;
+/** the customer or workspace a request is for, as the approver will read it: 1 to 100 characters on one line, else null. */
+export function tenantName(v) {
+  const s = typeof v === "number" && Number.isFinite(v) ? String(v) : v;
+  return typeof s === "string" && s.trim() !== "" && s.length <= 100 && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/u.test(s) ? s : null;
+}
+const HOST = /^(?:[a-z0-9._-]{1,253}|\[[0-9a-f:.]{2,45}\])(?::\d{1,5})?$/;
 const DOT_SEG = /(^|\/)\.\.?(\/|$)/;
 const ORIGIN = /^https?:\/\/([^/?#]*)/i;
 /** the address your router uses now: the mount path a framework took off (baseUrl) put back in front of url. */
@@ -67,10 +73,15 @@ function addressOf(req) {
   const raw = rawTargetOf(req), first = typeof req.originalUrl === "string" && req.originalUrl ? req.originalUrl : raw;
   const now = parseTarget(raw), asked = parseTarget(first);
   if (!now || !asked) return null;
-  const h = req.headers, sent = h ? (typeof h.get === "function" ? h.get("host") : h.host ?? h[":authority"]) ?? null : null;
-  if (sent !== null && (typeof sent !== "string" || /[^\x21-\x7e]|[,/?#@\\]/.test(sent.trim()))) return null;
-  // a full address (http://host/path) must name the host the request was sent to
-  let host = sent === null ? null : hostName(sent);
+  // HTTP/2 can carry both :authority and host, and a full address (http://host/path) names one too: all of them must agree
+  const h = req.headers;
+  let host = null;
+  for (const v of h ? (typeof h.get === "function" ? [h.get("host")] : [h[":authority"], h.host]) : []) {
+    if (v === undefined || v === null) continue;
+    const name = typeof v === "string" ? hostName(v) : "";
+    if (!HOST.test(name) || (host !== null && name !== host)) return null;
+    host = name;
+  }
   for (const t of [raw, first]) {
     const m = ORIGIN.exec(t);
     if (!m) continue;
@@ -96,6 +107,32 @@ export function parseTarget(raw) {
   if (/%|\\|\/\/|;|[\x00-\x1f\x7f]/.test(d) || DOT_SEG.test(d) || !d.startsWith("/")) return null;
   return { path: d.length > 1 && d.endsWith("/") ? d.slice(0, -1) : d, rawPath: p, query };
 }
+const ANY_ORIGIN = /^[a-z][a-z0-9+.-]*:\/\/[^/\\?#]*/i;
+const decodeOnce = (s) => s.replace(/(?:%[0-9a-f]{2})+/gi, (m) => { try { return decodeURIComponent(m); } catch { return m.replace(/%(..)/g, (_, x) => String.fromCharCode(parseInt(x, 16))); } });
+function withoutDots(p) {
+  const out = [];
+  for (const s of p.split("/")) { if (s === "..") out.pop(); else if (s !== ".") out.push(s); }
+  return out.join("/");
+}
+/** every path a server behind this one might read in an address parseTarget cannot: decoded again, without ;parameters, with
+ *  slashes merged, dot segments resolved, control characters dropped. Used only to find out whether one of them is dangerous. */
+export function readingsOf(raw) {
+  const out = new Set(), start = raw.split(/[?#]/)[0];
+  let level = new Set([start, start.replace(ANY_ORIGIN, ""), start.replace(/^[/\\]{2,}[^/\\]*/, "")]);
+  for (let i = 0; i < 6 && level.size; i++) {
+    const next = new Set();
+    for (const s of level) {
+      const d = decodeOnce(s), slashed = s.replace(/\\/g, "/");
+      if (d !== s) next.add(d);
+      for (const a of new Set([slashed, slashed.replace(/[\x00-\x20\x7f]/g, ""), slashed.split("\0")[0], slashed.split(/[?#]/)[0]]))
+        for (const b of new Set([a, a.replace(/;[^/]*/g, ""), a.split(";")[0]]))
+          for (const c of new Set([b, b.replace(/\/{2,}/g, "/")]))
+            for (const e of new Set([c, withoutDots(c)])) out.add(e.startsWith("/") ? e : `/${e}`);
+    }
+    level = next;
+  }
+  return [...out];
+}
 const isPlain = (v) => { const pr = Object.getPrototypeOf(v); return pr === Object.prototype || pr === null; };
 function canonJson(v, depth = 0) {
   if (depth > 32) throw new Error("step-up: body too deep");
@@ -106,9 +143,9 @@ function canonJson(v, depth = 0) {
   if (!isPlain(v)) throw new Error("step-up: body object");
   return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonJson((v)[k], depth + 1)}`).join(",")}}`;
 }
-const NO_BODY_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+const JSON_TYPE = /^application\/(?:[\w.!#$&^+-]+\+)?json\s*(?:;|$)/i;
 const holdsFiles = (f) => f !== undefined && f !== null && !((Array.isArray(f) || (typeof f === "object" && isPlain(f))) && Object.keys(f).length === 0);
-function bodyDigestOf(req, method) {
+function bodyDigestOf(req) {
   const b = req.body, type = header(req.headers, "content-type");
   // an uploaded file is not in the parsed body, so an approval could not say which file it is for
   if (holdsFiles(req.file) || holdsFiles(req.files) || (type === null ? hasHeader(req.headers, "content-type") : /multipart\//i.test(type))) return null;
@@ -116,9 +153,11 @@ function bodyDigestOf(req, method) {
   if (b === undefined || b === null || emptyObj) {
     const len = header(req.headers, "content-length"), te = header(req.headers, "transfer-encoding");
     if (te !== null) return null;
-    if (len !== null) return len.trim() === "0" ? "-" : null;
+    if (len !== null && len.trim() === "0") return "-";
+    // two bytes of JSON that were parsed to {}: a real, empty body. Any other length is a body the parser skipped
+    if (len !== null) return emptyObj && len.trim() === "2" && type !== null && JSON_TYPE.test(type.trim()) ? sha256hex("j|{}") : null;
     if (req.httpVersionMajor === 1) return "-";
-    if (NO_BODY_METHODS.has(method) && req.stream?.endAfterHeaders === true) return "-";
+    if (req.stream?.endAfterHeaders === true) return "-";   // HTTP/2: the request ended with its headers
     return null;
   }
   if (typeof b === "string") return sha256hex(`s|${b}`);
@@ -132,22 +171,23 @@ export function describeStepUpScope(req, o = {}) {
   const t = a.now;
   const method = String(req.method || "GET").toUpperCase();
   let bodyDigest;
-  try { bodyDigest = bodyDigestOf(req, method); } catch { return null; }
+  try { bodyDigest = bodyDigestOf(req); } catch { return null; }
   if (bodyDigest === null) return null;
-  const decodedPath = o.caseSensitive ? t.path : t.path.toLowerCase();
-  return { method, path: t.rawPath, decodedPath, query: t.query, bodyDigest, scope: JSON.stringify([o.app ?? "", a.host, method, t.rawPath, t.query, bodyDigest]) };
+  const decodedPath = o.caseSensitive ? t.path : t.path.toLowerCase(), tenant = o.tenant ?? "";
+  return { method, path: t.rawPath, decodedPath, query: t.query, bodyDigest, host: a.host, tenant, scope: JSON.stringify([o.app ?? "", a.host, method, t.rawPath, t.query, bodyDigest, tenant]) };
 }
 function ruleMatches(r, method, path) {
   if (r.methods && !r.methods.includes(method) && !(method === "HEAD" && r.methods.includes("GET"))) return false;
   return path === r.path || path.startsWith(r.path.endsWith("/") ? r.path : r.path + "/");
 }
 function isDefaultScope(s, app) {
-  try { const v = JSON.parse(s); return Array.isArray(v) && v.length === 6 && v.every((x) => typeof x === "string") && v[0] === app && /^[A-Z]{1,20}$/.test(v[2]) && v[3].startsWith("/") && /^(-|[0-9a-f]{64})$/.test(v[5]); } catch { return false; }
+  try { const v = JSON.parse(s); return Array.isArray(v) && v.length === 7 && v.every((x) => typeof x === "string") && v[0] === app && /^[A-Z]{1,20}$/.test(v[2]) && v[3].startsWith("/") && /^(-|[0-9a-f]{64})$/.test(v[5]); } catch { return false; }
 }
 export function createStepUpGate(o = {}) {
   if (o.enabled !== true) {
-    return Object.freeze({ enabled: false, ruleFor: () => null, issue: () => { throw new Error("step-up gate is off"); }, check: async () => ({ ok: true, action: null }), scopeOf: () => null, describeScope: () => null });
+    return Object.freeze({ enabled: false, ruleFor: () => null, issue: () => { throw new Error("step-up gate is off"); }, check: async () => ({ ok: true, action: null }), scopeOf: () => null, describeScope: () => null, movedTo: () => false });
   }
+  if (o.tenant !== undefined && typeof o.tenant !== "function") throw new Error("step-up: tenant must be a function (req) => the customer or workspace the request is for");
   if (!Buffer.isBuffer(o.secret) || o.secret.length < 32) throw new Error("step-up: secret must be >= 32 bytes");
   if (typeof o.app !== "string" || !APP_RE.test(o.app)) throw new Error('step-up: app is required: a name for this app and environment, such as "shop-production" (lowercase letters, digits and _ . -)');
   const secret = o.secret;
@@ -168,7 +208,11 @@ export function createStepUpGate(o = {}) {
   const tagOf = (identity) => hmac(secret, `${STEPUP_VERSION}|id|${identity}`).toString("hex");
   const scopeHash = (scope) => sha256hex(`${STEPUP_VERSION}|scope|${scope}`);
   const macOf = (gid, exp, tag, action, sh) => hmac(key, `${STEPUP_VERSION}|${gid}|${exp}|${tag}|${action}|${sh}`).toString("base64url");
-  const describeScope = (req) => describeStepUpScope(req, { app: o.app, caseSensitive: cs });
+  const tenantOf = (req) => { try { return tenantName(o.tenant(req)); } catch (e) { onError(e); return null; } };
+  const describeScope = (req) => {
+    const tenant = o.tenant ? tenantOf(req) : "";
+    return tenant === null ? null : describeStepUpScope(req, { app: o.app, tenant, caseSensitive: cs });
+  };
   const scopeOf = (req) => {
     if (!o.scopeOf) return describeScope(req)?.scope ?? null;
     try { const v = o.scopeOf(req); return typeof v === "string" && v ? v : null; } catch (e) { onError(e); return null; }
@@ -184,11 +228,23 @@ export function createStepUpGate(o = {}) {
   };
   function ruleFor(req) {
     if (!rules.length) return null;
-    const a = addressOf(req), method = String(req.method || "GET").toUpperCase();
-    if (a === null) return UNREADABLE;
-    const hit = rules.find((r) => ruleMatches(r, method, fold(a.now.path)) || ruleMatches(r, method, fold(a.asked.path))) ?? null;
-    // rewritten before the gate and dangerous under either address: which one was approved cannot be told
-    return hit && !a.same ? UNREADABLE : hit;
+    const raw = rawTargetOf(req), first = typeof req.originalUrl === "string" && req.originalUrl ? req.originalUrl : raw, method = String(req.method || "GET").toUpperCase();
+    if (raw === null) return UNREADABLE;   // not a request a server would hand over
+    const hit = reaches(raw, method) ?? (first === raw ? null : reaches(first, method));
+    // dangerous, but it cannot be read safely, or it was rewritten before the gate and which address was approved cannot be told
+    return hit && !addressOf(req)?.same ? UNREADABLE : hit;
+  }
+  /** the rule an address falls under, read every way it can be; null = nothing marks it as dangerous. */
+  function reaches(raw, method) {
+    const t = parseTarget(raw), paths = (t ? [t.path] : readingsOf(raw)).map(fold);
+    return rules.find((r) => paths.some((p) => ruleMatches(r, method, p))) ?? null;
+  }
+  /** after the gate let `req` through: does this new address or method need an approval of its own? */
+  function movedTo(req, to) {
+    const o = ORIGIN.exec(to.url)?.[0] ?? "", raw = o + (to.baseUrl ?? "") + to.url.slice(o.length), method = String(to.method || "GET").toUpperCase();
+    if (!rules.length || !reaches(raw, method)) return false;
+    const a = addressOf(req), t = parseTarget(raw);
+    return !(a?.same && t && method === String(req.method || "GET").toUpperCase() && t.path === a.now.path && t.query === a.now.query);
   }
   function issue(a) {
     if (typeof a.identity !== "string" || !a.identity) throw new Error("step-up: identity required");
@@ -215,6 +271,7 @@ export function createStepUpGate(o = {}) {
     const identity = identityOf(req);
     if (!identity) return verdict("no_identity", null);
     const tag = tagOf(identity);
+    if (o.tenant && tenantOf(req) === null) return verdict("no_tenant", tag);
     const tok = header(req.headers, STEPUP_HEADER);
     if (!tok) return verdict("approval_required", tag);
     const parts = tok.split(".");
@@ -237,7 +294,7 @@ export function createStepUpGate(o = {}) {
     ev("defend.stepup.approved_use", { action: rule.action, identityTag: tag, grantId: parts[1], at: new Date(t).toISOString() });
     return { ok: true, action: rule.action };
   }
-  return Object.freeze({ enabled: true, ruleFor, issue, check, scopeOf, describeScope });
+  return Object.freeze({ enabled: true, ruleFor, issue, check, scopeOf, describeScope, movedTo });
 }
 export const DRIFT_KINDS = ["owner_scope_miss", "bait_brush", "canary", "route", "record"];
 export function createDriftCap(o = {}) {

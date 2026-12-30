@@ -98,7 +98,7 @@ test("rule paths match case-insensitively by default (a case-insensitive router 
 });
 test("the RAW target is validated (no URL normalising): //, backslash, control chars, raw + decoded dot segments refused; absolute-form handled", async () => {
   const g = blockGate();
-  for (const p of ["//api/export", "/api\\export", "/api/export%00", "/api/./export", "/api/x/../export", "/api/%2E%2E/export", "/api/export\x01", "/api/%5cexport", "api/export", "/api/export\t", "/api/exp\u00f6rt"]) {
+  for (const p of ["//api/export", "/api\\export", "/api/export%00", "/api/./export", "/api/x/../export", "/x/%2E%2E/api/export", "/api/export\x01", "/api/%5cexport", "api/export", "/api/export\t", "/api/%2565xport/%", "/api;x=1/export", "//cdn.example/api/export", "/x/..;/api/export", "/api/payout/%zz"]) {
     const r = await g.check(req(p));
     assert.equal(r.ok, false, `refused: ${JSON.stringify(p)}`);
   }
@@ -149,9 +149,9 @@ test("an unreadable path is refused as approval_invalid WITHOUT consulting any t
   assert.equal(spends, 0, "the store was never asked");
   const obs = [];
   const o = createStepUpGate({ app: "shop", enabled: true, rules, secret, identify, onEvidence: (e) => obs.push(e) });
-  assert.equal(((await o.check(req("//x")))).observed, "approval_invalid");
+  assert.equal(((await o.check(req("//api/export")))).observed, "approval_invalid");
   assert.equal(obs[0].payload.action, "path.unreadable");
-  assert.deepEqual(await createStepUpGate({ app: "shop", enabled: true, mode: "block", rules: [], secret, identify, store: createMemoryGrantStore() }).check(req("//x")), { ok: true, action: null }, "no rules: nothing gated");
+  assert.deepEqual(await createStepUpGate({ app: "shop", enabled: true, mode: "block", rules: [], secret, identify, store: createMemoryGrantStore() }).check(req("//api/export")), { ok: true, action: null }, "no rules: nothing gated");
 });
 import { Readable } from "node:stream";
 import { describeStepUpScope, parseTarget } from "../stepup.js";
@@ -229,7 +229,7 @@ test("the scope is an unambiguous JSON array over the RAW path (e2e: report%3Fx=
   const g = fGate();
   const a = h1("DELETE", "/api/files/report%3Fx=1"), b = h1("DELETE", "/api/files/report?x=1?");
   assert.notEqual(g.scopeOf(a), g.scopeOf(b));
-  assert.deepEqual(JSON.parse(g.scopeOf(a)), ["shop", "", "DELETE", "/api/files/report%3Fx=1", "", "-"]);
+  assert.deepEqual(JSON.parse(g.scopeOf(a)), ["shop", "", "DELETE", "/api/files/report%3Fx=1", "", "-", ""]);
   const tok = g.issue({ identity: "u:u1", action: "files.delete", scope: g.scopeOf(a) }).token;
   assert.equal(((await g.check(withTok(b, tok)))).reason, "approval_invalid", "the file 'report' is never deleted on the approval for 'report?x=1'");
   assert.deepEqual(await g.check(withTok(a, tok)), { ok: true, action: "files.delete" });
@@ -273,10 +273,29 @@ test("an approval is bound to the app and the host; a full address must name the
 });
 test("a rewritten address is checked both ways: dangerous under either one = refused, and no approval covers it", async () => {
   const g = fGate(), re = (originalUrl, url, more = {}) => h1("GET", url, { originalUrl, ...more });
-  for (const r of [re("/public/x", "/api/export"), re("/api/export", "/public/x"), re("/api/export?all=0", "/api/export?all=1"), re("/v1/export", "/export", { baseUrl: "/api" }), re("//x", "/ok"), re("/ok", "//x")]) {
+  for (const r of [re("/public/x", "/api/export"), re("/api/export", "/public/x"), re("/api/export?all=0", "/api/export?all=1"), re("/v1/export", "/export", { baseUrl: "/api" }), re("//api/export", "/ok"), re("/ok", "//api/export")]) {
     assert.equal(g.scopeOf(r), null); const v = await g.check(r); assert.deepEqual([v.ok, v.action], [false, "path.unreadable"], JSON.stringify(r));
   }
   assert.deepEqual(await g.check(re("/v1/users", "/users")), { ok: true, action: null }, "a rewrite that touches nothing dangerous goes on");
   for (const r of [re("/api/export?a=1", "/export?a=1", { baseUrl: "/api" }), re("/api/export?a=1", "/?a=1", { baseUrl: "/api/export" }), re("http://h.example/api/export?a=1", "http://h.example/export?a=1", { baseUrl: "/api" })])
     assert.equal((await g.check(r)).reason, "approval_required", "a router mounted under a path is no rewrite");
+});
+test("an address or body no rule marks as dangerous is never refused, however oddly it is written", async () => {
+  const g = blockGate();
+  for (const p of ["/files/50%25-off.pdf", "/files/a;v=2", "//cdn.example/logo.png", "/a//b", "/a/../b", "/files/100%", "/café", "/x\\y", "*"]) assert.deepEqual(await g.check(req(p)), { ok: true, action: null }, p);
+  assert.deepEqual(await g.check({ ...req("/api/users", { host: "a.example, b.example" }, "POST"), body: new (class X {})() }), { ok: true, action: null });
+  assert.equal((await g.check(req("/api/export/../users/%"))).ok, false, "a router that keeps the dots takes it to the dangerous route");
+});
+test("a real {} and an empty body can be approved; a body the parser skipped still cannot", async () => {
+  const g = fGate(), json = (len, type = "application/json") => h1("POST", "/api/export", { body: {} }, { "content-type": type, "content-length": len });
+  const empty = g.scopeOf(json("2")); assert.ok(empty); assert.equal(empty, g.scopeOf(json("2", "application/problem+json; charset=utf-8")));
+  assert.notEqual(empty, g.scopeOf(json("0")), "no body at all is another request"); assert.ok(g.scopeOf(json("0")));
+  for (const r of [json("900"), json("3"), json("2", "text/plain"), json("2", "application/jsonp"), h1("POST", "/api/export", { body: {} }, { "content-length": "2" })]) assert.equal(g.scopeOf(r), null);
+  assert.ok(g.scopeOf({ method: "DELETE", url: "/api/files/x", headers: {}, httpVersionMajor: 2, stream: { endAfterHeaders: true } }), "HTTP/2, ended with its headers");
+  const tok = g.issue({ identity: "u:u1", action: "export", scope: empty }).token; assert.equal((await g.check(withTok(json("2"), tok))).ok, true);
+});
+test("HTTP/2: host and :authority must agree; the scope names the one they agree on", async () => {
+  const g = fGate(), at = (headers) => h1("GET", "/api/export", { httpVersionMajor: 2, stream: { endAfterHeaders: true } }, headers);
+  assert.equal(g.scopeOf(at({ host: "a.example", ":authority": "b.example" })), null); assert.equal((await g.check(at({ host: "a.example", ":authority": "b.example" }))).action, "path.unreadable");
+  assert.equal(g.describeScope(at({ host: "A.example:443", ":authority": "a.example" })).host, "a.example"); assert.equal(g.describeScope(at({ ":authority": "b.example" })).host, "b.example");
 });

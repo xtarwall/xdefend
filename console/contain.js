@@ -6,23 +6,26 @@
 // Off unless enabled: true. mode "observe" (default) stops nothing: the console shows who was caught. mode "contain" stops every
 // request of a contained identity before your code sees it. Who is contained is decided in your console: by an owner or admin,
 // or by a proven event when you set automatic: true. This process only follows the console's signed list, so:
-//   - a console that cannot be reached contains nobody new, and whoever is contained stays so until their time ends;
+//   - a console that cannot be reached contains nobody new, and whoever is contained stays so until their time ends, also
+//     after a restart when you set `file` (the console's last signed list, kept on this server);
 //   - a release reaches every server within pullSeconds; the list is read on its own, whatever is still being sent;
 //   - identities only, never an IP address. never(identity) (your staff, your allow list) is checked at the start of a
 //     containment and again on every request: an identity it names always gets through.
 //
-// What leaves your server, signed with the key derived from your trip key: a keyed tag of the user or session id, the kind of
-// event, and for each stopped request the time, method, a keyed tag of the path, the status and the size. Never the id itself,
+// What leaves your server, signed with the key derived from your trip key: your app name, a keyed tag of the user or session id
+// (made for that app name, so the same user in another app or environment is somebody else), the kind of event, and for each stopped request the time, method, a keyed tag of the path, the status and the size. Never the id itself,
 // the path, the query, the body, a header or the IP.
 import { createHmac, randomBytes } from "node:crypto";
 import { DEFEND_KEY_CONTEXT, requireSecureUrl } from "./console.js";
-import { createSignedCall, readConnection } from "./signed-call.js";
+import { createSignedCall, readConnection, signedAt } from "./signed-call.js";
+import { readSigned, writeSigned } from "./contained-file.js";
+import { APP_RE } from "./stepup.js";
 
 const VERSION = "xw-contain-v1", CHAIN_CONTEXT = "dh-contain-chain-v1";
 const HEX64 = /^[0-9a-f]{64}$/, METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
 const DAY_MS = 86_400_000, HOUR_MS = 3_600_000, ROWS_PER_CALL = 20, CALLS_PER_TURN = 20, CALLS_PER_LANE = 5, MAX_CLOSE_CALLS = 10_000, ROWS_PER_HOUR = 600, MAX_UNSENT = 1_000, MAX_PENDING = 1_000, PENDING_MS = 600_000;
 const EVENTS = { canary_key: "canary", decoy_route: "route", honey_record: "record" };
-const BODY = JSON.stringify({ error: "forbidden" });
+const BODY = JSON.stringify({ error: "forbidden" }), WAIT_BODY = JSON.stringify({ error: "temporarily unavailable" });
 const hmac = (key, s) => createHmac("sha256", key).update(s);
 
 /** the forms an identity is known by, the user id first (it survives a new sign-in); null = nobody signed in. */
@@ -32,6 +35,16 @@ function formsOf(id) {
   if ((typeof u === "string" && u) || (typeof u === "number" && Number.isFinite(u))) out.push(`u:${u}`);
   if ((typeof s === "string" && s) || (typeof s === "number" && Number.isFinite(s))) out.push(`s:${s}`);
   return out.length ? out : null;
+}
+
+/** the identity as your app gives it, then with its ids as text and as numbers: the guard reports a number id as text, and a
+ *  list of staff kept as numbers must still match. */
+function spellings(id) {
+  const x = id !== null && typeof id === "object" ? id : { userId: id }, out = [id];
+  const as = (f) => ({ ...x, userId: f(x.userId), sessionId: f(x.sessionId) });
+  const text = (v) => (typeof v === "number" ? String(v) : v), number = (v) => (typeof v === "string" && v !== "" && String(Number(v)) === v ? Number(v) : v);
+  for (const y of [x === id ? null : x, as(text), as(number)]) if (y && !out.some((z) => z?.userId === y.userId && z?.sessionId === y.sessionId)) out.push(y);
+  return out;
 }
 
 export function createContainment(o = {}) {
@@ -45,7 +58,9 @@ export function createContainment(o = {}) {
   };
   if (o.enabled !== true) return off("off: enabled is not true");
   if (![o.consoleUrl, o.orgId, o.tripKey].some(Boolean)) return off("off: no console connection (consoleUrl, orgId and tripKey are not set)");
+  if (o.app === undefined || o.app === null || o.app === "") return off('off: no app name. Set app to a name for this app and environment, such as "shop-production", so a user caught in one app is never contained in another');
 
+  if (typeof o.app !== "string" || !APP_RE.test(o.app)) throw new Error('contain: app must be a name for this app and environment, such as "shop-production" (lowercase letters, digits and _ . -)');
   const mode = o.mode ?? "observe", block = mode === "contain";
   if (mode !== "observe" && mode !== "contain") throw new Error('contain: mode must be "observe" or "contain"');
   requireSecureUrl(o.consoleUrl, "contain", "consoleUrl");
@@ -55,25 +70,59 @@ export function createContainment(o = {}) {
   const minutes = o.minutes ?? 60, pullSeconds = o.pullSeconds ?? 5;
   if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1_440) throw new Error("contain: minutes must be a whole number from 1 to 1440 (24 hours)");
   if (!(pullSeconds >= 1 && pullSeconds <= 30)) throw new Error("contain: pullSeconds must be from 1 to 30");
+  if (o.file !== undefined && (typeof o.file !== "string" || !o.file)) throw new Error("contain: file must be a path your app can write to, outside anything it serves");
+  const withoutList = o.withoutList ?? "serve";
+  if (withoutList !== "serve" && withoutList !== "refuse") throw new Error('contain: withoutList must be "serve" or "refuse"');
   const wireKey = hmac(tripKey, DEFEND_KEY_CONTEXT).digest(), secret = hmac(tripKey, "xw-contain-tags-v1").digest(), chainKey = hmac(wireKey, CHAIN_CONTEXT).digest();
-  const tagOf = (form) => hmac(secret, `${VERSION}|id|${form}`).digest("hex");
-  const call = createSignedCall({ url: `${base}/api/defend/contain`, orgId: o.orgId, wireKey, timeoutMs, doFetch, now, name: "contain" });
+  const tagOf = (form) => hmac(secret, `${VERSION}|id|${o.app}|${form}`).digest("hex");
+  const call = createSignedCall({ url: `${base}/api/defend/contain`, orgId: o.orgId, wireKey, timeoutMs, doFetch, now, name: "contain", onSigned: (a, signed) => { if (a.kind === "pull") lastPull.set(a, signed); } });
 
   // ---- who is contained: the console's last signed list, nothing else --------------------------------------------------
-  let inside = new Map(), started = 0, applied = 0;
-  async function pull() {
-    const n = ++started, a = await call("pull", {});
-    if (!Array.isArray(a.entries) || (a.state !== "on" && a.state !== "off")) throw new Error("contain: the console's list cannot be read");
-    if (n < applied) return;   // a newer list is already in force
-    applied = n;
+  let inside = new Map(), started = 0, applied = 0, haveList = false;
+  const lastPull = new WeakMap(), listed = (a) => Array.isArray(a?.entries) && (a.state === "on" || a.state === "off");
+  function take(a) {
     const t = now(), next = new Map();
     for (const e of a.entries) if (HEX64.test(e?.h) && HEX64.test(e.q) && Number.isSafeInteger(e.exp)) next.set(e.h, { qid: e.q, until: Math.min(e.exp, t + DAY_MS) });
-    inside = next;
+    inside = next; haveList = true;
+  }
+  async function pull() {
+    const n = ++started, a = await call("pull", {});
+    if (!listed(a)) throw new Error("contain: the console's list cannot be read");
+    if (n < applied) return;   // a newer list is already in force
+    applied = n;
+    take(a); keep(a);
     if (a.state === "off") say("this organization is not on XDefeat: nobody new is contained, and whoever still is stays so until their time ends or you release them");
     if (block && inside.size) for (const x of [...live]) if (entryFor(x.id)) { live.delete(x); try { x.end(); } catch (e) { onError(e); } }
   }
+  // ---- the same list on this server, for a restart while the console cannot be reached (contain mode only) ----------------
+  let kept = { list: null, at: 0 }, writing = null, toWrite = null;
+  function keep(a) {
+    if (!block || !o.file) return;
+    const list = JSON.stringify(a.entries);
+    if (list === kept.list && now() - kept.at < HOUR_MS) return;   // written when it changes, and once an hour to stay in date
+    kept = { list, at: now() }; toWrite = lastPull.get(a);
+    writing ??= (async () => { while (toWrite) { const s = toWrite; toWrite = null; await writeSigned(o.file, s); } })()
+      .catch((e) => { kept = { list: null, at: 0 }; onError(e); say(`the contained list could not be saved to the file you set (${e?.code ?? "unknown error"}), so it is not there after a restart`); })
+      .finally(() => { writing = null; });
+  }
+  function readKept() {
+    let why;
+    try {
+      const f = readSigned(o.file);
+      if (!f) return;
+      const at = signedAt(wireKey, f.text, f.sig), a = at === null ? null : JSON.parse(f.text);
+      if (!a || a.orgId !== o.orgId || a.kind !== "pull" || !listed(a)) why = "it is not signed by your console for this organization and trip key";
+      else if (at > now() + 301_000 || now() - at >= DAY_MS) why = "it is older than 24 hours";
+      else { take(a); return; }
+    } catch (e) { onError(e); why = e.message; }
+    say(`the saved contained list was not used: ${why}`);
+  }
+  if (block && o.file) readKept();
+  else if (block) say("no file is set, so after a restart nobody is contained until the console answers. Set file to keep the list on this server");
+  /** contain mode and nobody ever told us who is contained: neither the console since the start nor the file. */
+  const unknown = () => block && !haveList;
   /** your staff and allow list. A never() that throws starts nothing (starting = true) and lets nobody out. */
-  function isNever(id, starting) { try { return o.never(id) === true; } catch (e) { onError(e); return starting; } }
+  function isNever(id, starting) { try { return spellings(id).some((x) => o.never(x) === true); } catch (e) { onError(e); return starting; } }
   function entryFor(id) {
     if (!inside.size) return null;
     const t = now();
@@ -148,7 +197,7 @@ export function createContainment(o = {}) {
   const pending = new Map();
   async function report(h, p) {
     try {
-      const a = await call("caught", { identityHash: h, trigger: p.trigger, observed: !block, automatic: o.automatic === true, minutes });
+      const a = await call("caught", { app: o.app, identityHash: h, trigger: p.trigger, observed: !block, automatic: o.automatic === true, minutes });
       if (pending.get(h) === p) pending.delete(h);
       if (a.state === "capped") say("more identities were caught within an hour than your console contains or lists by itself: open Live defense, then Contained");
       if (a.state === "contained") await pull();
@@ -185,9 +234,13 @@ export function createContainment(o = {}) {
     if (!closed) send();
   }
   const loop = () => turn().finally(() => { if (!closed) { timer = setTimeout(loop, pullSeconds * 1000); timer.unref?.(); } });
-  // the first list, or timeoutMs at most: a restart never lets a contained identity in for a moment
+  // the first list, or timeoutMs at most. Then the file's list is in force, and without one the withoutList setting
   let firstDone; const first = new Promise((r) => { firstDone = r; });
-  const firstPull = pull().catch(onError).then(() => { settled = true; firstDone(); });
+  const firstPull = pull().catch(onError).then(() => {
+    settled = true;
+    if (unknown()) say(`the console cannot be reached and there is no saved list, so who is contained is not known. ${withoutList === "refuse" ? "Signed-in users are refused" : "Everybody is served"} until the console answers`);
+    firstDone();
+  });
   firstPull.then(() => { if (!closed) { timer = setTimeout(loop, pullSeconds * 1000); timer.unref?.(); } });
 
   // ---- requests ----------------------------------------------------------------------------------------------------------
@@ -216,6 +269,14 @@ export function createContainment(o = {}) {
         res.end(BODY);
         return;
       }
+      if (withoutList === "refuse" && unknown() && !isNever(id, false) && !res.headersSent) {
+        res.statusCode = 503;
+        res.setHeader("content-type", "application/json; charset=utf-8");
+        res.setHeader("cache-control", "no-store");
+        res.setHeader("retry-after", "5");
+        res.end(WAIT_BODY);
+        return;
+      }
       follow(id, res, () => (res.stream ?? res).destroy?.());
     } else if (!everSignedIn) {
       if (++seen === 1_000) say("no signed-in user in the first 1000 requests: check that identify(req) returns one and that this is mounted after your sign-in");
@@ -229,21 +290,28 @@ export function createContainment(o = {}) {
     mounted.add(mw);
     return mw;
   }
-  function upgrade(handler, identify = o.identify) {
+  function upgrade(handler, identify) {
+    // your sign-in middleware has not run on an upgrade request, so the option identify would find nobody there
+    if (typeof handler !== "function" || typeof identify !== "function") throw new Error("contain: upgrade(handler, identify) needs a function that reads the signed-in user from the raw upgrade request");
     return (req, socket, head) => {
       const go = () => {
         const id = signedIn(req, identify), e = id && block ? entryFor(id) : null;
+        if (id && !e && withoutList === "refuse" && unknown() && !isNever(id, false)) { refuse(socket, "503 Service Unavailable", WAIT_BODY); return; }
         if (!e) { if (id) follow(id, socket, () => socket.destroy()); return handler(req, socket, head); }
         try { record(e, req); } catch (err) { onError(err); }
-        socket.on("error", () => {});
-        socket.end(`HTTP/1.1 403 Forbidden\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${BODY.length}\r\nConnection: close\r\n\r\n${BODY}`);
+        refuse(socket, "403 Forbidden", BODY);
       };
       if (block && !settled) { const hush = () => {}; socket.on("error", hush); void first.then(() => { socket.off("error", hush); go(); }); } else go();
     };
   }
+  function refuse(socket, status, body) {
+    socket.on("error", () => {});
+    socket.end(`HTTP/1.1 ${status}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`);
+  }
   async function check(req) {
     if (block) await first;
     const id = signedIn(req), e = id && block ? entryFor(id) : null;
+    if (id && !e && withoutList === "refuse" && unknown() && !isNever(id, false)) return { contained: false, status: 503 };
     if (!e) return { contained: false };
     try { record(e, req); } catch (err) { onError(err); }
     return { contained: true, status: 403 };
@@ -288,7 +356,7 @@ export function createContainment(o = {}) {
   return Object.freeze({
     enabled: true, middleware, upgrade, check, caught, checkOrder,
     ready: () => first,
-    close: async () => { closed = true; clearTimeout(timer); await first; await sending; await sendAll(MAX_CLOSE_CALLS); },
+    close: async () => { closed = true; clearTimeout(timer); await first; await sending; await sendAll(MAX_CLOSE_CALLS); await writing; },
     tag: (who) => { const f = formsOf(who); return f ? tagOf(f[0]).slice(0, 12) : null; },
   });
 }

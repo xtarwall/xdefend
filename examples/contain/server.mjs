@@ -10,6 +10,7 @@ const PLANTED_KEY = process.env.PLANTED_KEY ?? "demo-planted-key-0001";
 
 const containment = createContainment({
   enabled: true,
+  app: process.env.APP_NAME ?? "contain-example",     // each app and environment needs its own name; the console shows it
   mode: process.env.CONTAIN_MODE ?? "observe",        // "contain" stops a contained user's requests
   automatic: process.env.CONTAIN_AUTOMATIC === "1",   // otherwise an owner or admin decides in the console
   consoleUrl: process.env.XTARWALL_CONSOLE_URL,
@@ -17,6 +18,7 @@ const containment = createContainment({
   tripKey: process.env.XTARWALL_TRIP_KEY,
   identify: (req) => req.user,
   never: ({ userId }) => userId === "staff-1",         // your staff and your allow list
+  file: process.env.CONTAINED_FILE,                    // optional: the list on this server, for a restart while the console is down
   onError: (e) => console.error("containment:", e.message),
 });
 const guard = createLiveGuard({
