@@ -869,6 +869,11 @@ module XDefend
     def match_info(info, ib, rules = @rule_list)
       views = ib ? info["views"] : nil
       urls = [info["url"]] + Array(info["alt_urls"])
+      # the first HARD match decides; a REPORT-only (soft) content hit never ends the scan — a later view (a different
+      # decoding of the same body) or a later alt_url may read as a hard rule (SSRF, a never-markup field). Remember the
+      # first soft across EVERY view and alt_url, and use it only if nothing hard-matches. Soft is judged on its own
+      # context at match time, so nothing is re-read.
+      soft = nil
       urls.each_with_index do |url, n|
         one = info.merge("url" => url)
         if n.zero? && views.is_a?(Array) && !views.empty?
@@ -876,16 +881,23 @@ module XDefend
           views.each do |v|
             c = ctx_for(one.merge("body" => v), true, true)
             r = Rules.match_rules(c, rules)
-            return [r, !r.soft.nil? && r.soft.call(c)] if r
+            next unless r
+            s = !r.soft.nil? && r.soft.call(c)
+            return [r, false] unless s
+            soft ||= [r, true]
           end
         else
           one = one.merge("body" => nil) if n > 0
           c = ctx_for(one, ib)
           r = Rules.match_rules(c, rules)
-          return [r, !r.soft.nil? && r.soft.call(c)] if r
+          if r
+            s = !r.soft.nil? && r.soft.call(c)
+            return [r, false] unless s
+            soft ||= [r, true]
+          end
         end
       end
-      nil
+      soft
     end
 
     def blocked_locked?(ip)

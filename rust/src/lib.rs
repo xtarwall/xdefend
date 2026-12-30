@@ -1362,13 +1362,24 @@ impl XDefend {
                 if bv.views.is_empty() {
                     return eval(&c);
                 }
+                // the first HARD match decides; a REPORT-only (soft) content hit never ends the view loop — a later view
+                // (a different decoding of the same body) may read as a hard rule (SSRF, a never-markup field). Remember
+                // the first soft, keep scanning, and use it only if no view hard-matches. eval returns the soft bool,
+                // computed on its own view, so the context is never re-read on a later body.
+                let mut soft: Option<(&'static Rule, bool)> = None;
                 for v in &bv.views {
                     set_view(&mut c, v);
-                    if let Some(x) = eval(&c) {
-                        return Some(x);
+                    match eval(&c) {
+                        Some((r, false)) => return Some((r, false)),
+                        Some((r, true)) => {
+                            if soft.is_none() {
+                                soft = Some((r, true));
+                            }
+                        }
+                        None => {}
                     }
                 }
-                None
+                soft
             }
             None => {
                 let mut c = new_ctx(info, self.inspect_body, self.max_body);

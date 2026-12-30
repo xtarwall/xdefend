@@ -2609,24 +2609,49 @@ final class XDefend
         }
         $views = $ib ? ($info['views'] ?? null) : null;
         if (is_array($views) && $views) {
+            // the first HARD match decides; a REPORT-only (soft) content hit never ends the view loop — a later view (a
+            // different decoding of the same body) may read as a hard rule (SSRF, a never-markup field). Remember the
+            // first soft and its context, keep scanning, and use it only if no view (nor the body-less pass) hard-matches.
+            $softR = null;
+            $softC = null;
             foreach ($views as $v) {
                 $one = $info;
                 $one['body'] = $v;
                 $c = $this->ctxFor($one, true, true);
                 $r = Rules::match($c, $ids);
-                if ($r) {
-                    $ctxOut = $c;
-                    return $r;
+                if ($r === null) {
+                    continue;
                 }
+                if ($r === 'xss.stored-script' && Rules::storedScriptSoft($c)) {
+                    if ($softR === null) {
+                        $softR = $r;
+                        $softC = $c;
+                    }
+                    continue;
+                }
+                $ctxOut = $c;
+                return $r;
             }
             $one = $info;
             unset($one['body']);
             $c = $this->ctxFor($one, false);
             $r = Rules::match($c, $ids);
-            if ($r) {
-                $ctxOut = $c;
+            if ($r !== null) {
+                if ($r === 'xss.stored-script' && Rules::storedScriptSoft($c)) {
+                    if ($softR === null) {
+                        $softR = $r;
+                        $softC = $c;
+                    }
+                } else {
+                    $ctxOut = $c;
+                    return $r;
+                }
             }
-            return $r;
+            if ($softR !== null) {
+                $ctxOut = $softC;
+                return $softR;
+            }
+            return null;
         }
         $c = $this->ctxFor($info, $ib);
         $r = Rules::match($c, $ids);

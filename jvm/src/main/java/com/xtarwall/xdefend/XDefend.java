@@ -1579,6 +1579,11 @@ public final class XDefend {
         if (bv.views.isEmpty()) {
             return hit(Rules.match(c, rs), c);
         }
+        // the first HARD match decides; a REPORT-only (soft) content hit never ends the view loop — a later view (a
+        // different decoding of the same body) may read as a hard rule (SSRF, a never-markup field). Remember the first
+        // soft, keep scanning, and use it only if no view hard-matches. The soft boolean is computed on its own view
+        // (hit), so no context snapshot is needed.
+        Match soft = null;
         for (Object v : bv.views) {
             if (v instanceof String) {
                 c.body = (String) v;
@@ -1588,9 +1593,12 @@ public final class XDefend {
                 c.bodyObj = v;
             }
             Match m = hit(Rules.match(c, rs), c);
-            if (m != null) return m;
+            if (m != null) {
+                if (!m.soft) return m;
+                if (soft == null) soft = m;
+            }
         }
-        return null;
+        return soft;
     }
 
     // ---- adapters: read a request the way the app will, put the body back --------------------------------------------

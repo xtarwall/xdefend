@@ -421,6 +421,11 @@ public sealed partial class XDefend
         }
         RulesT.Ctx c = ctxFor(info, false);
         if (bv.views.Count == 0) return hit(RulesT.match(c, rs), c);
+        // the first HARD match decides; a REPORT-only (soft) content hit never ends the view loop — a later view (a
+        // different decoding of the same body) may read as a hard rule (SSRF, a never-markup field). Remember the first
+        // soft, keep scanning, and use it only if no view hard-matches. The soft boolean is computed on its own view
+        // (hit), so no context snapshot is needed.
+        (RulesT.Rule rule, bool soft)? softM = null;
         foreach (object v in bv.views)
         {
             if (v is string sv)
@@ -434,9 +439,13 @@ public sealed partial class XDefend
                 c.bodyObj = v;
             }
             var m = hit(RulesT.match(c, rs), c);
-            if (m != null) return m;
+            if (m != null)
+            {
+                if (!m.Value.soft) return m;
+                softM ??= m;
+            }
         }
-        return null;
+        return softM;
     }
 
     /// <summary>

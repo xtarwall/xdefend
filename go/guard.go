@@ -1153,38 +1153,55 @@ func (g *Guard) Decide(info Info) (d Decision) {
 	if slamBody && g.inspectBody && g.failClosedUnknownLength && !info.lengthKnown && unknownLength(info.Headers, info.Body) {
 		bodyCut = true
 	}
-	var matchedCtx *requestContext // the context the last successful match came from (for the stored-XSS report-only re-check)
+	var matchedSoft bool // whether the rule returned by match() is a REPORT-only (soft) content hit, judged on its own view
 	ctxFor := func(one Info, ib bool) *requestContext {
 		c := newRequestContext(&one, ib, g.maxBody)
 		c.xssRefuseRoute = g.xssRouteHit(c.path)
 		return c
 	}
+	softOf := func(r *Rule, c *requestContext) bool { return r != nil && r.soft != nil && r.soft(c) }
 	match := func(rs []Rule) *Rule {
 		if isViews {
 			// the middleware's body views: each runs through the rules whole and on its own, never joined to another
-			// and cut; the first view that matches decides (one block, never counted twice)
+			// and cut. The first HARD match decides; a REPORT-only (soft) content hit never ends the view loop — a later
+			// view (a different decoding of the same body) may read as a hard rule (SSRF, a never-markup field). Remember
+			// the first soft, keep scanning, and use it only if no view hard-matches. Soft is judged on its own view at
+			// match time, so the context is never re-read on a later body.
 			one := info
 			one.Body = nil
 			c := ctxFor(one, false)
 			if len(bv.views) == 0 {
 				if r := matchRules(c, rs); r != nil {
-					matchedCtx = c
+					matchedSoft = softOf(r, c)
 					return r
 				}
 				return nil
 			}
+			var softR *Rule
 			for _, v := range bv.views {
 				c.body, c.bodyObj = wholeView(v)
-				if r := matchRules(c, rs); r != nil {
-					matchedCtx = c
-					return r
+				r := matchRules(c, rs)
+				if r == nil {
+					continue
 				}
+				if softOf(r, c) {
+					if softR == nil {
+						softR = r
+					}
+					continue
+				}
+				matchedSoft = false
+				return r
+			}
+			if softR != nil {
+				matchedSoft = true
+				return softR
 			}
 			return nil
 		}
 		c := ctxFor(info, g.inspectBody)
 		if r := matchRules(c, rs); r != nil {
-			matchedCtx = c
+			matchedSoft = softOf(r, c)
 			return r
 		}
 		return nil
@@ -1193,7 +1210,7 @@ func (g *Guard) Decide(info Info) (d Decision) {
 	// reset it so the full pass (which includes xss.stored-script and any later hard rule) decides. A content field is
 	// never refused, even under a slam / rising rule. Only a HARD forced match sets forced.
 	softYield := func(r *Rule) bool {
-		return r != nil && r.soft != nil && matchedCtx != nil && r.soft(matchedCtx)
+		return r != nil && r.soft != nil && matchedSoft
 	}
 	var r *Rule
 	forced := false
@@ -1245,7 +1262,7 @@ func (g *Guard) Decide(info Info) (d Decision) {
 	}
 	// a REPORT-only match (xss.stored-script on a content field): reported in BOTH modes, never a 403. Only true when r
 	// is the provisional soft match (no hard rule matched); read r.soft defensively so a synthetic rule never fires it.
-	reportOnly := r.soft != nil && matchedCtx != nil && r.soft(matchedCtx)
+	reportOnly := r.soft != nil && matchedSoft
 	unscannedHit := isViews && bv.uninspectable && g.uninspectOn
 	// an observe-only match of another rule never skips the body refusal a slammed body-reading rule forces (a body
 	// read the wrong way, or cut at maxBody): 403, the matched rule kept and reported as observed. A REPORT-only decision
