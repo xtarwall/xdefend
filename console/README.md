@@ -5,15 +5,15 @@ in-app request guard. It is **the only part of XDefend that talks to the network
 events and decoy touches to your Xtarwall Shield console, pulls the console's signed answers, and hands the guard only
 the answers whose signature verifies.
 
-Plain JavaScript, no dependencies, Web Crypto and `fetch`. One source file (`console.js`) plus a re-exporting
-`index.js`. Licence: Apache-2.0. Homepage: <https://xtarwall.com/defend/>.
+Plain JavaScript, no dependencies, Web Crypto and `fetch`. `index.js` only re-exports. Licence: Apache-2.0. Homepage: <https://xtarwall.com/defend/>.
 
 ## Why a separate package
 
 Least privilege. The guard decides every request locally and needs no network, so `@xtarwall/xdefend` has no network
 code at all: on its own it can never send your data anywhere. Reporting is a separate capability you opt into by
-installing this package and passing it in (dependency injection). The code that talks to the network is this one
-file, which you can audit on its own, pin, or leave out.
+installing this package and passing it in (dependency injection). The code that talks to the network is in this
+package only, which you can audit on its own, pin or leave out: `console.js` (events, decoy touches, pulls), `approvals.js`,
+`contain.js`, `exporters.js` and `login.js` (the `xdefend login` command).
 
 ## Use
 
@@ -84,12 +84,12 @@ events, pulls, answers and decoy reports carry signed telemetry that must not cr
   IPv6 /48 and 500 from one /16 or /32 (past that a touch is sent without coalescing, so a flood of sources cannot hide
   a new source's first touch; such touches are rate-bounded: 2 a second per /24 | /48 with a burst of 4, 50 a second in
   all with a burst of 50, plus 10 a second kept for a quiet network's first touch, at most 1 a second of them per
-  /16 | /32, and dropped past that; known limit (REVIEW-XD-PR115-R2): the quiet reserve is shared, so about 10 or more /16s (or /32s) taking turns, each
+  /16 | /32, and dropped past that; known limit: the quiet reserve is shared, so about 10 or more /16s (or /32s) taking turns, each
   under its own 1 a second, can still use up the whole 10 a second reserve while a flood keeps the global bucket empty;
   only decoy telemetry is affected (the decoy answer and any local block never depend on it).); at most 16
   reports outstanding from one /24 | /48 and 25 from one /16 | /32 (also with `coalesceMs` 0), and the last 16 of the
   256 slots only for a network with none open. A source that is not an IP is never coalesced with another. Touches dropped at a cap
-  reach `onError` at most once a second with a count, never from inside `trip()`. A trip also carries `request` (W12A):
+  reach `onError` at most once a second with a count, never from inside `trip()`. A trip also carries `request`:
   the request's `Sec-Fetch-Site` / `Sec-Fetch-Mode` and, for a canary, the lowercase header that presented it and its
   scheme (`presentedHeader` / `presentedScheme` on the `req`, set by the decoy guard), known values only, left out when
   empty. The path is built from the raw
@@ -303,6 +303,12 @@ What happens when something is wrong, in `contain` mode:
 
 Know this before you rely on it:
 
+- The guard itself must run with `mode: "block"` and `contain: true`. With the guard in `observe` nobody is ever caught, so nobody
+  is contained. Only containment starts in `observe`.
+- A planted key catches a user only when the request is a script request from your own pages, or comes from a client that sends no
+  `Cookie` header and none of the headers a browser adds (`Origin`, `Sec-Fetch-*`; Node's own `fetch` adds one too). Any other
+  request with the key is reported and contains nobody. This is on purpose: otherwise another website could make a real user's
+  browser send the key and get that user contained. A stolen session is usually a cookie, so do not count on the planted key alone.
 - It covers the routes mounted after it, on servers that run it. A route before it, another service or a direct database
   connection is not covered. `checkOrder` throws for a route or router mounted earlier and names every other function mounted
   earlier (a session, a security header). Check that none of them answers requests itself, then list them in `before`.
@@ -321,7 +327,11 @@ for each stopped request the time, the method, a private tag of the path, the st
 path, the query, the body, a header or the IP. Each server records up to 600 requests an hour for one contained user one by
 one and counts the rest in one line. A server that stops without `containment.close()` loses what it had not sent yet.
 
-`containment.check(req)` gives the decision without a response, for other frameworks. When it has a `status`, answer with that.
+An owner or admin can switch on a short notice for contained users in Live defense > Contained (off by default). It tells a real
+user who was contained by mistake whom to contact. The words are fixed and exported as `NOTICE`. A page of yours can show them. With a
+console that does not have the notice yet, nothing changes.
+
+`containment.check(req)` gives the decision without a response, for other frameworks. When it has a `status`, answer with that, and with its `message` when it has one.
 
 ## Link this terminal's sign-in approval (`xdefend login`)
 
@@ -398,7 +408,7 @@ import { createLiveGuard, describeFeedEvent, feedSeverity, toSiemEvent } from "@
 import { createOtlpLogExporter } from "@xtarwall/xdefend-console/exporters";
 const otlp = createOtlpLogExporter({ endpoint: "https://collector.internal:4318/v1/logs", headers: { authorization: `Bearer ${process.env.OTLP_TOKEN}` },
   describe: describeFeedEvent, severity: feedSeverity, fields: toSiemEvent, onError: console.error });
-const guard = createLiveGuard({ onEvent: (ev) => otlp.push(ev) });
+const guard = createLiveGuard({ onEvent: (ev) => { otlp.push(ev); } });
 ```
 
 ### Cloud security services
@@ -444,5 +454,5 @@ What holds for all three:
 import { createSecurityHubExporter } from "@xtarwall/xdefend-console/exporters";
 const hub = createSecurityHubExporter({ region: "us-east-1", accountId: "111111111111",
   credentials: async () => myCredentialStore.current(), onError: console.error });
-const guard = createLiveGuard({ onEvent: (ev) => hub.push(ev) });
+const guard = createLiveGuard({ onEvent: (ev) => { hub.push(ev); } });
 ```

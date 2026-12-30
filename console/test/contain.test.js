@@ -26,7 +26,7 @@ function fakeConsole() {
     assert.equal(m[2], hex(KEY, `${m[1]}.${init.body}`));
     c.raw.push(init.body);
     const b = JSON.parse(init.body); let out;
-    if (b.kind === "pull") { c.pulls++; out = { state: c.plan ? "on" : "off", entries: [...c.inside.values()] }; }
+    if (b.kind === "pull") { c.pulls++; out = { state: c.plan ? "on" : "off", entries: [...c.inside.values()], ...(c.notice === undefined ? {} : { notice: c.notice }) }; }
     else if (b.kind === "caught") {
       c.caught.push(b);
       if (!c.plan) out = { state: "off" };
@@ -278,6 +278,25 @@ test("the same user id in two apps is two people: caught in staging, still serve
   assert.deepEqual([(await staging.get("5")).status, (await prod.get("5")).status], [403, 200]);
   const said = [], k = createContainment({ enabled: true, consoleUrl: "https://console.test", orgId: ORG, tripKey: TRIP.toString("base64url"), identify: () => null, never: () => false, fetch: c.fetch, onStatus: (m) => said.push(m) });
   assert.equal(k.enabled, false); assert.match(said[0], /^off: no app name/);
+});
+
+test("the notice: only for a contained user, only while the console says exactly yes, kept with the saved list", async () => {
+  const c = fakeConsole(), dir = mkdtempSync(join(tmpdir(), "xw-notice-")), file = join(dir, "contained.json");
+  open.push(() => rmSync(dir, { recursive: true, force: true }));
+  const s = await app(c, { file }), q = { url: "/a", headers: { "x-user": "u1" } };
+  c.contain(s.tag("u1"));
+  await until(async () => (await s.k.check(q)).contained, "contained");
+  assert.deepEqual(await s.k.check(q), { contained: true, status: 403 }, "off by default");
+  c.notice = "yes"; const n = c.pulls; await until(() => c.pulls > n + 1, "two more lists");
+  assert.equal((await s.k.check(q)).message, undefined, "only true switches it on");
+  c.notice = true; await until(async () => (await s.k.check(q)).message, "notice on");
+  assert.equal((await s.k.check(q)).message, api.NOTICE);
+  assert.deepEqual(await s.k.check({ url: "/a", headers: { "x-user": "u2" } }), { contained: false });
+  await until(() => readFileSync(file, "utf8").includes("notice"), "saved");
+  const down = fakeConsole(); down.down = true;
+  assert.equal((await (await app(down, { file })).k.check(q)).message, api.NOTICE, "after a restart with the console down");
+  c.notice = false; await until(async () => !(await s.k.check(q)).message, "off again");
+  assert.doesNotMatch(api.NOTICE, /logged|record|authori[sz]|illegal|attack|intruder|caught|contain|decoy|trap|fake|monitor|https?:|\u2014/i);
 });
 
 test("a restart while the console is down: the saved list still holds, only its owner can read it, and it has no user id", async () => {

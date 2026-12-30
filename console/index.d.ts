@@ -42,9 +42,11 @@ export interface ConsoleReporter {
   pull(): Promise<unknown> | null;
   /** wait at most timeoutMs (default 5000) for queued, retrying and in-flight reports; true when idle, false at the deadline. */
   drain(timeoutMs?: number): Promise<boolean>;
+  /** the shape the guard's own `reporter` type asks for */
+  drain(): Promise<void>;
   /** a slam action the guard hands over ("rule_slammed" or "slam_blocked"), sent as a minimal signed event to
    *  <console>/api/defend/trap; any other kind is ignored */
-  /** W13U-x6: one signed release to <console>/api/defend/trip-release (header x-xtarwall-defend-org, 429 retried up to 3
+  /** one signed release to <console>/api/defend/trip-release (header x-xtarwall-defend-org, 429 retried up to 3
    *  times after retryAfterSeconds); resolves once recorded, rejects on anything else (401: re-pull the trip key) */
   tripRelease(release: TripRelease): Promise<{ releaseId: string; dropped: number; pathCut: number }>;
   trap(kind: "rule_slammed" | "slam_blocked", info: { ip?: string; asn?: number; country?: string; userAgent?: string; method?: string; path?: string | null; ref?: string | null; count?: number }): Promise<number> | undefined;
