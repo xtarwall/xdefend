@@ -1216,7 +1216,9 @@ final class Rules
         $segs = preg_split('/[\[\].]/', $k);
         for ($i = count($segs) - 1; $i >= 0; $i--) {
             $s = $segs[$i];
-            if ($s === '' || ctype_digit($s)) {
+            // ctype_digit() needs the ctype extension (a shared ext `php -n` does not load); strspn over the digit
+            // set is a dependency-free equivalent for a non-empty string (all bytes are ASCII 0-9).
+            if ($s === '' || strspn($s, '0123456789') === strlen($s)) {
                 continue;
             }
             return in_array(strtolower($s), self::$C['moneyFields'], true);

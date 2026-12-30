@@ -438,8 +438,8 @@ type Guard struct {
 	encodingOn              bool
 	uninspectOn             bool
 	unscannedOn             bool
-	strictUploads           bool // opt-in, default off: refuse a multipart part the guard could not fully inspect
-	failClosedUnknownLength bool // opt-in, default off (0.1.10 item 21): a body with no Content-Length is unread under a slammed body rule
+	strictUploads           bool            // opt-in, default off: refuse a multipart part the guard could not fully inspect
+	failClosedUnknownLength bool            // opt-in, default off (0.1.10 item 21): a body with no Content-Length is unread under a slammed body rule
 	xssRefuseRoutes         []string        // raw xss-stored-refuse opt-in routes (validated, start with "/"); nil = none
 	xssRefuseRoutesCanon    map[string]bool // the same routes canonicalised with the slam case fold (built once, lazily)
 	xssRouteOnce            sync.Once

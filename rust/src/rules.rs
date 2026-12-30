@@ -107,7 +107,7 @@ fn money_neg_query(c: &Ctx) -> bool {
             Some(v) if is_neg_value(v) => {}
             _ => continue,
         }
-        for s in p.k.rsplit(|ch| ch == '[' || ch == ']' || ch == '.') {
+        for s in p.k.rsplit(['[', ']', '.']) {
             if s.is_empty() || s.bytes().all(|b| b.is_ascii_digit()) {
                 continue; // empty or an array index: not the field name
             }

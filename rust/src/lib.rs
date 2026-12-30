@@ -1372,9 +1372,8 @@ impl XDefend {
                     match eval(&c) {
                         Some((r, false)) => return Some((r, false)),
                         Some((r, true)) => {
-                            if soft.is_none() {
-                                soft = Some((r, true));
-                            }
+                            // keep the FIRST soft match; a later view may still hard-match and return above
+                            soft.get_or_insert((r, true));
                         }
                         None => {}
                     }
