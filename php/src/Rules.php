@@ -90,7 +90,7 @@ final class Rules
     }
 
     private const KNOWN = ['probe.secret-file', 'sqli.tautology', 'sqli.union-select', 'sqli.stacked-query', 'sqli.time-delay',
-        'traversal.parent-dir', 'ssrf.metadata-host', 'xss.script-tag', 'authz.jwt-alg-none', 'encoding.overlong',
+        'traversal.parent-dir', 'ssrf.metadata-host', 'xss.script-tag', 'xss.stored-script', 'authz.jwt-alg-none', 'encoding.overlong',
         'money.negative-amount', 'probe.scanner-ua'];
 
     /** the portable dialect as a PCRE pattern */
@@ -969,6 +969,89 @@ final class Rules
         }
     }
 
+    // ---- the stored-XSS rule's key-aware body walk (rules.js storedScriptScan) ------------------------------------
+    /** the body-string signature: a <script tag OR an inline event handler (the shared xssUnit tokenizer / backstop);
+     *  NO javascript: branch (free text like "JavaScript: The Good Parts" must not fire). */
+    private static function storedScriptSig(string $s): bool
+    {
+        return self::test('storedScript', $s) || self::xssUnit($s);
+    }
+
+    /** a content field (REPORT only, never refuse): it legitimately carries HTML / code. Checked FIRST, so it wins when
+     *  a key matches both classes (title_html is content, not a never-markup title). */
+    private static function storedContentKey(string $k): bool
+    {
+        return self::test('xssContentKey', $k);
+    }
+
+    /** a never-markup field (REFUSE): a bare or prefixed name / title / email / phone / address / author. Only when the
+     *  key is NOT a content field. */
+    private static function storedNeverMarkupKey(string $k): bool
+    {
+        return !self::storedContentKey($k) && self::test('xssNeverMarkupKey', $k);
+    }
+
+    /** walk a parsed body keeping each string's immediate object key (an array element inherits the nearest object key;
+     *  a keyless / top-level string has key null). Returns [fired, refuseKey]: fired = any value has the signature;
+     *  refuseKey = at least one firing value sits under a never-markup key. Iterative; object cycles skipped. */
+    private static function storedScriptWalk($root): array
+    {
+        $fired = false;
+        $refuse = false;
+        $seen = [];
+        $stack = [[$root, null]];
+        while ($stack) {
+            [$v, $key] = array_pop($stack);
+            if (is_string($v)) {
+                if (self::storedScriptSig($v)) {
+                    $fired = true;
+                    if ($key !== null && self::storedNeverMarkupKey($key)) {
+                        $refuse = true;
+                    }
+                }
+            } elseif (Js::isList($v)) {
+                for ($i = count($v) - 1; $i >= 0; $i--) {
+                    $stack[] = [$v[$i], $key]; // inherit the nearest object key
+                }
+            } elseif (Js::isContainer($v)) {
+                $oid = spl_object_id($v);
+                if (isset($seen[$oid])) {
+                    continue;
+                }
+                $seen[$oid] = true;
+                foreach (Js::entries($v) as [$k, $x]) {
+                    $stack[] = [$x, $k];
+                }
+            }
+        }
+        return [$fired, $refuse];
+    }
+
+    /** the stored-XSS verdict for a request: [fired, refuseKey]. A body the app parsed into a container (bodyObj) is
+     *  walked whole; otherwise the body TEXT is JSON-parsed ONLY when it was read whole (not truncated) — a cut or
+     *  non-JSON body never fires. The route opt-in (xssRefuseRoute) is applied in storedScriptSoft, not here. */
+    public static function storedScriptScan(RequestContext $c): array
+    {
+        if (Js::isContainer($c->bodyObj) || Js::isList($c->bodyObj)) {
+            return self::storedScriptWalk($c->bodyObj);
+        }
+        if ($c->body !== '' && !$c->truncated) {
+            [$ok, $doc] = Js::jsonParse($c->body);
+            if ($ok) {
+                return self::storedScriptWalk($doc);
+            }
+        }
+        return [false, false];
+    }
+
+    /** true when this request's stored-script hit is REPORT-only (a content field, not a never-markup key, and not an
+     *  opted-in route): the match is remembered but yields to any later hard rule (rules.js `soft`). */
+    public static function storedScriptSoft(RequestContext $c): bool
+    {
+        [$fired, $refuse] = self::storedScriptScan($c);
+        return $fired && !$refuse && $c->xssRefuseRoute !== true;
+    }
+
     private static function ssrfUnits(RequestContext $c): array
     {
         $units = [$c->path];
@@ -1105,17 +1188,34 @@ final class Rules
             if ($v === null || !preg_match('/^-\s*[0-9]/', $v)) {
                 continue;
             }
-            $segs = preg_split('/[\[\].]/', $k);
-            for ($i = count($segs) - 1; $i >= 0; $i--) {
-                $s = $segs[$i];
-                if ($s === '' || ctype_digit($s)) {
-                    continue;
-                }
-                if (in_array(strtolower($s), self::$C['moneyFields'], true)) {
-                    return true;
-                }
-                break;
+            if (self::moneyKeyHit($k)) {
+                return true;
             }
+            // PHP ONLY (php_register_variable): a real PHP app sees the key with its BASE name (before the first '[')
+            // normalised — leading spaces stripped, ' ' and '.' turned into '_'. So "seat.count", "+tip" (" tip") and
+            // "unit+price" ("unit price") arrive as seat_count / tip / unit_price. Normalise the base, then run the SAME
+            // segment walk, so a flat money name fires while a bracketed FILTER (price[gte]=-10) still does not. Other
+            // ports mark the shared case N/A.
+            $br = strpos($k, '[');
+            $base = str_replace([' ', '.'], '_', ltrim($br === false ? $k : substr($k, 0, $br), ' '));
+            $nk = $br === false ? $base : $base . substr($k, $br);
+            if ($nk !== $k && self::moneyKeyHit($nk)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** the key's last non-empty non-numeric segment (split on '[' ']' '.') is a money field name (ASCII-lower, whole) */
+    private static function moneyKeyHit(string $k): bool
+    {
+        $segs = preg_split('/[\[\].]/', $k);
+        for ($i = count($segs) - 1; $i >= 0; $i--) {
+            $s = $segs[$i];
+            if ($s === '' || ctype_digit($s)) {
+                continue;
+            }
+            return in_array(strtolower($s), self::$C['moneyFields'], true);
         }
         return false;
     }
@@ -1383,6 +1483,8 @@ final class Rules
                     }
                 }
                 return false;
+            case 'xss.stored-script':
+                return self::storedScriptScan($c)[0];
             case 'authz.jwt-alg-none':
                 return self::jwtAlgNone($c);
             case 'encoding.overlong':
@@ -1445,13 +1547,17 @@ final class Rules
         $rawQuery = Js::slice($q !== false ? substr($raw, $q + 1) : '', self::$C['queryMax']);
         $body = '';
         $bodyObj = null;
+        $truncated = false;
         $b = $info['body'] ?? null;
         if ($inspectBody && $b !== null) {
             if (is_string($b)) {
                 $body = $whole ? $b : Js::slice($b, $max);
+                $truncated = !$whole && strlen($body) < strlen($b);
             } elseif (Js::isContainer($b)) {
                 $bodyObj = $b;
-                $body = $whole ? Js::stringify($b) : Js::slice(Js::stringify($b), $max);
+                $full = Js::stringify($b);
+                $body = $whole ? $full : Js::slice($full, $max);
+                $truncated = !$whole && strlen($body) < strlen($full);
             }
         }
         $rawParts = $rawQuery === '' ? [] : explode('&', $rawQuery);
@@ -1484,17 +1590,26 @@ final class Rules
         $c->headers = is_array($hd) ? $hd : null;
         $c->body = $body;
         $c->bodyObj = $bodyObj;
+        $c->truncated = $truncated;
         return $c;
     }
 
     /** the first rule (of `ids`, in match order) the request matches, or null */
     public static function match(RequestContext $c, ?array $ids = null): ?string
     {
+        // a REPORT-only xss.stored-script content hit (storedScriptSoft) is remembered but YIELDS to any later hard
+        // rule; it is the decision only when nothing after it matches (rules.js matchRules provisional soft).
+        $soft = null;
         foreach ($ids ?? self::$IDS as $id) {
-            if (self::fires($id, $c)) {
-                return $id;
+            if (!self::fires($id, $c)) {
+                continue;
             }
+            if ($soft === null && $id === 'xss.stored-script' && self::storedScriptSoft($c)) {
+                $soft = $id;
+                continue;
+            }
+            return $id;
         }
-        return null;
+        return $soft;
     }
 }
