@@ -219,6 +219,9 @@ pub struct Options {
     pub allow_block: bool,
     /// rule ids that are switched off
     pub disable: Vec<String>,
+    /// xss.stored-script per-route opt-in (default empty): request paths (each starting with "/") where a content-field
+    /// hit may REFUSE too ("this route never takes HTML"). Without it a content field is only reported.
+    pub xss_stored_refuse_routes: Vec<String>,
     /// your decoy routes and canary keys: a touch answers 404 / 401 and, in block mode, blocks the source
     pub decoys: Option<Arc<DecoyGuard>>,
     /// CONTAIN (opt-in, default false): with `Mode::Block` (`allow_block` not false) and `trap`, the guard calls your
@@ -331,6 +334,7 @@ impl Default for Options {
             mode: Mode::Observe,
             allow_block: true,
             disable: Vec::new(),
+            xss_stored_refuse_routes: Vec::new(),
             decoys: None,
             contain: false,
             trap: None,
@@ -565,6 +569,8 @@ pub struct XDefend {
     allow_block: bool,
     hints: bool,
     rules: Vec<&'static Rule>,
+    /// the xss-stored-refuse routes canonicalised with the slam case fold (None = none configured)
+    xss_refuse_routes_canon: Option<HashSet<String>>,
     decoys: Option<Arc<DecoyGuard>>,
     contain: Option<contain::Hooks>,
     tarpit: Option<contain::TarpitGate>,
@@ -740,6 +746,14 @@ impl XDefend {
         }));
         let max_sources = clamp_int(o.max_sources, g.max_sources);
         let (slam_on, slam_case) = o.trap.as_ref().map_or((false, false), |t| (t.slam, t.case_sensitive_paths));
+        // xss.stored-script per-route opt-in, canonicalised with the SAME helper and case fold the slam gate uses, so a
+        // trailing / duplicate slash, dot segment, ';params' or (default) case cannot slip it (review 22:31 #3)
+        let xss_refuse_routes_canon: Option<HashSet<String>> = if o.xss_stored_refuse_routes.is_empty() {
+            None
+        } else {
+            assert!(o.xss_stored_refuse_routes.iter().all(|p| p.starts_with('/')), "xdefend: xss_stored_refuse_routes must be request paths starting with \"/\"");
+            Some(o.xss_stored_refuse_routes.iter().map(|p| canon_path(p, slam_case)).collect())
+        };
         let console = Arc::new(reporter::ConsoleShared::new(tables.clone(), o.now.clone(), max_sources, o.on_error.clone(), o.allow_block, slam_on, slam_case, o.reporter.clone()));
         if let Some(rep) = &o.reporter {
             // the reporter gets the only way to apply an answer, once, here; it is never exposed on the guard
@@ -760,6 +774,7 @@ impl XDefend {
             rl_matches,
             rl_per_ms,
             rl_hold_ms,
+            xss_refuse_routes_canon,
             inspect_body: o.inspect_body,
             max_body: o.max_body,
             max_read,
@@ -1319,7 +1334,16 @@ impl XDefend {
 
     /// The rules over the request: the adapter's body views each whole and on their own (the first view that matches
     /// decides), else the body handed to decide.
-    fn match_body(&self, info: &Info, views: Option<&BodyViews>, rs: &[&'static Rule]) -> Option<&'static Rule> {
+    /// true when the path canonically matches a configured xss-stored-refuse route (both sides canonicalised).
+    fn xss_route_hit(&self, path: &str) -> bool {
+        self.xss_refuse_routes_canon.as_ref().is_some_and(|s| s.contains(&canon_path(path, self.console.slam_case)))
+    }
+
+    /// Returns the matched rule and whether it is a REPORT-only (soft) content hit in the context it matched on.
+    fn match_body(&self, info: &Info, views: Option<&BodyViews>, rs: &[&'static Rule]) -> Option<(&'static Rule, bool)> {
+        let eval = |c: &rules::Ctx| -> Option<(&'static Rule, bool)> {
+            match_rules(c, rs).map(|r| (r, r.soft.is_some_and(|s| s(c))))
+        };
         match views {
             Some(bv) => {
                 // the head only: the body views are never copied (a deep document is cloned or dropped once, not per view)
@@ -1334,18 +1358,23 @@ impl XDefend {
                     country: None,
                 };
                 let mut c = new_ctx(&one, false, self.max_body);
+                c.xss_refuse_route = self.xss_route_hit(&c.path);
                 if bv.views.is_empty() {
-                    return match_rules(&c, rs);
+                    return eval(&c);
                 }
                 for v in &bv.views {
                     set_view(&mut c, v);
-                    if let Some(r) = match_rules(&c, rs) {
-                        return Some(r);
+                    if let Some(x) = eval(&c) {
+                        return Some(x);
                     }
                 }
                 None
             }
-            None => match_rules(&new_ctx(info, self.inspect_body, self.max_body), rs),
+            None => {
+                let mut c = new_ctx(info, self.inspect_body, self.max_body);
+                c.xss_refuse_route = self.xss_route_hit(&c.path);
+                eval(&c)
+            }
         }
     }
 
@@ -1588,9 +1617,17 @@ impl XDefend {
         }
         let mut r: Option<&'static Rule> = None;
         let mut forced = false;
+        let mut report_only = false;
+        // a REPORT-only xss.stored-script content hit in a slam / rising (forced) pass is PROVISIONAL and non-suppressing:
+        // it is ignored here so the full pass (which includes xss.stored-script and any later hard rule) decides. Only a
+        // HARD forced match sets forced; a content field is never refused, even under a slam / rising rule.
         if !blocking && !forced_rules.is_empty() {
-            r = self.match_body(info, views, &forced_rules);
-            forced = r.is_some();
+            if let Some((m, soft)) = self.match_body(info, views, &forced_rules) {
+                if !soft {
+                    r = Some(m);
+                    forced = true;
+                }
+            }
         }
         // RISING block rules (W13U-x5): tried first, as a slammed rule is, so an earlier rule's observe-only match never
         // hides them; they block in observe mode too (an org's allow-block choice), never with allow_block false
@@ -1599,15 +1636,21 @@ impl XDefend {
             if !rb.is_empty() {
                 let rr: Vec<&'static Rule> = self.rules.iter().copied().filter(|x| rb.contains(&x.id)).collect();
                 if !rr.is_empty() {
-                    r = self.match_body(info, views, &rr);
-                    forced = r.is_some();
+                    if let Some((m, soft)) = self.match_body(info, views, &rr) {
+                        if !soft {
+                            r = Some(m);
+                            forced = true;
+                        }
+                    }
                 }
             }
         }
         let uninspectable = views.is_some_and(|v| v.uninspectable) && self.uninspect_on;
         if r.is_none() {
-            r = self.match_body(info, views, rules);
-            if r.is_none() && uninspectable {
+            if let Some((m, soft)) = self.match_body(info, views, rules) {
+                r = Some(m);
+                report_only = soft; // the full pass found only the provisional soft (report-only) content hit
+            } else if uninspectable {
                 r = Some(uninspectable_rule()); // after every rule: a body read the wrong way
                 forced = forced_body; // a slammed body-reading rule refuses it in observe mode too
             }
@@ -1624,11 +1667,16 @@ impl XDefend {
         };
         let synthetic = r.id == UNINSPECTABLE_ID;
         // an observe-only match of another rule never skips the body refusal a slammed body-reading rule forces (a body
-        // read the wrong way, or cut at max_body): 403, the matched rule kept and reported as observed
-        let body_refused = !blocking && !forced && !synthetic && (forced_body && uninspectable || body_cut);
-        let action = if blocking || forced { "blocked" } else { "observed" };
+        // read the wrong way, or cut at max_body): 403, the matched rule kept and reported as observed. A REPORT-only
+        // decision must not suppress it either: a cut body in ANY mode, and an unread body in block / forced mode, answer.
+        let body_refused = if report_only {
+            body_cut || (uninspectable && (blocking || forced_body))
+        } else {
+            !blocking && !forced && !synthetic && (forced_body && uninspectable || body_cut)
+        };
+        let action = if (blocking || forced) && !report_only { "blocked" } else { "observed" };
         if self.console.reporter.is_none() && self.hints && !HINTED.load(Ordering::SeqCst) {
-            hint_once(&r.id, blocking || forced);
+            hint_once(&r.id, action == "blocked");
         }
         // among the synthetic body.* answers only body.unscanned reaches on_event (emitted by the adapters); the
         // reporter gets the same matches
@@ -1643,6 +1691,10 @@ impl XDefend {
         }
         if forced || body_refused {
             return (Decision { respond: Some(resp(&s.blocked)), rule: Some(r.id.clone()), tarpit: false }, forced_body);
+        }
+        // report-only: the event was emitted (observed) above; never a 403, never counted toward the repeat-source limit
+        if report_only {
+            return (Decision { respond: None, rule: Some(r.id.clone()), tarpit: false }, forced_body);
         }
         if !blocking {
             return (Decision { respond: None, rule: Some(r.id.clone()), tarpit: false }, forced_body);
@@ -1666,6 +1718,7 @@ fn uninspectable_rule() -> &'static Rule {
         family: "evasion".into(),
         title: "a body the guard cannot read the way the app would (a charset that reads two ways or that this port cannot decode, a multipart body the frameworks read differently)".into(),
         test: |_| false,
+        soft: None, // a synthetic refusal is never a report-only content hit; present so r.soft is read without panic (review 22:43)
     })
 }
 

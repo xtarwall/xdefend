@@ -16,6 +16,16 @@ pub(crate) struct Rule {
     #[allow(dead_code)]
     pub title: String,
     pub test: fn(&Ctx) -> bool,
+    /// soft (optional): a REPORT-only hit that yields to any later rule and is never refused (reported in both modes).
+    /// Only xss.stored-script sets it (a content-field hit). Always present on every Rule so it is read without panic.
+    pub soft: Option<fn(&Ctx) -> bool>,
+}
+
+fn rule_soft(id: &str) -> Option<fn(&Ctx) -> bool> {
+    match id {
+        "xss.stored-script" => Some(stored_script_soft),
+        _ => None,
+    }
 }
 
 fn rule_test(id: &str) -> Option<fn(&Ctx) -> bool> {
@@ -31,6 +41,7 @@ fn rule_test(id: &str) -> Option<fn(&Ctx) -> bool> {
         },
         "ssrf.metadata-host" => |c| bare_hit(&format!("{} {}", c.pq(), c.body)) || ssrf_hit(c),
         "xss.script-tag" => |c| pat().xss_script_or_js_url.is_match(&c.query) || c.parts.iter().any(|x| xss_unit(x)) || c.params.iter().any(|p| xss_unit(&p.k) || p.v.as_deref().is_some_and(xss_unit)),
+        "xss.stored-script" => |c| stored_script_scan(c).0,
         "authz.jwt-alg-none" => jwt_alg_none,
         "encoding.overlong" => |c| c.malformed,
         "money.negative-amount" => |c| pat().money_negative_body.is_match(&c.body) || money_neg_query(c),
@@ -48,7 +59,7 @@ pub(crate) fn all_rules() -> &'static [Rule] {
         let mut missing = Vec::new();
         for r in &spec().rules {
             match rule_test(&r.id) {
-                Some(t) => out.push(Rule { id: r.id.clone(), family: r.family.clone(), title: r.title.clone(), test: t }),
+                Some(t) => out.push(Rule { id: r.id.clone(), family: r.family.clone(), title: r.title.clone(), test: t, soft: rule_soft(&r.id) }),
                 None => missing.push(r.id.clone()),
             }
         }
@@ -527,6 +538,77 @@ fn handler_backstop(s: &str) -> bool {
     }
 }
 
+// ---- the stored-XSS rule's key-aware body walk (rules.js storedScriptScan) ------------------------------------------
+/// a <script tag OR an inline event handler (the shared xss_unit tokenizer / backstop); NO javascript: branch.
+fn stored_script_sig(s: &str) -> bool {
+    pat().stored_script.is_match(s) || xss_unit(s)
+}
+
+/// a content field (REPORT only, never refuse); checked FIRST so it wins when a key matches both classes.
+fn stored_content_key(k: &str) -> bool {
+    pat().xss_content_key.is_match(k)
+}
+
+/// a never-markup field (REFUSE), only when NOT a content field.
+fn stored_never_markup_key(k: &str) -> bool {
+    !stored_content_key(k) && pat().xss_never_markup_key.is_match(k)
+}
+
+/// walk a parsed body keeping each string's immediate object key (an array element inherits the nearest object key; a
+/// keyless / top-level string has key None). Returns (fired, refuse_key). Iterative (a deep body cannot overflow).
+fn stored_script_walk(root: &JsValue) -> (bool, bool) {
+    let mut fired = false;
+    let mut refuse = false;
+    let mut stack: Vec<(&JsValue, Option<&str>)> = vec![(root, None)];
+    while let Some((v, key)) = stack.pop() {
+        match v {
+            JsValue::Str(s) => {
+                if stored_script_sig(s) {
+                    fired = true;
+                    if let Some(k) = key {
+                        if stored_never_markup_key(k) {
+                            refuse = true;
+                        }
+                    }
+                }
+            }
+            JsValue::Arr(a) => {
+                for x in a.iter().rev() {
+                    stack.push((x, key)); // inherit the nearest object key
+                }
+            }
+            JsValue::Obj(o) => {
+                for (k, x) in o {
+                    stack.push((x, Some(k.as_str())));
+                }
+            }
+            _ => {}
+        }
+    }
+    (fired, refuse)
+}
+
+/// a body the app parsed into a container (body_obj) is walked whole; otherwise the body TEXT is JSON-parsed ONLY when
+/// it was read whole (not truncated) — a cut or non-JSON body never fires.
+fn stored_script_scan(c: &Ctx) -> (bool, bool) {
+    if let Some(o) = &c.body_obj {
+        return stored_script_walk(o);
+    }
+    if !c.body.is_empty() && !c.truncated {
+        if let Some(d) = json_parse(&c.body) {
+            return stored_script_walk(&d);
+        }
+    }
+    (false, false)
+}
+
+/// the hit is REPORT-only (a content field, not a never-markup key, and not an opted-in route): it yields to any later
+/// hard rule and is never refused.
+fn stored_script_soft(c: &Ctx) -> bool {
+    let (fired, refuse) = stored_script_scan(c);
+    fired && !refuse && !c.xss_refuse_route
+}
+
 fn xss_unit(s: &str) -> bool {
     s.contains('<') && (has_event_handler(s) || handler_backstop(s))
 }
@@ -587,6 +669,10 @@ pub(crate) struct Ctx<'a> {
     pub headers: &'a [(String, String)],
     pub body: String,
     pub body_obj: Option<JsValue>,
+    /// rules.js requestContext truncated: the body text was cut at max_body (the stored-XSS rule never JSON-parses it).
+    pub truncated: bool,
+    /// the guard set this for a canonically-matched xss-stored-refuse route (a content hit refuses there).
+    pub xss_refuse_route: bool,
 }
 
 impl<'a> Ctx<'a> {
@@ -734,7 +820,8 @@ pub(crate) fn new_ctx<'a>(info: &'a Info, inspect_body: bool, max_body: usize) -
     let raw_path = js_slice(&raw_path, sp.path_max);
     let raw_query = js_slice(&raw_query, sp.query_max);
     let (body, body_obj) = if inspect_body { normalize_body(&info.body, max_body) } else { (String::new(), None) };
-    let mut c = Ctx { path: String::new(), query: String::new(), params: Vec::new(), parts: Vec::new(), malformed: false, headers: &info.headers, body, body_obj };
+    let truncated = inspect_body && body_truncated(&info.body, max_body);
+    let mut c = Ctx { path: String::new(), query: String::new(), params: Vec::new(), parts: Vec::new(), malformed: false, headers: &info.headers, body, body_obj, truncated, xss_refuse_route: false };
     let mut q: Vec<String> = Vec::new();
     if !raw_query.is_empty() {
         for p in raw_query.split('&') {
@@ -764,6 +851,7 @@ pub(crate) fn new_ctx<'a>(info: &'a Info, inspect_body: bool, max_body: usize) -
 
 /// A body view as the rules read it, never cut at max_body (a view is already bounded by max_read).
 pub(crate) fn set_view(c: &mut Ctx, v: &View) {
+    c.truncated = false; // a view is read whole (already bounded by max_read), never cut at max_body
     match v {
         View::Text(s) => {
             c.body = s.clone();
@@ -777,5 +865,22 @@ pub(crate) fn set_view(c: &mut Ctx, v: &View) {
 }
 
 pub(crate) fn match_rules(c: &Ctx, rules: &[&'static Rule]) -> Option<&'static Rule> {
-    rules.iter().copied().find(|r| (r.test)(c))
+    // a REPORT-only xss.stored-script content hit is remembered but YIELDS to any later hard match; it is the decision
+    // only when nothing after it matches (rules.js matchRules provisional soft).
+    let mut soft: Option<&'static Rule> = None;
+    for r in rules.iter().copied() {
+        if !(r.test)(c) {
+            continue;
+        }
+        if soft.is_none() {
+            if let Some(s) = r.soft {
+                if s(c) {
+                    soft = Some(r);
+                    continue;
+                }
+            }
+        }
+        return Some(r);
+    }
+    soft
 }
