@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Console plug-in (`@xtarwall/xdefend-console`): new entry `./approvals`. Mark the dangerous actions in your app and an owner or
+  admin approves each one once in the console before it goes through. Off unless `enabled: true`, `observe` by default. Also a
+  read limit per signed-in user that shrinks on a warning sign. The reporters are unchanged. See the plug-in's README.
 - Docs: the quick start examples (JavaScript, Go, Java, Rust) log `reportPath` when it is set. They logged the decoded
   path, which can hold a path parameter such as `;token=...`. If you copied one of them, change that line in your app too.
 - Docs: README and SECURITY.md list the official sources (registries, container image, repository). SECURITY.md says how to

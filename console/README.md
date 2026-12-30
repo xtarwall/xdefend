@@ -117,6 +117,69 @@ event, trap event, `tick()` or full-table check sends what a dead timer would ha
 trap event's retry, the drop report). `drain(timeoutMs = 5000)` (tests, a graceful shutdown) resolves `true` when
 nothing is left, `false` at its deadline.
 
+## Approvals: hold a dangerous action until someone says yes
+
+You mark the actions that would hurt (export every customer, change a payout account, delete in bulk). Before a signed-in
+person can do one, an owner or admin of your organization approves it once in the console. A stolen session has no approval.
+Needs an organization on XDefeat and a console with Approvals switched on. Node 20+.
+
+```js
+import { createApprovals } from "@xtarwall/xdefend-console/approvals";
+
+const approvals = createApprovals({
+  enabled: true,
+  mode: "observe",                                  // start here; "block" holds the action
+  consoleUrl: process.env.XTARWALL_CONSOLE_URL,
+  orgId: process.env.XTARWALL_ORG_ID,
+  tripKey: process.env.XTARWALL_TRIP_KEY,
+  dangerous: [{ action: "customers.export", path: "/api/export" }],   // this path and everything below it
+  identify: (req) => ({ userId: req.user?.id }),    // a user your app has VERIFIED, never a raw header
+  describe: (req, action) => "Export the customer list",   // optional note for the approver; no personal data
+  readLimit: { perHour: 300 },                      // optional
+});
+
+app.use(express.json());
+app.use(yourSignIn);
+app.use(approvals.middleware());                    // after sign-in and the body parser, before your routes
+app.post("/customers/:id/delete", approvals.hold("customers.delete"), deleteCustomer);   // or mark one route
+app.get("/customers/:id", approvals.reads(), showCustomer);                              // counts against readLimit
+```
+
+**Five minutes to the first held action:** run it in `observe`, do the action, and open Live defense > Approvals in the
+console: it is listed as "Watched, not held". Set `mode: "block"` and do it again: your app answers `403` with
+`{ reason: "approval_required", requestId }` and the request waits in the console. Choose **Approve once** and repeat the
+request. A runnable version is in [`examples/approvals`](https://github.com/xtarwall/xdefend/tree/main/examples/approvals).
+
+What an approval covers: one person, one action and one exact request (method, path, query and body). It works once, on
+whichever of your servers gets the request, and lapses 15 minutes after it was given. A request nobody answers lapses after an
+hour. A request whose body changes every time (a timestamp, a one-time form token) never matches its approval.
+
+What the approver sees: a private tag of the user (print the tag of any user with `approvals.tag(userId)`), your action name,
+the method and path, your note, and whether there was a query or a body. The query and the body themselves are never sent. If
+they matter to the decision, say so in `describe`.
+
+What happens when something is wrong:
+
+| | `observe` | `block` |
+|---|---|---|
+| Console unreachable, slow, not serving approvals or its answer is not signed | goes through | refused (`store_error`) |
+| Nobody signed in, or a path or body that cannot be read (`multipart/form-data`, a body nobody parsed) | goes through | refused |
+| `consoleUrl`, `orgId` and `tripKey` not set | off, said once | off, said once |
+| The console says, signed, that the organization is not on XDefeat | off, said once | off, said once |
+
+So in `block` mode check at start-up that `approvals.enabled` is `true`. In `block` mode the middleware also refuses unreadable
+paths (`//`, `..`, bad percent-encoding) on every route it is mounted on. One person can open 10 new requests an hour and an
+organization 200; past that the action is refused with `too_many_requests`.
+
+**Read limit.** `readLimit` counts reads per signed-in user on routes with `approvals.reads()`. A warning sign halves that
+user's limit, down to 5, and it grows back only after 24 hours with no new sign. In `block` mode a read past the limit gets
+`429`. You report the signs, for example from the guard's contain hook:
+`trap: { identify, onEvict: (who) => approvals.drift(who, "canary") }`. Counts live in each process: several servers each keep
+their own and a restart clears them.
+
+`approvals.check(req)` gives the decision without a response, for other frameworks. `createStepUpGate`, `createMemoryGrantStore`
+and `createDriftCap` are the parts underneath, for an approval flow of your own.
+
 ## Link this terminal's sign-in approval (`xdefend login`)
 
 `npx @xtarwall/xdefend-console login` (Python: `python -m xdefend_console login`, or the `xdefend` command of the
