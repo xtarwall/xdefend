@@ -1,4 +1,4 @@
-// xss.stored-script (bhawesh-00's corrected observe/refuse design): a <script tag or inline event handler in a request
+// xss.stored-script (the corrected observe/refuse design): a <script tag or inline event handler in a request
 // BODY is REPORTED for a content field (body, html, ...) and REFUSED for a never-markup field (name, title, email, ...).
 // A content hit is reported in BOTH observe and block mode, never a 403 — the honest "self-check miss". Proved here with
 // direct decide() calls and the event sink; the conformance file proves parity across every port.
@@ -77,7 +77,7 @@ test("per-route opt-in: a route that never takes HTML may refuse a content-field
 
 test("per-route opt-in is canonical: a trailing slash, duplicate slashes or case never slip the gate", async () => {
   // the configured route and ctx.path are both canonicalised (canonPath, default case-insensitive) before the compare,
-  // so every spelling of an opted-in route refuses a content-field hit (review 22:31 finding 3)
+  // so every spelling of an opted-in route refuses a content-field hit
   const opts = { mode: "block", xssStoredRefuseRoutes: ["/api/notes"] };
   for (const url of ["/api/notes", "/api/notes/", "/API/notes", "//api/notes", "/api/./notes", "/api/notes;v=1"]) {
     const { d } = await run(opts, { method: "POST", url, headers: {}, body: { body: "<script>x</script>" }, ip: "203.0.113.9" });

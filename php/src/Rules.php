@@ -1014,11 +1014,15 @@ final class Rules
                     $stack[] = [$v[$i], $key]; // inherit the nearest object key
                 }
             } elseif (Js::isContainer($v)) {
-                $oid = spl_object_id($v);
-                if (isset($seen[$oid])) {
-                    continue;
+                // a cycle guard is only needed for objects (a PHP array is a value type and cannot form a cycle; calling
+                // spl_object_id on one throws). A JSON-parsed body is a tree either way.
+                if (is_object($v)) {
+                    $oid = spl_object_id($v);
+                    if (isset($seen[$oid])) {
+                        continue;
+                    }
+                    $seen[$oid] = true;
                 }
-                $seen[$oid] = true;
                 foreach (Js::entries($v) as [$k, $x]) {
                     $stack[] = [$x, $k];
                 }

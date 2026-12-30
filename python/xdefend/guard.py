@@ -766,7 +766,7 @@ class Guard(object):
         self._slam_on = bool(tp) and tp.get("slam") is True
         self._slam_case = bool(tp) and tp.get("case_sensitive_paths", tp.get("caseSensitivePaths")) is True
         # xss.stored-script per-route opt-in, canonicalised with the SAME helper and case fold the slam gate uses, so a
-        # trailing / duplicate slash, dot segment, ';params' or (default) case cannot slip the opt-in (review 22:31 #3)
+        # trailing / duplicate slash, dot segment, ';params' or (default) case cannot slip the opt-in
         self._xss_refuse_routes_canon = None if self._xss_refuse_routes is None else frozenset(
             canon_path(p, self._slam_case) for p in self._xss_refuse_routes)
         for h in HOOKS:
@@ -1427,7 +1427,7 @@ class Guard(object):
             r = None
             matched_ctx = None  # the rule context r matched on, kept for the stored-XSS soft (report-only) re-check
             soft_r = None       # a remembered REPORT-only content hit: PROVISIONAL and non-suppressing across EVERY pass
-            soft_cx = None      # it is the decision only when no hard rule matches in any pass (review 22:31 #4 / 22:43)
+            soft_cx = None      # it is the decision only when no hard rule matches in any pass
 
             def _rule_ctx(inf, whole=False):
                 cx = request_context(inf, True if whole else ib, self._max_body, whole=whole)
@@ -1728,7 +1728,7 @@ class Guard(object):
 
 class _SyntheticRule(object):
     # `soft` is always None here (a synthetic body.* refusal is never a report-only content hit); it exists so the guard
-    # can read r.soft on ANY rule without an AttributeError that would fail the decision OPEN (review 22:43, CRITICAL).
+    # can read r.soft on ANY rule without an AttributeError that would fail the decision OPEN.
     __slots__ = ("id", "family", "title", "soft")
 
     def __init__(self, rid, family, title):

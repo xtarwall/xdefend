@@ -22,7 +22,7 @@ module XDefend
   UNINSPECTABLE.freeze
 
   # :soft is always nil here (a synthetic body.* refusal is never a report-only content hit); it exists so the guard can
-  # read r.soft on ANY rule without a NoMethodError that would fail the decision OPEN (review 22:43, CRITICAL).
+  # read r.soft on ANY rule without a NoMethodError that would fail the decision OPEN.
   SyntheticRule = Struct.new(:id, :family, :title, :soft)
   UNINSPECTABLE_ID = "body.uninspectable"
   TOO_LARGE_ID = "body.too-large"
@@ -393,7 +393,7 @@ module XDefend
       # AND the app's OWN mode :block (allow_block not false) AND the hook supplied
       tp = o[:trap]
       raise ArgumentError, "xdefend: trap must be a Hash" if !tp.nil? && !tp.is_a?(Hash)
-      # canonicalise the xss-stored-refuse routes with the SAME helper and case fold the slam gate uses (review 22:31 #3)
+      # canonicalise the xss-stored-refuse routes with the SAME helper and case fold the slam gate uses
       @slam_case = Contain.get(tp, "case_sensitive_paths") == true
       @xss_refuse_routes_canon = @xss_refuse_routes&.each_with_object({}) { |p, h| h[Slam.canon_path(p, @slam_case)] = true }
       Contain::HOOKS.each do |h|
@@ -592,33 +592,33 @@ module XDefend
       forced = false
       begin
         # a REPORT-only xss.stored-script content hit in a slam / rising (forced) pass is PROVISIONAL and non-suppressing:
-        # reset it so the full pass (which includes xss.stored-script and any later hard rule) decides. A content field is
-        # never refused, even under a slam / rising rule. Only a HARD forced match sets forced.
-        soft_yield = lambda do |rr|
-          rr && rr.respond_to?(:soft) && !rr.soft.nil? && !@last_match_ctx.nil? && rr.soft.call(@last_match_ctx)
-        end
-        unless forced_rules.empty?
-          r = match_info(info, ib, forced_rules)
-          if soft_yield.call(r)
-            r = nil
-          else
-            forced = !r.nil?
-          end
+        # it is ignored here so the full pass (which includes xss.stored-script and any later hard rule) decides. A
+        # content field is never refused, even under a slam / rising rule. Only a HARD forced match sets forced.
+        report_only = false
+        m = forced_rules.empty? ? nil : match_info(info, ib, forced_rules)
+        if m && !m[1]
+          r = m[0]
+          forced = true
         end
         # RISING block rules (W13U-x5): tried first, as a slammed rule is, so an earlier rule's observe-only match never
         # hides them; they block in observe mode too (an org's allow-block choice), never with allow_block false
         if r.nil? && !blocking && (rb = rising_block_ids(rst))
           rr = @rule_list.select { |x| rb[x.id] }
           unless rr.empty?
-            r = match_info(info, ib, rr)
-            if soft_yield.call(r)
-              r = nil
-            else
-              forced = !r.nil?
+            m = match_info(info, ib, rr)
+            if m && !m[1]
+              r = m[0]
+              forced = true
             end
           end
         end
-        r ||= match_info(info, ib, rules)
+        if r.nil?
+          m = match_info(info, ib, rules)
+          if m
+            r = m[0]
+            report_only = m[1]
+          end
+        end
       rescue Rules::TIMEOUT_ERROR => e
         on_error(e)
         # a slammed rule covers this request: a timeout (in ANY rule) fails CLOSED (REVIEW-XD-PR97 LOW 1)
@@ -638,9 +638,8 @@ module XDefend
         return { "respond" => R["blocked"].dup, "rule" => UNSCANNED_ID }
       end
       return { "respond" => nil, "rule" => nil } if r.nil?
-      # a REPORT-only match (xss.stored-script on a content field): reported in BOTH modes, never a 403. Only true when r
-      # is the provisional soft match (no hard rule matched); read r.soft defensively (a synthetic rule never fires it).
-      report_only = r.respond_to?(:soft) && !r.soft.nil? && !@last_match_ctx.nil? && r.soft.call(@last_match_ctx)
+      # report_only was computed from the full-pass match above (on the context it matched on, kept LOCAL): true only when
+      # r is the provisional soft (content-field) match, which never came from a forced pass.
       # an observe-only match of another rule never skips the body refusal a slammed body-reading rule forces. A
       # REPORT-only decision must not suppress it either: a cut body in ANY mode, and an unread-body refusal in block /
       # forced mode, still answer, even when the only matching rule is the content-field report.
@@ -864,8 +863,10 @@ module XDefend
       c
     end
 
+    # returns [rule, report_only?] (or nil). report_only? is whether the matched rule is a REPORT-only content hit in the
+    # context it matched on. The per-request context stays LOCAL (never an instance field: the guard is shared across
+    # threads; a field would race one request's verdict onto another's).
     def match_info(info, ib, rules = @rule_list)
-      @last_match_ctx = nil
       views = ib ? info["views"] : nil
       urls = [info["url"]] + Array(info["alt_urls"])
       urls.each_with_index do |url, n|
@@ -875,19 +876,13 @@ module XDefend
           views.each do |v|
             c = ctx_for(one.merge("body" => v), true, true)
             r = Rules.match_rules(c, rules)
-            if r
-              @last_match_ctx = c
-              return r
-            end
+            return [r, !r.soft.nil? && r.soft.call(c)] if r
           end
         else
           one = one.merge("body" => nil) if n > 0
           c = ctx_for(one, ib)
           r = Rules.match_rules(c, rules)
-          if r
-            @last_match_ctx = c
-            return r
-          end
+          return [r, !r.soft.nil? && r.soft.call(c)] if r
         end
       end
       nil

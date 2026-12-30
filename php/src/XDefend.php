@@ -1943,7 +1943,7 @@ final class XDefend
         $cs = is_array($trap) ? ($trap['caseSensitivePaths'] ?? $trap['case_sensitive_paths'] ?? null) : null;
         $this->slamCase = $cs === true;
         // canonicalise the xss-stored-refuse routes with the SAME helper and case fold the slam gate uses, so a trailing
-        // / duplicate slash, dot segment, ';params' or (default) case cannot slip the opt-in (review 22:31 #3)
+        // / duplicate slash, dot segment, ';params' or (default) case cannot slip the opt-in
         if ($this->xssRefuseRoutes !== null) {
             $this->xssRefuseRoutesCanon = [];
             foreach ($this->xssRefuseRoutes as $p) {
@@ -2596,9 +2596,14 @@ final class XDefend
         return $c;
     }
 
-    private function matchInfo(array $info, bool $ib, array $ids): ?string
+    /**
+     * The first matching rule id, or null. $ctxOut receives the context the match came from (for the stored-XSS
+     * report-only re-check), kept LOCAL to the caller — never an instance field (a guard object reused across requests
+     * must not carry one request's context into another's verdict).
+     */
+    private function matchInfo(array $info, bool $ib, array $ids, ?RequestContext &$ctxOut = null): ?string
     {
-        $this->lastMatchCtx = null;
+        $ctxOut = null;
         if (!$ids) {
             return null;
         }
@@ -2610,7 +2615,7 @@ final class XDefend
                 $c = $this->ctxFor($one, true, true);
                 $r = Rules::match($c, $ids);
                 if ($r) {
-                    $this->lastMatchCtx = $c;
+                    $ctxOut = $c;
                     return $r;
                 }
             }
@@ -2619,20 +2624,17 @@ final class XDefend
             $c = $this->ctxFor($one, false);
             $r = Rules::match($c, $ids);
             if ($r) {
-                $this->lastMatchCtx = $c;
+                $ctxOut = $c;
             }
             return $r;
         }
         $c = $this->ctxFor($info, $ib);
         $r = Rules::match($c, $ids);
         if ($r) {
-            $this->lastMatchCtx = $c;
+            $ctxOut = $c;
         }
         return $r;
     }
-
-    /** @var RequestContext|null the context the last matchInfo match came from (for the stored-XSS report-only re-check) */
-    private ?RequestContext $lastMatchCtx = null;
 
     // ---- the decision ------------------------------------------------------------------------------------------
 
@@ -2767,20 +2769,21 @@ final class XDefend
             }
             $r = null;
             $forced = false;
+            $mctx = null; // the context the decisive match came from, kept LOCAL (never an instance field: no cross-request race)
             try {
                 if ($forcedRules) {
-                    $r = $this->matchInfo($mi, $ib, $forcedRules);
+                    $r = $this->matchInfo($mi, $ib, $forcedRules, $mctx);
                     // a REPORT-only content hit in the slam (forced) pass is PROVISIONAL and non-suppressing: reset it and
                     // let the full pass decide (it includes xss.stored-script and any later hard rule). A content field is
                     // never refused, even under a slam. Only a HARD slammed match sets $forced.
-                    if ($r === 'xss.stored-script' && $this->lastMatchCtx !== null && Rules::storedScriptSoft($this->lastMatchCtx)) {
+                    if ($r === 'xss.stored-script' && $mctx !== null && Rules::storedScriptSoft($mctx)) {
                         $r = null;
                     } else {
                         $forced = $r !== null;
                     }
                 }
                 if (!$r) {
-                    $r = $this->matchInfo($mi, $ib, $rules);
+                    $r = $this->matchInfo($mi, $ib, $rules, $mctx);
                 }
             } catch (\Throwable $e) {
                 // any engine error on request input (PCRE limit, a key PHP cannot hold, a TypeError): never a pass
@@ -2826,8 +2829,8 @@ final class XDefend
                 return ['respond' => null, 'rule' => null];
             }
             // a REPORT-only match (xss.stored-script on a content field): reported in BOTH modes, never a 403. Only true
-            // when r is the provisional soft match (no hard rule matched). lastMatchCtx is the context r matched on.
-            $reportOnly = $r === 'xss.stored-script' && $this->lastMatchCtx !== null && Rules::storedScriptSoft($this->lastMatchCtx);
+            // when r is the provisional soft match (no hard rule matched). $mctx is the context r matched on (LOCAL).
+            $reportOnly = $r === 'xss.stored-script' && $mctx !== null && Rules::storedScriptSoft($mctx);
             // an observe-only match of another rule never skips the body refusal a slammed body-reading rule forces. A
             // REPORT-only decision must not suppress it either: a cut body in ANY mode, and an unread-body refusal in
             // block / forced mode, still answer, even when the only matching rule is the content-field report.
