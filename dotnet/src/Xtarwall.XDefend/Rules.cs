@@ -218,7 +218,7 @@ internal static class Rules
     {
         internal Re sqliTautology, sqliUnionSelect, sqliStackedQuery, sqliTimeDelay, xssScriptOrJsUrl, bearerPrefix, jwtAlgNone,
                 storedScript, xssContentKey, xssNeverMarkupKey,
-                moneyNegativeBody, scannerUa, traversal, overlong, metadataNameText, metadataLiteral,
+                moneyNegativeBody, moneyNegativeBodyStrict, scannerUa, traversal, overlong, metadataNameText, metadataLiteral,
                 urlStart, authorityEnd, slashlessEnd, hostParseHint, nonAscii, portTail, wsRun, jsonEscape, ipToken, keyFile,
                 handler, backstop;
     }
@@ -258,6 +258,15 @@ internal static class Rules
     // the field names a web app only ever sends non-negative (money and counts); read whole and ASCII-lower. BOTH the
     // body and the query detection use it, so they cannot drift.
     internal static readonly HashSet<string> MONEY_FIELDS = new HashSet<string>(StringComparer.Ordinal);
+    internal static readonly HashSet<string> NEW_MONEY = new HashSet<string>(StringComparer.Ordinal);
+    internal static readonly HashSet<string> MONEY_BOUND_PARENTS = new HashSet<string>(StringComparer.Ordinal);
+    internal static readonly HashSet<string> MONEY_ORDER_SORTABLE = new HashSet<string>(StringComparer.Ordinal);
+    // the portable whitespace class (scripts/export-rules.mjs JS_WS): matches JS \s EXACTLY, so the value tests catch a
+    // no-break space between the minus and the digit, and never .NET's extra IsWhiteSpace members (e.g. U+0085).
+    private const string MoneyWs = @"[\t\n\x0b\f\r    -     　﻿]";
+    private static readonly Regex MoneyNegPrefix = new Regex("^-" + MoneyWs + "*[0-9]", RegexOptions.CultureInvariant, Regex.InfiniteMatchTimeout);
+    private static readonly Regex MoneyNegNew = new Regex("^" + MoneyWs + "*-[0-9]", RegexOptions.CultureInvariant, Regex.InfiniteMatchTimeout);
+    private static readonly Regex MoneyNegOne = new Regex("^-" + MoneyWs + @"*0*1(?:\.0+)?" + MoneyWs + @"*\z", RegexOptions.CultureInvariant, Regex.InfiniteMatchTimeout);
     internal static readonly int JWT_HEADER_MAX, URL_PARSE_MAX, SLASHLESS_MAX, MAX_BODY_DEFAULT, MAX_BODY_CAP, PATH_MAX, QUERY_MAX;
 
     static Rules()
@@ -274,6 +283,7 @@ internal static class Rules
         pat.bearerPrefix = compile("bearerPrefix", false);
         pat.jwtAlgNone = compile("jwtAlgNone", false);
         pat.moneyNegativeBody = compile("moneyNegativeBody", false);
+        pat.moneyNegativeBodyStrict = compile("moneyNegativeBodyStrict", false);
         pat.scannerUa = compile("scannerUa", false);
         pat.traversal = compile("traversal", false);
         pat.overlong = compile("overlong", false);
@@ -303,6 +313,9 @@ internal static class Rules
         Hosts.init(Spec.at("constants"));
         foreach (string s in Spec.strings(Spec.at("constants").get("dotSegmentOk"))) DOT_SEGMENT_OK.Add(s);
         foreach (string s in Spec.strings(Spec.at("constants").get("moneyFields"))) MONEY_FIELDS.Add(s);
+        foreach (string s in Spec.strings(Spec.at("constants").get("newMoneyFields"))) NEW_MONEY.Add(s);
+        foreach (string s in Spec.strings(Spec.at("constants").get("moneyBoundParents"))) MONEY_BOUND_PARENTS.Add(s);
+        foreach (string s in Spec.strings(Spec.at("constants").get("moneyOrderSortable"))) MONEY_ORDER_SORTABLE.Add(s);
         Dictionary<string, Predicate<Ctx>> tests = Rules.tests();
         Dictionary<string, Predicate<Ctx>> softs = Rules.softs();
         var rs = new List<Js.JsObject>();
@@ -794,7 +807,7 @@ internal static class Rules
         t["authz.jwt-alg-none"] = jwtAlgNone;
         t["encoding.overlong"] = c => c.malformed;
         t["xss.stored-script"] = c => storedScriptScan(c).Item1;
-        t["money.negative-amount"] = c => find(pat.moneyNegativeBody, c.body) || moneyNegativeQueryHit(c);
+        t["money.negative-amount"] = c => find(pat.moneyNegativeBody, c.body) || find(pat.moneyNegativeBodyStrict, c.body) || moneyNegativeQueryHit(c);
         t["probe.scanner-ua"] = c => find(pat.scannerUa, c.header("user-agent"));
         return t;
     }
@@ -868,8 +881,9 @@ internal static class Rules
     /// <summary>the hit is REPORT-only (a content field, not a never-markup key, and not an opted-in route).</summary>
     internal static bool storedScriptSoft(Ctx c)
     {
-        var (fired, refuse) = storedScriptScan(c);
-        return fired && !refuse && !c.xssRefuseRoute;
+        // report-only by DEFAULT for every key (a title/name may mention <script>); refusing is the per-route opt-in only.
+        var (fired, _) = storedScriptScan(c);
+        return fired && !c.xssRefuseRoute;
     }
 
     /// <summary>
@@ -884,27 +898,38 @@ internal static class Rules
         foreach (string[] p in c.@params)
         {
             string v = p[1];
-            if (v == null || !negValue(v)) continue;
+            if (v == null) continue;
             string[] segs = p[0].Split('[', ']', '.');
+            int leafIdx = -1;
             for (int i = segs.Length - 1; i >= 0; i--)
             {
-                string s = segs[i];
-                if (s.Length == 0 || allAsciiDigits(s)) continue;
-                if (MONEY_FIELDS.Contains(asciiLower(s))) return true;
-                break; // this param's last named segment is not a money field; try the next param
+                if (segs[i].Length == 0 || allAsciiDigits(segs[i])) continue;
+                leafIdx = i;
+                break;
             }
+            if (leafIdx < 0) continue;
+            string name = asciiLower(segs[leafIdx]);
+            if (!MONEY_FIELDS.Contains(name)) continue;
+            Regex test = NEW_MONEY.Contains(name) ? MoneyNegNew : MoneyNegPrefix;
+            if (!test.IsMatch(v)) continue;
+            // the DIRECT parent is the nearest non-empty segment before the leaf (a numeric index counts: not a bound)
+            string parent = null;
+            for (int i = leafIdx - 1; i >= 0; i--)
+            {
+                if (segs[i].Length != 0) { parent = segs[i]; break; }
+            }
+            if (parent != null && !allAsciiDigits(parent))
+            {
+                string pl = asciiLower(parent);
+                if (MONEY_BOUND_PARENTS.Contains(pl))
+                {
+                    if (pl != "order") continue; // a sort/filter/range bound
+                    if (MONEY_ORDER_SORTABLE.Contains(name) && MoneyNegOne.IsMatch(v)) continue; // order[price]=-1
+                }
+            }
+            return true;
         }
         return false;
-    }
-
-    /// <summary>a negative number: '-', then whitespace, then an ASCII digit (the JS <c>^-\s*[0-9]</c>).</summary>
-    private static bool negValue(string v)
-    {
-        int n = v.Length;
-        if (n == 0 || v[0] != '-') return false;
-        int i = 1;
-        while (i < n && char.IsWhiteSpace(v[i])) i++;
-        return i < n && v[i] >= '0' && v[i] <= '9';
     }
 
     private static bool allAsciiDigits(string s)

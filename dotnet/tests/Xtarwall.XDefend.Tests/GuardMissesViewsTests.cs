@@ -50,7 +50,7 @@ public class GuardMissesViewsTests
         Assert.Equal("xss.stored-script", d.Rule);
     }
 
-    // No shared state leaks across concurrent requests: a never-markup refusal (name field) and a content report
+    // No shared state leaks across concurrent requests: a hard refusal (SSRF) and a content report
     // (body field) fired in parallel must each keep their own verdict.
     [Fact]
     public void ConcurrentNoStateLeak()
@@ -63,8 +63,8 @@ public class GuardMissesViewsTests
             int k = i;
             tasks.Add(Task.Run(() =>
             {
-                var d = DecideViews(g, $"198.{k % 200 + 1}.100.1", Doc("{\"name\":\"<script>x</script>\"}"));
-                if (d.Respond == null || d.Respond.Status != 403 || d.Rule != "xss.stored-script")
+                var d = DecideViews(g, $"198.{k % 200 + 1}.100.1", Doc("{\"u\":\"http://169.254.169.254/latest/meta-data/\"}"));
+                if (d.Respond == null || d.Respond.Status != 403 || d.Rule != "ssrf.metadata-host")
                     leaks.Add($"refusal leaked: rule={d.Rule} respond={d.Respond}");
             }));
             tasks.Add(Task.Run(() =>
