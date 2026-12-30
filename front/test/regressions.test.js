@@ -351,6 +351,18 @@ async function viewsDecide(mode, bytes) {
   return { r, d: await decideViews(g, info, r.views, { inspectBody: true, maxBody: MAX_BODY }) };
 }
 
+test("finding 2: a report-only content view never hides a later view's hard refusal (decideViews)", async () => {
+  // two body views of the same request (a body a charset reads two ways): the first a content-field <script that is
+  // REPORT-only, the second an SSRF to the metadata host. The report-only first view must NOT end the view loop; the
+  // later view's refusal still wins. (The old code broke on the first matching view and returned respond: null.)
+  const g = createLiveGuard({ mode: "block", hints: false });
+  const views = [{ body: "<script>x</script>" }, { u: "http://169.254.169.254/latest" }];
+  const info = { method: "POST", url: "/x", headers: {}, ip: "203.0.113.9", body: views[0] };
+  const d = await decideViews(g, info, views, { inspectBody: true, maxBody: MAX_BODY });
+  assert.equal(d.rule, "ssrf.metadata-host", "the later view's SSRF refusal wins despite the first view's content report");
+  assert.equal(d.respond?.status, 403);
+});
+
 test("views: a UTF-8-only probe after 60 KB of windows-1252 padding is blocked (the UTF-8 view is read whole)", async () => {
   const { r, d } = await viewsDecide("block", padTo(UTF8_ONLY, 60_000 + UTF8_ONLY.length));
   assert.equal(r.views.length, 2);
