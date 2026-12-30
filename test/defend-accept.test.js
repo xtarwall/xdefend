@@ -74,6 +74,24 @@ test("FP=0: no reviewer safe input is REFUSED in block mode (bodies + queries)",
   }
 });
 
+test("the sort/filter bound exemption is a READ-only direction: a mutation with the same param FIRES", async () => {
+  const params = ["/api/products?sort[price]=-1", "/api/products?order[price]=-1", "/api/products?filter[total]=-5", "/api/products?min.price=-1"];
+  for (const url of params) {
+    // GET / HEAD: a list sort direction, not refused
+    for (const method of ["GET", "HEAD"]) {
+      const g = createLiveGuard({ mode: "block", hints: false });
+      assert.equal((await g.decide({ method, url, headers: { host: "h.test" }, ip: "203.0.113.9" })).respond, null, `${method} ${url} is a read sort, not refused`);
+    }
+    // POST / PUT / PATCH / DELETE: setting a negative amount, refused
+    for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+      const g = createLiveGuard({ mode: "block", hints: false });
+      const d = await g.decide({ method, url, headers: { host: "h.test" }, ip: "203.0.113.9" });
+      assert.deepEqual(d.respond, { status: 403, text: "Forbidden" }, `${method} ${url} is a negative amount, refused`);
+      assert.equal(d.rule, "money.negative-amount");
+    }
+  }
+});
+
 test("the FP fix does NOT gut the rule: real negative-money attacks still 403 (bodies + nested/indexed queries)", async () => {
   for (const url of MUST_FIRE_QUERIES) {
     const g = createLiveGuard({ mode: "block", hints: false });

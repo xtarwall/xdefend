@@ -168,6 +168,8 @@ var moneyNegOne = regexp.MustCompile(`^-` + moneyWS + `*0*1(?:\.0+)?` + moneyWS 
 // parent (for 'order' only a sortable leaf at value -1). A numeric index before the leaf (items[0][quantity]=-5,
 // order[0][quantity]=-1) is a real quantity and FIRES. (strings.FieldsFunc already drops the empty [] segments.)
 func moneyNegativeQueryHit(c *requestContext) bool {
+	// the bound exemption is only safe on a READ (GET/HEAD); on a mutation the same param sets a negative amount and fires
+	safe := c.method == "GET" || c.method == "HEAD"
 	for _, p := range c.params {
 		if !p.hasV {
 			continue
@@ -198,7 +200,7 @@ func moneyNegativeQueryHit(c *requestContext) bool {
 		if !ok {
 			continue
 		}
-		if leafIdx > 0 {
+		if safe && leafIdx > 0 {
 			parent := segs[leafIdx-1] // the nearest non-empty segment (empties are already dropped)
 			if !isAllDigits(parent) {
 				pp := asciiLower(parent)

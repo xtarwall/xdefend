@@ -618,6 +618,8 @@ final class Rules {
      * the same name set, so they cannot drift.
      */
     static boolean moneyNegativeQueryHit(Ctx c) {
+        // the bound exemption is only safe on a READ (GET/HEAD); on a mutation the same param sets a negative amount and fires
+        boolean safe = c.method.equals("GET") || c.method.equals("HEAD");
         for (String[] p : c.params) {
             String v = p[1];
             if (v == null) continue;
@@ -638,7 +640,7 @@ final class Rules {
             for (int i = leafIdx - 1; i >= 0; i--) {
                 if (!segs[i].isEmpty()) { parent = segs[i]; break; }
             }
-            if (parent != null && !allAsciiDigits(parent)) {
+            if (safe && parent != null && !allAsciiDigits(parent)) {
                 String pl = asciiLower(parent);
                 if (MONEY_BOUND_PARENTS.contains(pl)) {
                     if (!pl.equals("order")) continue; // a sort/filter/range bound

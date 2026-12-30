@@ -124,6 +124,9 @@ fn money_order_sortable() -> &'static std::collections::HashSet<String> {
 /// order[0][quantity]=-1) is a real quantity and FIRES.
 fn money_neg_query(c: &Ctx) -> bool {
     let fields = money_field_set();
+    // the sort/filter/range bound exemption is only safe on a READ (GET / HEAD); on a mutation the same param is
+    // almost certainly setting a negative amount, so it is NOT exempt and fires.
+    let safe = c.method == "GET" || c.method == "HEAD";
     for p in &c.params {
         let v = match &p.v {
             Some(v) => v,
@@ -155,15 +158,17 @@ fn money_neg_query(c: &Ctx) -> bool {
                 break;
             }
         }
-        if let Some(par) = parent {
-            if !par.bytes().all(|b| b.is_ascii_digit()) {
-                let pl = par.to_ascii_lowercase();
-                if money_bound_parents().contains(&pl) {
-                    if pl != "order" {
-                        continue; // a sort/filter/range bound
-                    }
-                    if money_order_sortable().contains(&name) && money_neg_one().is_match(v) {
-                        continue; // order[price]=-1 is a sort direction
+        if safe {
+            if let Some(par) = parent {
+                if !par.bytes().all(|b| b.is_ascii_digit()) {
+                    let pl = par.to_ascii_lowercase();
+                    if money_bound_parents().contains(&pl) {
+                        if pl != "order" {
+                            continue; // a sort/filter/range bound (GET/HEAD only)
+                        }
+                        if money_order_sortable().contains(&name) && money_neg_one().is_match(v) {
+                            continue; // order[price]=-1 is a sort direction
+                        }
                     }
                 }
             }
@@ -715,6 +720,7 @@ pub(crate) struct Param {
 }
 
 pub(crate) struct Ctx<'a> {
+    pub method: String,
     pub path: String,
     pub query: String,
     pub params: Vec<Param>,
@@ -875,7 +881,8 @@ pub(crate) fn new_ctx<'a>(info: &'a Info, inspect_body: bool, max_body: usize) -
     let raw_query = js_slice(&raw_query, sp.query_max);
     let (body, body_obj) = if inspect_body { normalize_body(&info.body, max_body) } else { (String::new(), None) };
     let truncated = inspect_body && body_truncated(&info.body, max_body);
-    let mut c = Ctx { path: String::new(), query: String::new(), params: Vec::new(), parts: Vec::new(), malformed: false, headers: &info.headers, body, body_obj, truncated, xss_refuse_route: false };
+    let method = if info.method.is_empty() { "GET".to_string() } else { info.method.to_uppercase() };
+    let mut c = Ctx { method, path: String::new(), query: String::new(), params: Vec::new(), parts: Vec::new(), malformed: false, headers: &info.headers, body, body_obj, truncated, xss_refuse_route: false };
     let mut q: Vec<String> = Vec::new();
     if !raw_query.is_empty() {
         for p in raw_query.split('&') {

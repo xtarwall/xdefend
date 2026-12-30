@@ -1125,8 +1125,10 @@ def _money_neg_query(c):
     """the negative-money QUERY detection by parameter iteration (no backtracking, no separator blind spot). The LEAF is
     the last non-empty non-numeric key segment; the PARENT is the next named segment before it (array indices skipped).
     Fire when the leaf (ASCII-lower) is a money field AND its value passes that name's test (NEW: the whole value is a
-    negative number; ORIGINAL: it begins with one) — UNLESS the leaf sits directly under a sort/filter/range parent
-    (MONEY_BOUND_PARENTS), where a negative is a list bound, not a quantity (for 'order' only when the value is -1)."""
+    negative number; ORIGINAL: it begins with one) — UNLESS the method is a READ (GET/HEAD) and the leaf sits directly
+    under a sort/filter/range parent (MONEY_BOUND_PARENTS), where a negative is a list bound (for 'order' only -1). On a
+    mutation (POST/PUT/PATCH/DELETE) the same param is setting a negative amount, so it is NOT exempt and fires."""
+    safe = c.method in ("GET", "HEAD")
     for k, v in c.params:
         if v is None:
             continue
@@ -1153,7 +1155,7 @@ def _money_neg_query(c):
             if segs[i] != "":
                 parent = segs[i]
                 break
-        if parent is not None and not _ALL_DIGITS.match(parent):
+        if safe and parent is not None and not _ALL_DIGITS.match(parent):
             p = _ascii_lower(parent)
             if p in _MONEY_BOUND_PARENTS:
                 if p != "order":

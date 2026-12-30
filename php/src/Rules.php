@@ -1199,11 +1199,13 @@ final class Rules
      */
     private static function moneyNegativeQueryHit($c): bool
     {
+        // the bound exemption is only safe on a READ (GET/HEAD); on a mutation the same param sets a negative amount and fires
+        $safe = $c->method === 'GET' || $c->method === 'HEAD';
         foreach ($c->params as [$k, $v]) {
             if ($v === null) {
                 continue;
             }
-            if (self::moneyParamFires($k, $v)) {
+            if (self::moneyParamFires($k, $v, $safe)) {
                 return true;
             }
             // PHP ONLY (php_register_variable): a real PHP app sees the key with its BASE name (before the first '[')
@@ -1213,7 +1215,7 @@ final class Rules
             $br = strpos($k, '[');
             $base = str_replace([' ', '.'], '_', ltrim($br === false ? $k : substr($k, 0, $br), ' '));
             $nk = $br === false ? $base : $base . substr($k, $br);
-            if ($nk !== $k && self::moneyParamFires($nk, $v)) {
+            if ($nk !== $k && self::moneyParamFires($nk, $v, $safe)) {
                 return true;
             }
         }
@@ -1221,7 +1223,7 @@ final class Rules
     }
 
     /** one param: the leaf is a money field, its value passes that name's test, and it is not a sort/filter bound. */
-    private static function moneyParamFires(string $k, string $v): bool
+    private static function moneyParamFires(string $k, string $v, bool $safe): bool
     {
         $segs = preg_split('/[\[\].]/', $k);
         $leafIdx = -1;
@@ -1254,7 +1256,7 @@ final class Rules
                 break;
             }
         }
-        if ($parent !== null && strspn($parent, '0123456789') !== strlen($parent)) {
+        if ($safe && $parent !== null && strspn($parent, '0123456789') !== strlen($parent)) {
             $p = strtolower($parent);
             if (in_array($p, self::$C['moneyBoundParents'], true)) {
                 if ($p !== 'order') {

@@ -1350,6 +1350,8 @@ module XDefend
     # negative number; ORIGINAL: it begins with one) — UNLESS the leaf is directly under a NAMED sort/filter/range bound
     # parent (for 'order' only a sortable leaf at value -1). A numeric index before the leaf is a real quantity and FIRES.
     def self.money_neg_query(c)
+      # the bound exemption is only safe on a READ (GET/HEAD); on a mutation the same param sets a negative amount and fires
+      safe = c.method == "GET" || c.method == "HEAD"
       c.params.any? do |k, v|
         next false if v.nil?
 
@@ -1377,7 +1379,7 @@ module XDefend
           parent = segs[i]
           break
         end
-        if !parent.nil? && !ALL_DIGITS.match?(parent)
+        if safe && !parent.nil? && !ALL_DIGITS.match?(parent)
           pl = parent.downcase(:ascii)
           if MONEY_BOUND_PARENTS.key?(pl)
             next false if pl != "order" # a sort/filter/range bound

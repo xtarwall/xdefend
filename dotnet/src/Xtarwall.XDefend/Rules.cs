@@ -895,6 +895,8 @@ internal static class Rules
     /// </summary>
     internal static bool moneyNegativeQueryHit(Ctx c)
     {
+        // the bound exemption is only safe on a READ (GET/HEAD); on a mutation the same param sets a negative amount and fires
+        bool safe = c.method == "GET" || c.method == "HEAD";
         foreach (string[] p in c.@params)
         {
             string v = p[1];
@@ -918,7 +920,7 @@ internal static class Rules
             {
                 if (segs[i].Length != 0) { parent = segs[i]; break; }
             }
-            if (parent != null && !allAsciiDigits(parent))
+            if (safe && parent != null && !allAsciiDigits(parent))
             {
                 string pl = asciiLower(parent);
                 if (MONEY_BOUND_PARENTS.Contains(pl))

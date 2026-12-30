@@ -144,7 +144,7 @@ export const RULES = [
     title: "a negative amount, price, quantity, total, tip or seat count (disable it if your API takes signed adjustments)",
     test: (c) => P.moneyNegativeBody.test(c.body)
       || P.moneyNegativeBodyStrict.test(c.body)
-      || moneyNegativeQueryHit(c.params),
+      || moneyNegativeQueryHit(c.params, c.method),
   },
   // ---- common probes
   {
@@ -615,7 +615,11 @@ const MONEY_ORDER_SORTABLE = new Set(["price", "amount", "total"]);
  *  qualifies. PORTS: the \s in the value tests is the shared portable whitespace class (scripts/export-rules.mjs JS_WS:
  *  tab, LF, VT, FF, CR, space, U+00A0, U+1680, U+2000–U+200A, U+2028, U+2029, U+202F, U+205F, U+3000, U+FEFF), so every
  *  port catches a no-break space between the minus and the digit exactly as the JS \s does. */
-function moneyNegativeQueryHit(params) {
+function moneyNegativeQueryHit(params, method) {
+  // the sort/filter/range bound exemption is only safe on a READ (GET / HEAD): ?sort[price]=-1 is a list direction
+  // there. On a mutation (POST / PUT / PATCH / DELETE) the same param is almost certainly setting a negative amount,
+  // so it is NOT exempt and fires.
+  const safe = method === "GET" || method === "HEAD";
   for (const [k, v] of params) {
     if (v === null) continue;
     const segs = k.split(MONEY_SEG);
@@ -633,10 +637,10 @@ function moneyNegativeQueryHit(params) {
     // the DIRECT parent is the nearest non-empty segment before the leaf (a numeric index counts: not a bound)
     let parent = null;
     for (let i = leafIdx - 1; i >= 0; i--) { if (segs[i] !== "") { parent = segs[i]; break; } }
-    if (parent !== null && !MONEY_INDEX.test(parent)) {
+    if (safe && parent !== null && !MONEY_INDEX.test(parent)) {
       const p = asciiLower(parent);
       if (MONEY_BOUND_PARENTS.has(p)) {
-        if (p !== "order") continue;                                        // a sort/filter/range bound
+        if (p !== "order") continue;                                        // a sort/filter/range bound (GET/HEAD only)
         if (MONEY_ORDER_SORTABLE.has(name) && MONEY_NEG_ONE.test(v)) continue; // order[price]=-1 is a sort direction
       }
     }
