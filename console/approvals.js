@@ -12,12 +12,12 @@
 // Off unless enabled: true. Off (and says so once) without a console connection, or when the console says, in a signed
 // answer, that the organization is not on XDefeat. An unreachable or unsigned console never switches it off: in block mode
 // a dangerous action is then refused (fail closed); in observe mode nothing is ever refused or delayed.
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { createDriftCap, createStepUpGate, STEPUP_HEADER, STEPUP_VERSION, UNREADABLE_ACTION } from "./stepup.js";
-import { DEFEND_KEY_CONTEXT, DEFEND_SIGNATURE_HEADER, requireSecureUrl } from "./console.js";
+import { DEFEND_KEY_CONTEXT, requireSecureUrl } from "./console.js";
+import { createSignedCall, readConnection } from "./signed-call.js";
 export { createDriftCap, createMemoryGrantStore, createStepUpGate } from "./stepup.js";
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const PLAN_MS = 60_000, REPEAT_MS = 2_000, WATCH_REPEAT_MS = 300_000, MAX_REMEMBERED = 2_000, MAX_ASKS = 64;
 const hmac = (key, s) => createHmac("sha256", key).update(s);
 const WORDS = {
@@ -74,25 +74,14 @@ export function createApprovals(o = {}) {
   const mode = o.mode ?? "observe", block = mode === "block";
   if (mode !== "observe" && mode !== "block") throw new Error('approvals: mode must be "observe" or "block"');
   requireSecureUrl(o.consoleUrl, "approvals", "consoleUrl");
-  if (typeof o.orgId !== "string" || !UUID.test(o.orgId)) throw new Error("approvals: orgId must be your organization id (a lowercase UUID)");
-  const tripKey = typeof o.tripKey === "string" && /^[A-Za-z0-9_-]+={0,2}$/.test(o.tripKey) ? Buffer.from(o.tripKey, "base64url") : Buffer.alloc(0);
-  if (tripKey.length < 32) throw new Error("approvals: tripKey must be base64url and at least 32 bytes");
+  const { tripKey, base, timeoutMs, doFetch, now } = readConnection(o, "approvals");
   if (typeof o.identify !== "function") throw new Error("approvals: identify(req) is required: return the signed-in user, { userId } or { sessionId }");
-  const url = `${String(o.consoleUrl).replace(/\/+$/, "")}/api/defend/stepup`;
-  const timeoutMs = Math.min(9_000, Math.max(200, Number(o.timeoutMs ?? 3_000) || 3_000));
-  const doFetch = o.fetch ?? fetch, now = o.now ?? Date.now;
   const wireKey = hmac(tripKey, DEFEND_KEY_CONTEXT).digest(), secret = hmac(tripKey, "xw-stepup-tags-v1").digest();
   const tagOf = (who) => hmac(secret, `${STEPUP_VERSION}|id|${who}`).digest("hex");
 
-  /** one signed call; resolves only with an answer that is signed, fresh and made for this very call (nonce). */
+  const signedCall = createSignedCall({ url: `${base}/api/defend/stepup`, orgId: o.orgId, wireKey, timeoutMs, doFetch, now, name: "approvals" });
   async function call(kind, fields) {
-    const nonce = randomBytes(16).toString("hex"), body = JSON.stringify({ v: 1, orgId: o.orgId, kind, nonce, ...fields }), t = Math.floor(now() / 1000);
-    const res = await doFetch(url, { method: "POST", body, redirect: "error", signal: AbortSignal.timeout(timeoutMs),
-      headers: { "content-type": "application/json", [DEFEND_SIGNATURE_HEADER]: `t=${t},v1=${hmac(wireKey, `${t}.${body}`).digest("hex")}` } });
-    const text = await res.text(), m = /^t=(\d{1,12}),v1=([0-9a-f]{64})$/.exec(res.headers.get(DEFEND_SIGNATURE_HEADER) ?? "");
-    if (!m || Math.abs(now() / 1000 - Number(m[1])) > 300 || !timingSafeEqual(hmac(wireKey, `${m[1]}.${text}`).digest(), Buffer.from(m[2], "hex"))) throw new Error(`approvals: no signed answer from the console (HTTP ${res.status})`);
-    const a = JSON.parse(text);
-    if (a?.orgId !== o.orgId || a.kind !== kind || a.nonce !== nonce || typeof a.state !== "string") throw new Error("approvals: the console's answer is not for this call");
+    const a = await signedCall(kind, fields);
     if (a.state === "off") say("off: this organization is not on XDefeat, so dangerous actions are not held");
     plan = { state: a.state === "off" ? "off" : "on", at: now() };
     return a;

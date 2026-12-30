@@ -180,6 +180,80 @@ their own and a restart clears them.
 `approvals.check(req)` gives the decision without a response, for other frameworks. `createStepUpGate`, `createMemoryGrantStore`
 and `createDriftCap` are the parts underneath, for an approval flow of your own.
 
+## Contained: keep a caught user away from your app and data
+
+When a signed-in user has been caught misusing your app (they used a planted key, opened a planted page or read a planted
+record), you can contain them. From then on their requests never reach your real app or your real data, and every request is
+recorded. It ends by itself after 24 hours at most, and an owner or admin can release them at any time. Needs an organization
+on XDefeat and a console with Contained switched on. Node 20+.
+
+```js
+import { createContainment } from "@xtarwall/xdefend-console/contain";
+
+const whoIs = (req) => ({ userId: req.user?.id, sessionId: req.sessionID });   // VERIFIED by your app, never a raw header
+const containment = createContainment({
+  enabled: true,
+  mode: "observe",                                  // start here; "contain" stops a contained user's requests
+  consoleUrl: process.env.XTARWALL_CONSOLE_URL,
+  orgId: process.env.XTARWALL_ORG_ID,
+  tripKey: process.env.XTARWALL_TRIP_KEY,
+  identify: whoIs,
+  never: ({ userId }) => staffIds.has(userId),      // your staff and your allow list
+});
+const guard = createLiveGuard({ mode: "block", contain: true, decoys, trap: { identify: whoIs, onEvict: containment.caught } });
+
+app.use(yourSignIn);                                // 1. who is it
+app.use(containment.middleware());                  // 2. containment: after sign-in, before every route and body parser
+app.use(guard.express());                           // 3. the guard
+app.use("/orders", orders);                         // 4. your routes
+containment.checkOrder(app, { signIn: yourSignIn }); // Express: is the order right?
+server.on("upgrade", containment.upgrade(yourUpgradeHandler, readUserFromUpgrade));   // websockets, if you have them
+```
+
+**Start in `observe`.** Nobody is contained. Live defense > Contained in the console lists who was caught, so you can see
+whether it is ever a real user. Then set `mode: "contain"`: an owner or admin chooses **Contain** for a caught user. With
+`automatic: true` a proven event contains the user by itself for `minutes` (60 by default). A runnable version is in
+[`examples/contain`](https://github.com/xtarwall/xdefend/tree/main/examples/contain).
+
+How a real user stays safe:
+
+- Identities only, never an IP address. Nobody is contained for sharing an office or a network with someone who was caught.
+- `never(identity)` is asked before a containment starts and again on every request. Whoever it names always gets through.
+- At most 20 containments an hour start by themselves. Past that the console only lists who was caught.
+- After a release, that user is not contained by itself again for 24 hours.
+- A release reaches each server within `pullSeconds` (5 by default).
+
+What happens when something is wrong, in `contain` mode:
+
+| | Result |
+|---|---|
+| Console unreachable, slow or its answer is not signed | nobody new is contained; whoever is contained stays so until their time ends |
+| The app restarts while the console is unreachable | after `timeoutMs` the app serves everybody until the console answers |
+| The organization is no longer on XDefeat | nobody new is contained; whoever is contained stays so until their time ends or you release them |
+| `consoleUrl`, `orgId` and `tripKey` not set | off, said once; check `containment.enabled` at start-up |
+| Mounted before sign-in | nobody is contained; said by `onStatus` after the third signed-in request, and `checkOrder` throws at start on Express |
+| `identify` throws or returns a promise | that request counts as signed out and goes to your app; `onError` or `onStatus` tells you |
+
+Know this before you rely on it:
+
+- It covers the routes mounted after it, on servers that run it. A route before it, another service or a direct database
+  connection is not covered.
+- A contained user who signs out sees what any signed-out visitor sees. If they sign in with a different account, that account
+  is not contained. Return the `userId` so a new session of the same user is recognised.
+- A user is contained on all their devices. If a stolen session was caught, the real owner of the account is contained too: end
+  the session, reset the password and release them. Return only `sessionId` to contain one session.
+- `containment.upgrade` covers websockets your own `upgrade` listener handles. A library that adds its own listener to the
+  server must be given the socket from inside `yourUpgradeHandler`.
+- Work your app already started for a request goes on after the connection is cut.
+- After you rotate the trip key, contained users are no longer recognised. Contain them again if you still need to.
+
+What leaves your server: a private tag of the user or session (print it with `containment.tag(userId)`), the kind of event, and
+for each stopped request the time, the method, a private tag of the path, the status and the size. Never the user id, the
+path, the query, the body, a header or the IP. Each server records up to 600 requests an hour for one contained user one by
+one and counts the rest in one line. A server that stops without `containment.close()` loses what it had not sent yet.
+
+`containment.check(req)` gives the decision without a response, for other frameworks.
+
 ## Link this terminal's sign-in approval (`xdefend login`)
 
 `npx @xtarwall/xdefend-console login` (Python: `python -m xdefend_console login`, or the `xdefend` command of the

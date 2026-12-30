@@ -40,6 +40,10 @@
       "types": "./approvals.d.ts",
       "default": "./approvals.js"
     },
+    "./contain": {
+      "types": "./contain.d.ts",
+      "default": "./contain.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -51,6 +55,9 @@
     "approvals.js",
     "approvals.d.ts",
     "stepup.js",
+    "contain.js",
+    "contain.d.ts",
+    "signed-call.js",
     "login.js",
     "cli.js",
     "README.md",
@@ -63,7 +70,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "test": "node --test --test-timeout=60000 test/defend-guard.test.js test/defend-slam.test.js test/defend-rising.test.js test/exports.test.js test/console-queue.test.js test/console-workers.test.js test/decoy-presented.test.js test/exporters.test.js test/trip-release.test.js test/login.test.js test/no-redirect.test.js test/approvals.test.js test/stepup.test.js"
+    "test": "node --test --test-timeout=60000 test/defend-guard.test.js test/defend-slam.test.js test/defend-rising.test.js test/exports.test.js test/console-queue.test.js test/console-workers.test.js test/decoy-presented.test.js test/exporters.test.js test/trip-release.test.js test/login.test.js test/no-redirect.test.js test/approvals.test.js test/stepup.test.js test/contain.test.js"
   },
   "devDependencies": {
     "@xtarwall/xdefend": "^0.1.2"
