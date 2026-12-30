@@ -101,11 +101,14 @@ test("XD031: a slammed body-reading rule refuses an unscanned upload in observe 
   assert.equal((await g.decide(up("/upload"))).respond, null);
 });
 
-test("XD031: SLAM_BODY_RULES is every rule whose procedure reads the body", async () => {
+test("XD031: SLAM_BODY_RULES is every rule whose procedure reads the body (except xss.stored-script)", async () => {
   const { SLAM_BODY_RULES } = await import("../guard.js");
   const { readFileSync } = await import("node:fs");
   const spec = JSON.parse(readFileSync(new URL("../rules/rules.json", import.meta.url), "utf8"));
-  assert.deepEqual([...SLAM_BODY_RULES].sort(), spec.rules.filter((r) => /\bbody\b/.test(r.procedure)).map((r) => r.id).sort());
+  // xss.stored-script reads the body but is DELIBERATELY not a slam-body rule: a slam-body rule fails CLOSED on an
+  // unread or cut body (403), and stored-script must do the opposite — a cut CMS body must never fire (false alarm).
+  const BODY_RULE_NOT_SLAMMED = new Set(["xss.stored-script"]);
+  assert.deepEqual([...SLAM_BODY_RULES].sort(), spec.rules.filter((r) => /\bbody\b/.test(r.procedure) && !BODY_RULE_NOT_SLAMMED.has(r.id)).map((r) => r.id).sort());
 });
 
 test("XD031: a raw '#' or an over-long raw path is refused only while a slam is active, reported with ref null", async () => {

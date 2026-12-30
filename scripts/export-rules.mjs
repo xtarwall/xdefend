@@ -143,6 +143,7 @@ const PROCEDURE = {
   "traversal.parent-dir": "traversal on travelView(v) for v = path and each param value (the key when it has no value)",
   "ssrf.metadata-host": "bareHit(path + ' ' + query + ' ' + body) || ssrfHit(context)",
   "xss.script-tag": "xssScriptOrJsUrl on query || xssUnit(each part) || xssUnit(each param key, and value when not null)",
+  "xss.stored-script": "walk the parsed body keeping each string's immediate object key (array elements inherit the nearest key; bodyObj walked whole, else JSON.parse(body) only when not truncated, a cut/non-JSON body never fires): fired = any string value matches storedScript OR xssUnit (NO javascript: branch); test = fired. The match REPORTS (observe, both modes) unless a firing value sits under a never-markup key (xssNeverMarkupKey and not xssContentKey) or the request path is in the guard's xssStoredRefuseRoutes, when it REFUSES (403 in block mode). A soft/report-only match yields to any later matching rule.",
   "authz.jwt-alg-none": "the authorization header: bearerPrefix, jwtSegment, length cap, forgiving base64 (atob) to a latin-1 string, jwtAlgNone or JSON alg == none",
   "encoding.overlong": "context.malformed (overlong on the raw path or raw query)",
   "money.negative-amount": "moneyNegativeBody on body || any query param whose value is negative (^-\\s*[0-9]) and whose key's last non-empty non-numeric segment (split on '[' ']' '.') is a moneyFields name (ASCII-lower, whole)",

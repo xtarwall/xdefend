@@ -1018,6 +1018,15 @@ export function createLiveGuard(opts = {}) {
   const failClosedUnknownLength = o.failClosedUnknownLength === true;
   const off = new Set(o.disable || []);
   const rules = (o.rules || RULES).filter((r) => !off.has(r.id));
+  // XSS stored-script per-route opt-in (default none): the exact request paths (ctx.path) where xss.stored-script may
+  // REFUSE a content-field hit too ("this route never takes HTML"). An array of paths starting with "/". Without it the
+  // rule only REPORTS a content field and refuses a never-markup field; a bad value is refused up front, never ignored.
+  let xssRefuseRoutes = null;
+  if (o.xssStoredRefuseRoutes !== undefined && o.xssStoredRefuseRoutes !== null) {
+    const arr = o.xssStoredRefuseRoutes;
+    if (!Array.isArray(arr) || !arr.every((p) => typeof p === "string" && p.startsWith("/"))) throw new Error('live guard: xssStoredRefuseRoutes must be an array of request paths starting with "/"');
+    xssRefuseRoutes = new Set(arr);
+  }
   const decoys = o.decoys || null;
   const B = GUARD.blockSeconds, RL = GUARD.rateLimit;
   const blockMs = clamp(o.blockSeconds, B.default, B.min, B.max) * 1000;
@@ -1585,6 +1594,8 @@ export function createLiveGuard(opts = {}) {
       }
       const ctx = requestContext(info, bodyOpt);
       const path = (ctx.path.startsWith("/") ? ctx.path : "/").replace(/[^!-~]/g, "").slice(0, 512) || "/";
+      // xss.stored-script per-route opt-in: on an exact-matched opted-in path the rule may refuse a content-field hit
+      ctx.xssRefuseRoute = xssRefuseRoutes !== null && xssRefuseRoutes.has(ctx.path);
       // SLAM: a path Xtarwall proved for your org is denied (any mode); a slammed rule blocks even in observe mode
       const sl = activeSlams();
       let sf = null;
@@ -1654,7 +1665,11 @@ export function createLiveGuard(opts = {}) {
       // an observe-only match of another rule never skips the body refusal a slammed body-reading rule forces: 403,
       // the matched rule kept as the decision's rule and reported as observed (it did not block on its own)
       const bodyRefused = !blocking && !forced && ((forcedBody && unscannedHit) || bodyCut);
-      const action = blocking || forced ? "blocked" : "observed";
+      // a REPORT-only match (xss.stored-script on a content field): reported in BOTH modes, never a 403, even when a
+      // slam / rising rule would force a block (the design: never refuse a content field). Only when the matched rule
+      // itself is the soft one — a later hard rule already won in matchRules.
+      const reportOnly = typeof r.soft === "function" && r.soft(ctx);
+      const action = (blocking || forced) && !reportOnly ? "blocked" : "observed";
       if (local && hints && !hinted) hintOnce(r.id, action);
       emitEvent(() => ({ type: "rule_match", action, ruleId: r.id, ref: null, method: ctx.method, path, ip: info.ip, asn: info.asn, country: info.country, userAgent: ctx.header("user-agent").slice(0, 512), timestamp: now() }), tasks, info);
       if (reporter) {
@@ -1670,6 +1685,8 @@ export function createLiveGuard(opts = {}) {
         }
       }
       if (bodyRefused) return { respond: respond(R.blocked), tasks, rule: r.id };
+      // report-only: the event was emitted (observed) above; never a 403, never counted toward the repeat-source limit
+      if (reportOnly) return { respond: null, tasks, rule: r.id };
       if (!blocking && !forced) {
         const d = { respond: null, tasks, rule: r.id };
         // (not enumerable) a slammed body-reading rule covers this request: front/shared.js decideViews refuses an
