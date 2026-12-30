@@ -98,6 +98,14 @@
     },
     {
       "order": 8,
+      "id": "xss.stored-script",
+      "family": "injection",
+      "title": "a stored script tag or inline event handler in a request body (reported for content fields, refused for never-markup fields such as name, title or email)",
+      "consoleToggle": false,
+      "procedure": "walk the parsed body keeping each string's immediate object key (array elements inherit the nearest key; bodyObj walked whole, else JSON.parse(body) only when not truncated, a cut/non-JSON body never fires): fired = any string value matches storedScript OR xssUnit (NO javascript: branch); test = fired. The match REPORTS (observe, both modes) unless a firing value sits under a never-markup key (xssNeverMarkupKey and not xssContentKey) or the request path is in the guard's xssStoredRefuseRoutes, when it REFUSES (403 in block mode). A soft/report-only match yields to any later matching rule."
+    },
+    {
+      "order": 9,
       "id": "authz.jwt-alg-none",
       "family": "authz",
       "title": "a bearer token whose header declares alg \"none\" (an unsigned token)",
@@ -105,7 +113,7 @@
       "procedure": "the authorization header: bearerPrefix, jwtSegment, length cap, forgiving base64 (atob) to a latin-1 string, jwtAlgNone or JSON alg == none"
     },
     {
-      "order": 9,
+      "order": 10,
       "id": "encoding.overlong",
       "family": "injection",
       "title": "an overlong UTF-8 or %u00XX percent-encoding in the URL (no browser produces one)",
@@ -113,7 +121,7 @@
       "procedure": "context.malformed (overlong on the raw path or raw query)"
     },
     {
-      "order": 10,
+      "order": 11,
       "id": "money.negative-amount",
       "family": "business-logic",
       "title": "a negative amount, price, quantity or total (disable it if your API takes signed adjustments)",
@@ -121,7 +129,7 @@
       "procedure": "moneyNegativeBody on body || moneyNegativeQuery on query"
     },
     {
-      "order": 11,
+      "order": 12,
       "id": "probe.scanner-ua",
       "family": "data-exposure",
       "title": "the user agent of a well-known automated vulnerability scanner",
@@ -165,6 +173,24 @@
       "js": "<\\s*script\\b|(?:^|[=&])\\s*javascript:",
       "flags": "i",
       "portable": "<[\\x09-\\x0d    -     　﻿]*[sS][cC][rR][iI][pP][tT]\\b|(?:^|[&=])[\\x09-\\x0d    -     　﻿]*[jJ][aA][vV][aA][sS][cC][rR][iI][pP][tT]:",
+      "re2": true
+    },
+    "storedScript": {
+      "js": "<\\s*script\\b",
+      "flags": "i",
+      "portable": "<[\\x09-\\x0d    -     　﻿]*[sS][cC][rR][iI][pP][tT]\\b",
+      "re2": true
+    },
+    "xssContentKey": {
+      "js": "^(?:body|content|text|description|message|html|.*_html|rich_?text|wysiwyg|editor.*)$",
+      "flags": "i",
+      "portable": "^(?:[bB][oO][dD][yY]|[cC][oO][nN][tT][eE][nN][tT]|[tT][eE][xX][tT]|[dD][eE][sS][cC][rR][iI][pP][tT][iI][oO][nN]|[mM][eE][sS][sS][aA][gG][eE]|[hH][tT][mM][lL]|[^\\x0a\\x0d  ]*_[hH][tT][mM][lL]|[rR][iI][cC][hH]_?[tT][eE][xX][tT]|[wW][yY][sS][iI][wW][yY][gG]|[eE][dD][iI][tT][oO][rR][^\\x0a\\x0d  ]*)$",
+      "re2": true
+    },
+    "xssNeverMarkupKey": {
+      "js": "^(?:username|fullname|(?:[a-z0-9]+_)?(?:name|title|e?mail|phone|tel|address|author))$",
+      "flags": "i",
+      "portable": "^(?:[uU][sS][eE][rR][nN][aA][mM][eE]|[fF][uU][lL][lL][nN][aA][mM][eE]|(?:[0-9A-Za-z]+_)?(?:[nN][aA][mM][eE]|[tT][iI][tT][lL][eE]|[eE]?[mM][aA][iI][lL]|[pP][hH][oO][nN][eE]|[tT][eE][lL]|[aA][dD][dD][rR][eE][sS][sS]|[aA][uU][tT][hH][oO][rR]))$",
       "re2": true
     },
     "bearerPrefix": {

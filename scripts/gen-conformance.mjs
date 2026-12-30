@@ -86,6 +86,19 @@ const EDGE = [
   { url: "/api/hooks", method: "POST", body: [1, "a", null, true, { u: "http://0251.0376.0251.0376/" }] },
   { url: "/api/hooks", method: "POST", body: { u: "http://" + "a".repeat(300) + ".169.254.169.254.nip.io/" } },
   { url: "/api/hooks", method: "POST", body: { links: Array.from({ length: 300 }, (_, i) => `http://10.0.${i % 250}.1/`) } },
+  // xss.stored-script: a content-field hit is REPORT-only, so it yields to any later rule — a scanner UA or a negative
+  // amount in the same request still refuses (block 403 under the later rule's id), and both rules appear in `matches`
+  { url: "/api/notes", method: "POST", headers: { "user-agent": "sqlmap/1.7" }, body: { body: "<script>alert(1)</script>" } },
+  { url: "/api/pay", method: "POST", body: { body: "<script>alert(1)</script>", amount: -5 } },
+  // a content field reports while a never-markup field in the SAME body refuses (the refuse verdict wins)
+  { url: "/api/users", method: "POST", body: { bio_html: "<script>ok</script>", name: "<script>x</script>" } },
+  // an onerror image handler in a body under a never-markup key refuses; under a content key reports
+  { url: "/api/users", method: "POST", body: { title: "<img src=x onerror=alert(1)>" } },
+  { url: "/api/posts", method: "POST", body: { description: "<img src=x onerror=alert(1)>" } },
+  // an array of content strings reports; a top-level JSON array string has no key, so it reports
+  { url: "/api/notes", method: "POST", body: { comments: ["hi", "<script>x</script>"] } }, { url: "/api/notes", method: "POST", body: '["<script>x</script>"]' },
+  // a raw bytes / non-JSON body never fires (not parseable); a plain form string with a script is not JSON, so no fire
+  { url: "/api/notes", method: "POST", body: "body=<script>x</script>" },
   // XSS tokenizer corners
   { url: `/s?q=${E("<svg\tonload=1>")}` }, { url: `/s?q=${E("<a\fonclick=1>")}` }, { url: `/s?q=${E("<a onclick=1>")}` }, { url: `/s?q=${E("<1 onclick=1>")}` },
   { url: `/s?q=${E("< script>")}` }, { url: `/s?q=${E("=  JavaScript:alert(1)")}` }, { url: `/s?q=${E("<img src=x onerror =1>")}` }, { url: `/s?q=${E("<img src=x on=1>")}` },
