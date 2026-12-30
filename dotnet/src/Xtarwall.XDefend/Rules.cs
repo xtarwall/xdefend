@@ -217,6 +217,7 @@ internal static class Rules
     internal sealed class Pats
     {
         internal Re sqliTautology, sqliUnionSelect, sqliStackedQuery, sqliTimeDelay, xssScriptOrJsUrl, bearerPrefix, jwtAlgNone,
+                storedScript, xssContentKey, xssNeverMarkupKey,
                 moneyNegativeBody, scannerUa, traversal, overlong, metadataNameText, metadataLiteral,
                 urlStart, authorityEnd, slashlessEnd, hostParseHint, nonAscii, portTail, wsRun, jsonEscape, ipToken, keyFile,
                 handler, backstop;
@@ -238,13 +239,17 @@ internal static class Rules
     {
         internal readonly string id, family, title;
         internal readonly Predicate<Ctx> test;
+        /// <summary>soft (nullable): a REPORT-only hit that yields to any later rule and is never refused (both modes).
+        /// Only xss.stored-script sets it (a content-field hit).</summary>
+        internal readonly Predicate<Ctx> soft;
 
-        internal Rule(string id, string family, string title, Predicate<Ctx> test)
+        internal Rule(string id, string family, string title, Predicate<Ctx> test, Predicate<Ctx> soft)
         {
             this.id = id;
             this.family = family;
             this.title = title;
             this.test = test;
+            this.soft = soft;
         }
     }
 
@@ -263,6 +268,9 @@ internal static class Rules
         pat.sqliStackedQuery = compile("sqliStackedQuery", false);
         pat.sqliTimeDelay = compile("sqliTimeDelay", false);
         pat.xssScriptOrJsUrl = compile("xssScriptOrJsUrl", false);
+        pat.storedScript = compile("storedScript", false);
+        pat.xssContentKey = compile("xssContentKey", false);
+        pat.xssNeverMarkupKey = compile("xssNeverMarkupKey", false);
         pat.bearerPrefix = compile("bearerPrefix", false);
         pat.jwtAlgNone = compile("jwtAlgNone", false);
         pat.moneyNegativeBody = compile("moneyNegativeBody", false);
@@ -296,6 +304,7 @@ internal static class Rules
         foreach (string s in Spec.strings(Spec.at("constants").get("dotSegmentOk"))) DOT_SEGMENT_OK.Add(s);
         foreach (string s in Spec.strings(Spec.at("constants").get("moneyFields"))) MONEY_FIELDS.Add(s);
         Dictionary<string, Predicate<Ctx>> tests = Rules.tests();
+        Dictionary<string, Predicate<Ctx>> softs = Rules.softs();
         var rs = new List<Js.JsObject>();
         foreach (object o in Spec.list(Spec.ROOT.get("rules"))) rs.Add(Spec.obj(o));
         rs = rs.OrderBy(r => Spec.num(r.get("order"))).ToList(); // stable, as Java's List.sort
@@ -305,7 +314,7 @@ internal static class Rules
         {
             string id = Spec.str(r.get("id"));
             if (!tests.TryGetValue(id, out Predicate<Ctx> t) || t == null) missing.Add(id);
-            else all.Add(new Rule(id, Spec.str(r.get("family")), Spec.str(r.get("title")), t));
+            else { softs.TryGetValue(id, out Predicate<Ctx> sf); all.Add(new Rule(id, Spec.str(r.get("family")), Spec.str(r.get("title")), t, sf)); }
         }
         if (missing.Count > 0) throw new InvalidOperationException("xdefend: rules.json names rules this version does not implement: " + string.Join(", ", missing));
         ALL = all.AsReadOnly();
@@ -784,9 +793,83 @@ internal static class Rules
         };
         t["authz.jwt-alg-none"] = jwtAlgNone;
         t["encoding.overlong"] = c => c.malformed;
+        t["xss.stored-script"] = c => storedScriptScan(c).Item1;
         t["money.negative-amount"] = c => find(pat.moneyNegativeBody, c.body) || moneyNegativeQueryHit(c);
         t["probe.scanner-ua"] = c => find(pat.scannerUa, c.header("user-agent"));
         return t;
+    }
+
+    /// <summary>the REPORT-only (report, never refuse) predicate per rule id; only xss.stored-script has one.</summary>
+    internal static Dictionary<string, Predicate<Ctx>> softs()
+    {
+        var s = new Dictionary<string, Predicate<Ctx>>(StringComparer.Ordinal);
+        s["xss.stored-script"] = storedScriptSoft;
+        return s;
+    }
+
+    // ---- the stored-XSS rule's key-aware body walk (rules.js storedScriptScan) ------------------------------------
+    /// <summary>a &lt;script tag OR an inline event handler (the shared xssUnit tokenizer / backstop); NO javascript: branch.</summary>
+    internal static bool storedScriptSig(string s) => find(pat.storedScript, s) || xssUnit(s);
+
+    /// <summary>a content field (REPORT only, never refuse); checked FIRST so it wins when a key matches both classes.</summary>
+    internal static bool storedContentKey(string k) => find(pat.xssContentKey, k);
+
+    /// <summary>a never-markup field (REFUSE), only when NOT a content field.</summary>
+    internal static bool storedNeverMarkupKey(string k) => !storedContentKey(k) && find(pat.xssNeverMarkupKey, k);
+
+    /// <summary>walk a parsed body keeping each string's immediate object key (array elements inherit the nearest object
+    /// key; a keyless / top-level string has key null). Returns (fired, refuseKey). Iterative.</summary>
+    internal static (bool, bool) storedScriptWalk(object root)
+    {
+        bool fired = false, refuse = false;
+        var stack = new List<(object, string)>();
+        stack.Add((root, null));
+        while (stack.Count > 0)
+        {
+            var f = stack[stack.Count - 1];
+            stack.RemoveAt(stack.Count - 1);
+            object v = f.Item1;
+            string key = f.Item2;
+            if (v is string vs)
+            {
+                if (storedScriptSig(vs))
+                {
+                    fired = true;
+                    if (key != null && storedNeverMarkupKey(key)) refuse = true;
+                }
+            }
+            else if (v is Js.JsObject o)
+            {
+                for (int i = 0; i < o.size(); i++) stack.Add((o.vals[i], o.keys[i]));
+            }
+            else if (v is IList x)
+            {
+                for (int i = x.Count - 1; i >= 0; i--) stack.Add((x[i], key)); // inherit the nearest object key
+            }
+        }
+        return (fired, refuse);
+    }
+
+    /// <summary>a body the app parsed into a container (bodyObj) is walked whole; otherwise the body TEXT is JSON-parsed
+    /// ONLY when it was read whole (not truncated) — a cut or non-JSON body never fires.</summary>
+    internal static (bool, bool) storedScriptScan(Ctx c)
+    {
+        object root = null;
+        if (c.bodyObj != null) root = c.bodyObj;
+        else if (!string.IsNullOrEmpty(c.body) && !c.truncated)
+        {
+            try { root = Js.jsonParse(c.body); }
+            catch (Js.NotJson) { root = null; }
+        }
+        if (root == null) return (false, false);
+        return storedScriptWalk(root);
+    }
+
+    /// <summary>the hit is REPORT-only (a content field, not a never-markup key, and not an opted-in route).</summary>
+    internal static bool storedScriptSoft(Ctx c)
+    {
+        var (fired, refuse) = storedScriptScan(c);
+        return fired && !refuse && !c.xssRefuseRoute;
     }
 
     /// <summary>
@@ -853,6 +936,8 @@ internal static class Rules
         internal object bodyObj; // a parsed JSON object or array, walked whole by the SSRF rule
         /// <summary>the body text was cut at maxBody, or could not be read as text at all (rules.js requestContext truncated)</summary>
         internal bool truncated;
+        /// <summary>the guard set this for a canonically-matched xss-stored-refuse route (a content hit refuses there)</summary>
+        internal bool xssRefuseRoute;
 
         internal string header(string name)
         {
@@ -967,7 +1052,15 @@ internal static class Rules
 
     internal static Rule match(Ctx c, IEnumerable<Rule> rules)
     {
-        foreach (Rule r in rules) if (r.test(c)) return r;
-        return null;
+        // a REPORT-only xss.stored-script content hit is remembered but YIELDS to any later hard match; it is the
+        // decision only when nothing after it matches (rules.js matchRules provisional soft).
+        Rule soft = null;
+        foreach (Rule r in rules)
+        {
+            if (!r.test(c)) continue;
+            if (soft == null && r.soft != null && r.soft(c)) { soft = r; continue; }
+            return r;
+        }
+        return soft;
     }
 }
