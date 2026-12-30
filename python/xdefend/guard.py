@@ -614,6 +614,14 @@ class Guard(object):
         self._hints = _opt(o, "hints") is not False
         off = set(_opt(o, "disable") or [])
         self._rules = [r for r in (_opt(o, "rules") or RULES) if r.id not in off]
+        # xss.stored-script per-route opt-in (default none): exact request paths where a content-field hit is refused too
+        xrr = _opt(o, "xss_stored_refuse_routes", "xssStoredRefuseRoutes")
+        if xrr is None:
+            self._xss_refuse_routes = None
+        elif isinstance(xrr, (list, tuple)) and all(isinstance(p, str) and p.startswith("/") for p in xrr):
+            self._xss_refuse_routes = frozenset(xrr)
+        else:
+            raise ValueError('live guard: xss_stored_refuse_routes must be a list of request paths starting with "/"')
         self._uninspectable_on = UNINSPECTABLE_ID not in off  # Python only: see python/README.md "Bodies"
         self._too_large_on = TOO_LARGE_ID not in off
         self._encoding_on = ENCODING_ID not in off
@@ -1413,6 +1421,13 @@ class Guard(object):
                 rules = [x for x in rules if x.id not in self._console_off or x.id in sr or x.id in rb_all]
             forced = False
             r = None
+            matched_ctx = None  # the rule context r matched on, kept for the stored-XSS soft (report-only) re-check
+
+            def _rule_ctx(inf, whole=False):
+                cx = request_context(inf, True if whole else ib, self._max_body, whole=whole)
+                cx.xss_refuse_route = self._xss_refuse_routes is not None and cx.path in self._xss_refuse_routes
+                return cx
+
             views = info.get("views") if ib else None
             # RISING block rules (W13U-x5): tried first as a slammed rule is (an earlier rule's observe-only match never
             # hides them); they block in observe mode too, never with allow_block=False
@@ -1430,11 +1445,16 @@ class Guard(object):
                     for v in views:
                         one = dict(info)
                         one["body"] = v
-                        r = match_rules(request_context(one, True, self._max_body, whole=True), pass_rules)
+                        cx = _rule_ctx(one, whole=True)
+                        r = match_rules(cx, pass_rules)
                         if r:
+                            matched_ctx = cx
                             break
                 else:
-                    r = match_rules(request_context(info, ib, self._max_body), pass_rules)
+                    cx = _rule_ctx(info)
+                    r = match_rules(cx, pass_rules)
+                    if r:
+                        matched_ctx = cx
                 if r:
                     forced = pass_rules is not rules
                     break
@@ -1494,8 +1514,12 @@ class Guard(object):
                 return {"respond": None, "rule": None}
             if self.local and self._hints and not _hinted:
                 _hint_once(r.id, "blocked" if blocking else "observed")
+            # a REPORT-only match (xss.stored-script on a content field): reported in BOTH modes, never a 403, even when
+            # a slam / rising rule would force a block (the design: never refuse a content field). Only when r itself is
+            # the soft match — a later hard rule already won in match_rules.
+            report_only = r.soft is not None and matched_ctx is not None and r.soft(matched_ctx)
             # on_event sink (built lazily): a rule match (synthetic body.* rules included), ref None, ruleId = the rule id
-            action = "blocked" if blocking or forced else "observed"
+            action = "blocked" if (blocking or forced) and not report_only else "observed"
             # match the JS oracle + Go port: among the synthetic body.* rules, ONLY body.unscanned reaches on_event
             # (body.too-large / body.encoding / body.uninspectable do not); every real rule still emits.
             if r.id not in (TOO_LARGE_ID, ENCODING_ID, UNINSPECTABLE_ID):
@@ -1509,6 +1533,9 @@ class Guard(object):
                         self._report_event(tag, action, info, ctx0, path)
             if body_refused is not None:
                 return {"respond": body_refused, "rule": r.id}
+            if report_only:
+                # the event was emitted (observed) above; never a 403, never counted toward the repeat-source limit
+                return {"respond": None, "rule": r.id}
             if forced:
                 return {"respond": dict(_UNREAD_RESPONSES.get(r.id, R["blocked"])), "rule": r.id}
             if not blocking:

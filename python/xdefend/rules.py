@@ -1003,6 +1003,72 @@ def _xss_unit(s):
     return "<" in s and (has_event_handler(s) or _handler_backstop(s))
 
 
+# ---- the stored-XSS rule's key-aware body walk (rules.js storedScriptScan) ----------------------------------------
+def _stored_script_sig(s):
+    return bool(P["storedScript"].search(s)) or _xss_unit(s)  # a <script tag or an inline handler; NO javascript: branch
+
+
+def _stored_content_key(k):
+    return bool(P["xssContentKey"].search(k))  # a content field (reported, never refused); checked first, so it wins
+
+
+def _stored_never_markup_key(k):
+    return not _stored_content_key(k) and bool(P["xssNeverMarkupKey"].search(k))  # a never-markup field (refused)
+
+
+def _stored_script_walk(root):
+    """returns (fired, refuse_key): fired = any string value matches the signature; refuse_key = at least one firing
+    value sits under a never-markup key. An array element inherits the nearest object key; a keyless/top-level string
+    has key None. Iterative, cycles skipped."""
+    fired = refuse_key = False
+    seen, stack = set(), [(root, None)]
+    while stack:
+        v, key = stack.pop()
+        if isinstance(v, str):
+            if _stored_script_sig(v):
+                fired = True
+                if key is not None and _stored_never_markup_key(key):
+                    refuse_key = True
+        elif isinstance(v, (list, tuple)):
+            if id(v) in seen:
+                continue
+            seen.add(id(v))
+            for x in reversed(v):
+                stack.append((x, key))  # inherit the nearest object key
+        elif isinstance(v, dict):
+            if id(v) in seen:
+                continue
+            seen.add(id(v))
+            for k, x in v.items():
+                stack.append((x, _key(k)))
+    return fired, refuse_key
+
+
+def _stored_script_scan(c):
+    scan = getattr(c, "_stored_scan", None)
+    if scan is not None:
+        return scan
+    root = None
+    if isinstance(c.body_obj, (dict, list, tuple)):
+        root = c.body_obj
+    elif c.body and c.truncated is not True:
+        try:
+            root = js_json_parse(c.body)
+        except Exception:
+            root = None
+    scan = _stored_script_walk(root) if root is not None else (False, False)
+    try:
+        c._stored_scan = scan
+    except Exception:
+        pass
+    return scan
+
+
+def _stored_script_soft(c):
+    fired, refuse_key = _stored_script_scan(c)
+    return fired and not refuse_key and getattr(c, "xss_refuse_route", False) is not True
+
+
 def _jwt_alg_none(c):
     a = c.header("authorization")
     p = P["bearerPrefix"].match(a)
@@ -1042,6 +1108,7 @@ _TESTS = {
     "traversal.parent-dir": lambda c: any(P["traversal"].search(_travel_view(v)) for v in [c.path] + [(p[1] if p[1] is not None else p[0]) for p in c.params]),
     "ssrf.metadata-host": lambda c: _bare_hit(_pq(c) + " " + c.body) or _ssrf_hit(c),
     "xss.script-tag": lambda c: bool(P["xssScriptOrJsUrl"].search(c.query)) or any(_xss_unit(x) for x in c.parts) or any(_xss_unit(k) or (v is not None and _xss_unit(v)) for k, v in c.params),
+    "xss.stored-script": lambda c: _stored_script_scan(c)[0],
     "authz.jwt-alg-none": _jwt_alg_none,
     "encoding.overlong": lambda c: c.malformed,
     "money.negative-amount": lambda c: bool(P["moneyNegativeBody"].search(c.body)) or bool(P["moneyNegativeQuery"].search(c.query)),
@@ -1049,11 +1116,14 @@ _TESTS = {
 }
 
 
-class Rule(object):
-    __slots__ = ("id", "family", "title", "test")
+_SOFTS = {"xss.stored-script": _stored_script_soft}  # a REPORT-only hit that yields to a later rule (rules.js `soft`)
 
-    def __init__(self, id, family, title, test):
-        self.id, self.family, self.title, self.test = id, family, title, test
+
+class Rule(object):
+    __slots__ = ("id", "family", "title", "test", "soft")
+
+    def __init__(self, id, family, title, test, soft=None):
+        self.id, self.family, self.title, self.test, self.soft = id, family, title, test, soft
 
     def __repr__(self):
         return "Rule(%r)" % self.id
@@ -1062,7 +1132,7 @@ class Rule(object):
 _missing = [r["id"] for r in SPEC["rules"] if r["id"] not in _TESTS]
 if _missing:
     raise RuntimeError("xdefend: rules.json names rules this version does not implement: " + ", ".join(_missing))
-RULES = [Rule(r["id"], r["family"], r["title"], _TESTS[r["id"]]) for r in sorted(SPEC["rules"], key=lambda r: r["order"])]
+RULES = [Rule(r["id"], r["family"], r["title"], _TESTS[r["id"]], _SOFTS.get(r["id"])) for r in sorted(SPEC["rules"], key=lambda r: r["order"])]
 
 
 # ---- the request context ------------------------------------------------------------------------------------------
@@ -1086,7 +1156,7 @@ def header_of(headers, name):
 
 
 class RequestContext(object):
-    __slots__ = ("method", "path", "query", "params", "parts", "malformed", "headers", "body", "body_obj", "truncated")
+    __slots__ = ("method", "path", "query", "params", "parts", "malformed", "headers", "body", "body_obj", "truncated", "xss_refuse_route", "_stored_scan")
 
     def header(self, name):
         return header_of(self.headers, name)
@@ -1158,12 +1228,21 @@ def request_context(info, inspect_body=False, max_body=None, whole=False):
     c.body = body
     c.body_obj = body_obj
     c.truncated = truncated  # the body text was cut at max_body, or not read as text at all (rules.js truncated)
+    c.xss_refuse_route = False  # the guard sets True for a path in xss_stored_refuse_routes (rules.js ctx.xssRefuseRoute)
+    c._stored_scan = None       # memoised stored-XSS verdict (rules.js ctx.__storedScan)
     return c
 
 
 def match_rules(ctx, rules=None):
-    """the first rule the request matches, or None."""
+    """the first rule the request matches, or None. A `soft` match (a REPORT-only xss.stored-script content hit) is
+    remembered but YIELDS to any later hard match, so a request carrying a stored <script AND a scanner UA or a
+    negative amount is still refused by the later rule. The soft match is the decision only when nothing after matches."""
+    soft = None
     for r in (RULES if rules is None else rules):
-        if r.test(ctx):
-            return r
-    return None
+        if not r.test(ctx):
+            continue
+        if soft is None and r.soft is not None and r.soft(ctx):
+            soft = r
+            continue
+        return r
+    return soft
