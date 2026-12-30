@@ -107,6 +107,20 @@ test("observe verdict beats a forced block (a slam / rising rule never refuses a
   assert.equal(d.rule, "xss.stored-script");
 });
 
+test("finding 4: a rising-armed stored-script yields to a real attack (scanner UA) in the same request", async () => {
+  // a rising 'block' rule armed on xss.stored-script must NOT turn a content-field report into the decision: the soft
+  // match is provisional across the rising and full passes, so a scanner UA in the same request still wins and refuses.
+  const pulls = [{ mode: "observe", rising: [{ id: "g2.v1.stored", attack: "xss", week: "w1", match: ["xss.stored-script"], action: "block" }] }];
+  let i = 0;
+  const reporter = { attach(api) { this.api = api; }, async tick() { if (i < pulls.length) this.api.apply(pulls[i++]); }, event() {}, async pull() {}, async drain() {} };
+  const g = createLiveGuard({ reporter, allowBlock: true }); // observe mode: the rising pass runs, so the soft match is tested across passes
+  await g.decide(POST({ body: "<script>x</script>" }, { headers: { "user-agent": "sqlmap/1.7" } })); // arm the rising rule
+  const d = await g.decide(POST({ body: "<script>x</script>" }, { headers: { "user-agent": "sqlmap/1.7" } }));
+  // the rising-armed xss.stored-script is report-only, so it yields to the scanner-ua rule from the full pass: that rule
+  // is the decision and is reported (the old code reported xss.stored-script, hiding the scanner).
+  assert.equal(d.rule, "probe.scanner-ua", "the scanner-ua rule wins across passes, not the rising-armed report-only xss");
+});
+
 test("a non-object / cut body never fires (no false alarm on a raw form string or a truncated draft)", async () => {
   const form = await run({ mode: "block" }, POST("body=<script>x</script>"));
   assert.equal(form.d.rule, null, "a raw non-JSON form string body does not fire");
