@@ -282,6 +282,26 @@ The guard for the other languages installs from each language's own registry; ea
 | [Ruby](#ruby) | `gem install xdefend` |
 | [Rust](#rust) | `cargo add xdefend` |
 
+### Official sources
+
+Install XDefend from these addresses and nowhere else:
+
+| Where | Official address |
+|---|---|
+| npm | [`@xtarwall/xdefend`](https://www.npmjs.com/package/@xtarwall/xdefend), console plug-in [`@xtarwall/xdefend-console`](https://www.npmjs.com/package/@xtarwall/xdefend-console) |
+| JSR | [`@xtarwall/xdefend`](https://jsr.io/@xtarwall/xdefend) |
+| PyPI | [`xdefend`](https://pypi.org/project/xdefend/), console plug-in [`xdefend-console`](https://pypi.org/project/xdefend-console/) |
+| RubyGems | [`xdefend`](https://rubygems.org/gems/xdefend), console plug-in [`xdefend-console`](https://rubygems.org/gems/xdefend-console) |
+| Packagist | [`xtarwall/xdefend`](https://packagist.org/packages/xtarwall/xdefend) |
+| Maven Central | [`com.xtarwall:xdefend`](https://central.sonatype.com/artifact/com.xtarwall/xdefend), console plug-in [`com.xtarwall:xdefend-console`](https://central.sonatype.com/artifact/com.xtarwall/xdefend-console) |
+| NuGet | [`Xtarwall.XDefend`](https://www.nuget.org/packages/Xtarwall.XDefend), console plug-in [`Xtarwall.XDefend.Console`](https://www.nuget.org/packages/Xtarwall.XDefend.Console) |
+| crates.io | [`xdefend`](https://crates.io/crates/xdefend), console plug-in [`xdefend-console`](https://crates.io/crates/xdefend-console) |
+| Go modules | [`github.com/xtarwall/xdefend/go`](https://pkg.go.dev/github.com/xtarwall/xdefend/go), front door [`github.com/xtarwall/xdefend/front/go`](https://pkg.go.dev/github.com/xtarwall/xdefend/front/go) |
+| Container image | [`ghcr.io/xtarwall/xdefend-front`](https://github.com/xtarwall/xdefend/pkgs/container/xdefend-front) |
+| GitHub | [`github.com/xtarwall/xdefend`](https://github.com/xtarwall/xdefend) |
+
+How to check what you downloaded, registry by registry: [SECURITY.md](SECURITY.md#verify-a-download).
+
 ### Express / Connect
 
 ```js
@@ -291,7 +311,9 @@ import { createLiveGuard, createDecoyGuard } from "@xtarwall/xdefend";
 const guard = createLiveGuard({
   mode: "block",                                    // default "observe": record matches, never answer them
   decoys: createDecoyGuard({ routes: [{ decoyId: "d1", path: "/admin-old" }] }), // optional: a path no page links to
-  onEvent: (e) => console.log(e.type, e.action, e.path), // optional: one small event per security decision, local only
+  // optional: one small event per security decision, local only. Log reportPath when it is set: path is the decoded path
+  // and can hold a path parameter such as ;token=...
+  onEvent: (e) => console.log(e.type, e.action, e.reportPath ?? e.path),
 });
 
 const app = express();
@@ -749,7 +771,10 @@ public class Main {
         .mode(Mode.BLOCK)                                               // default OBSERVE: record, never answer
         .decoys(DecoyGuard.builder().route("d1", "/admin-old").build()) // optional: a path no page links to
         .responseTripwire(List.of("AKIA_CANARY_7f3a9b2c4d"))           // optional: refuse a response carrying it
-        .onEvent(e -> System.out.println(e.type() + " " + e.action() + " " + e.path()))); // optional, local only
+        // optional, local only. Log reportPath() when it is set: path() is the decoded path and can hold a path
+        // parameter such as ;token=...
+        .onEvent(e -> System.out.println(e.type() + " " + e.action() + " "
+            + (e.reportPath().isEmpty() ? e.path() : e.reportPath()))));
 
     ServletContextHandler ctx = new ServletContextHandler();
     // first in the chain, and on ERROR / ASYNC dispatches too (error pages pass the filter and the tripwire)
@@ -937,8 +962,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let options = Options {
         mode: Mode::Block, // default Mode::Observe: record matches, never answer them
         decoys: Some(decoys),
-        // optional: one small event per security decision, local only
-        on_event: Some(Arc::new(|e: &xdefend::Event| println!("{} {} {}", e.kind, e.action, e.path))),
+        // optional: one small event per security decision, local only. Log report_path when it is set: path is the
+        // decoded path and can hold a path parameter such as ;token=...
+        on_event: Some(Arc::new(|e: &xdefend::Event| {
+            println!("{} {} {}", e.kind, e.action, e.report_path.as_deref().unwrap_or(&e.path))
+        })),
         ..Default::default()
     };
     let app = axum::Router::new().route("/", axum::routing::get(|| async { "hello" }));

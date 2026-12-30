@@ -47,7 +47,10 @@ public class Main {
         .mode(Mode.BLOCK)                                               // default OBSERVE: record, never answer
         .decoys(DecoyGuard.builder().route("d1", "/admin-old").build()) // optional: a path no page links to
         .responseTripwire(List.of("AKIA_CANARY_7f3a9b2c4d"))           // optional: refuse a response carrying it
-        .onEvent(e -> System.out.println(e.type() + " " + e.action() + " " + e.path()))); // optional, local only
+        // optional, local only. Log reportPath() when it is set: path() is the decoded path and can hold a path
+        // parameter such as ;token=...
+        .onEvent(e -> System.out.println(e.type() + " " + e.action() + " "
+            + (e.reportPath().isEmpty() ? e.path() : e.reportPath()))));
 
     ServletContextHandler ctx = new ServletContextHandler();
     // first in the chain, and on ERROR / ASYNC dispatches too (error pages pass the filter and the tripwire)

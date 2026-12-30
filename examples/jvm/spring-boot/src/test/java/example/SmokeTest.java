@@ -43,6 +43,16 @@ class SmokeTest {
         return out;
     }
 
+    /**
+     * The events once at least one is recorded, or an empty list after 5 s. In observe mode the response is on the wire
+     * before the guard scans what it delivered, so the client can read the whole body before the event is written.
+     */
+    static List<String> eventsOnceRecorded() throws InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (App.EVENTS.isEmpty() && System.nanoTime() < deadline) Thread.sleep(10);
+        return events();
+    }
+
     /** a multipart body with one field and one small file (well inside the 1 MB / 10 MB limits) */
     static HttpRequest.Builder upload(int port, String note) {
         String b = "xdefendSmokeBoundary";
@@ -147,7 +157,7 @@ class SmokeTest {
             var r = send(get(port, "/export"));
             assertEquals(200, r.statusCode());
             assertTrue(r.body().contains(App.MARKER));
-            assertEquals(List.of("response_tripwire:observed"), events());
+            assertEquals(List.of("response_tripwire:observed"), eventsOnceRecorded());
         }
 
         @Test @Order(3) void multipartWithinLimitsReachesTheController() throws Exception {
