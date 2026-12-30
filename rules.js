@@ -591,41 +591,51 @@ const NEW_MONEY_SET = new Set(NEW_MONEY_FIELDS);
 /** ASCII-only lower-casing (A–Z → a–z), so no Unicode fold (ſ, K, …) can reach a money name. */
 const asciiLower = (s) => s.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
 const MONEY_SEG = /[[\].]/;                      // split a query key into segments on '[' ']' '.'
-const MONEY_INDEX = /^[0-9]+$/;                   // an array index segment (items[0]) — skipped when finding the name
+const MONEY_INDEX = /^[0-9]+$/;                   // an array index segment (items[0]) — a quantity, never a bound parent
 const MONEY_NEG_PREFIX = /^-\s*[0-9]/;           // ORIGINAL name: the value begins with a negative number (as main did)
 const MONEY_NEG_WHOLE = /^-\s*[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?\s*$/; // NEW name: the WHOLE value is a negative number
 const MONEY_NEG_ONE = /^-\s*0*1(?:\.0+)?\s*$/;    // the value is exactly -1 (a Mongo "descending" bound)
-// parent keys under which a negative money name is a LIST BOUND, not a quantity: a sort direction or a filter / range
-// operator (sort[price]=-1, filter[total]=-5, min.price=-1, price[gte]=-10). A money leaf directly under one of these
-// never fires. "order" is ambiguous (it can be an order total), so order[...] is exempt ONLY when the value is -1.
+// parent keys under which a negative money name DIRECTLY beneath them is a LIST BOUND, not a quantity: a sort direction
+// or a filter / range operator (sort[price]=-1, filter[total]=-5, min.price=-1). The parent must DIRECTLY precede the
+// leaf — a numeric array index between them (items[0][quantity]) means a real quantity, never a bound.
 const MONEY_BOUND_PARENTS = new Set(["sort", "order", "orderby", "filter", "min", "max", "range", "gte", "lte"]);
+// "order" is ambiguous (it can be an order total), so order[...] is a bound ONLY for a sortable field AND value -1;
+// order[quantity], order[tip], order[seats] etc. are real quantity attacks and always fire.
+const MONEY_ORDER_SORTABLE = new Set(["price", "amount", "total"]);
 /** The negative-money QUERY detection, by parameter iteration (no backtracking, no separator blind spot). For each
- *  param whose key's LAST named segment (array indices skipped) is a money field AND whose value passes that name's
- *  test (ORIGINAL: begins with a negative number, as main did; NEW: the whole value is a negative number, so prose
- *  like tip=-5%20off never fires), fire — UNLESS that money leaf sits directly under a list/operator parent
- *  (MONEY_BOUND_PARENTS), when it is a bound, not a quantity. A money leaf under an array index or an ordinary object
- *  key (items[0][quantity]=-5, cart[items][price]=-5) still FIRES. Fires if ANY param qualifies. PORTS: the \s in the
- *  value tests is the shared portable whitespace class (scripts/export-rules.mjs JS_WS: tab, LF, VT, FF, CR, space,
- *  U+00A0, U+1680, U+2000–U+200A, U+2028, U+2029, U+202F, U+205F, U+3000, U+FEFF), so every port catches a no-break
- *  space between the minus and the digit exactly as the JS \s does. */
+ *  param whose key's LEAF (last non-empty non-numeric segment) is a money field AND whose value passes that name's test
+ *  (ORIGINAL: begins with a negative number, as main did; NEW: the whole value is a negative number, so prose like
+ *  tip=-5%20off never fires), fire — UNLESS the leaf sits DIRECTLY under a list/operator bound parent. The bound parent
+ *  must be the NEAREST NON-EMPTY segment before the leaf and must be NAMED: a numeric index directly before the leaf
+ *  (items[0][quantity]=-5, order[0][quantity]=-1) is a real quantity and FIRES. For parent "order", exempt only a
+ *  sortable field (price/amount/total) at value -1; order[quantity], order[tip] etc. fire. Fires if ANY param
+ *  qualifies. PORTS: the \s in the value tests is the shared portable whitespace class (scripts/export-rules.mjs JS_WS:
+ *  tab, LF, VT, FF, CR, space, U+00A0, U+1680, U+2000–U+200A, U+2028, U+2029, U+202F, U+205F, U+3000, U+FEFF), so every
+ *  port catches a no-break space between the minus and the digit exactly as the JS \s does. */
 function moneyNegativeQueryHit(params) {
   for (const [k, v] of params) {
     if (v === null) continue;
     const segs = k.split(MONEY_SEG);
-    // the leaf is the last non-empty non-numeric segment; the parent is the next named segment before it (indices skipped)
-    let leaf = null, parent = null;
+    // the leaf is the last non-empty non-numeric segment; remember where it sits
+    let leaf = null, leafIdx = -1;
     for (let i = segs.length - 1; i >= 0; i--) {
       const s = segs[i];
       if (s === "" || MONEY_INDEX.test(s)) continue;
-      if (leaf === null) leaf = s; else { parent = s; break; }
+      leaf = s; leafIdx = i; break;
     }
     if (leaf === null) continue;
     const name = asciiLower(leaf);
     if (!MONEY_FIELD_SET.has(name)) continue;
     if (!(NEW_MONEY_SET.has(name) ? MONEY_NEG_WHOLE : MONEY_NEG_PREFIX).test(v)) continue;
-    if (parent !== null) {
+    // the DIRECT parent is the nearest non-empty segment before the leaf (a numeric index counts: not a bound)
+    let parent = null;
+    for (let i = leafIdx - 1; i >= 0; i--) { if (segs[i] !== "") { parent = segs[i]; break; } }
+    if (parent !== null && !MONEY_INDEX.test(parent)) {
       const p = asciiLower(parent);
-      if (MONEY_BOUND_PARENTS.has(p) && (p !== "order" || MONEY_NEG_ONE.test(v))) continue; // a bound, not a quantity
+      if (MONEY_BOUND_PARENTS.has(p)) {
+        if (p !== "order") continue;                                        // a sort/filter/range bound
+        if (MONEY_ORDER_SORTABLE.has(name) && MONEY_NEG_ONE.test(v)) continue; // order[price]=-1 is a sort direction
+      }
     }
     return true;
   }
@@ -657,11 +667,13 @@ const P = {
   // begin the value, even inside prose); the structure (array-value prefix, the negative value) is unchanged.
   moneyNegativeBody: new RegExp(`"(?:${ORIGINAL_MONEY_FIELDS.join("|")})"\\s*:\\s*(?:\\[\\s*(?:(?:"(?:[^"\\\\]|\\\\[\\s\\S])*"|[^"\\[\\]{},\\s]+)\\s*,\\s*)*)?"?-\\s*\\d`, "i"),
   // NEW money names (tip, gratuity, seat counts) fire only when the WHOLE value is a negative number — a scalar
-  // (-5, -5.0), a quoted number ("-5") or an array element that is itself a number ([1,-5]) — so ordinary prose such
-  // as {"tip":"- 1 cup flour, then stir"} or {"gratuity":"-2 stars"} does NOT fire. The negative number must reach a
-  // JSON value boundary (a closing quote, then "," "}" "]" possibly after whitespace); a digit that merely begins free
-  // text never does. No lookahead/backreference, so the portable (RE2) rewrite is exact.
-  moneyNegativeBodyStrict: new RegExp(`"(?:${NEW_MONEY_FIELDS.join("|")})"\\s*:\\s*(?:\\[\\s*(?:"?-?\\s*[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?\\s*"?\\s*,\\s*)*)?"?-\\s*[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?\\s*"?\\s*[,}\\]]`, "i"),
+  // (-5, -5.0, -1e2), a quoted number ("-5") or an array element that is itself a number ([1,-5], ["0","-5"]) — so
+  // ordinary prose such as {"tip":"- 1 cup flour, then stir"} or {"gratuity":"-2 stars"} does NOT fire. The negative
+  // value is ONE of two NON-AMBIGUOUS alternatives — a quoted number ("-NUM"\s*) OR a bare number (-NUM) — each ending
+  // at a JSON boundary (optional ws then , } ]). There is no `\s*"?\s*` run, so whitespace is never consumed two ways:
+  // the match is LINEAR (no catastrophic backtracking), and with no lookahead/backreference the portable (RE2) rewrite
+  // is exact. A digit that merely begins free text never reaches the boundary, so it never fires.
+  moneyNegativeBodyStrict: new RegExp(`"(?:${NEW_MONEY_FIELDS.join("|")})"\\s*:\\s*(?:\\[\\s*(?:(?:"(?:[^"\\\\]|\\\\[\\s\\S])*"|[^"\\[\\]{},\\s]+)\\s*,\\s*)*)?(?:"-\\s*[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?\\s*"|-\\s*[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?)\\s*[,}\\]]`, "i"),
   // the query form reads the same names by parameter iteration (moneyNegativeQueryHit), not a regex: a bare money key
   // (tip=-5), an array append (seats[]=-2) or an array element (seats[0]=-2, seats.0=-2). A money name UNDER another
   // key — a sort or filter expression (sort[price]=-1, filter[total]=-5, min.price=-1, price[gte]=-10) — is a list
@@ -683,6 +695,7 @@ export const CONSTANTS = Object.freeze({
   moneyFields: Object.freeze([...MONEY_FIELDS]),
   newMoneyFields: Object.freeze([...NEW_MONEY_FIELDS]),
   moneyBoundParents: Object.freeze([...MONEY_BOUND_PARENTS]),
+  moneyOrderSortable: Object.freeze([...MONEY_ORDER_SORTABLE]),
   consoleToggles: CONSOLE_TOGGLES,
 });
 

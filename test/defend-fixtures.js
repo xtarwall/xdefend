@@ -196,7 +196,9 @@ export const FIXTURES                                               = {
       { url: "/api/order/tip?tip=-5" }, { url: "/api/seats?seats[]=-2" }, { url: "/api/seats?seats[0]=-2" },
       { url: "/api/price?unit_price=-5" }, { url: "/api/price?unitPrice=-5" }, { url: "/api/pay?amount[0]=-5" },
       { url: "/api/cart?items[0][quantity]=-5" }, { url: "/api/cart?items[0].quantity=-2" }, { url: "/api/cart?cart[items][price]=-5" },
-      { url: "/api/order?order[total]=-5" }, { url: "/api/order?order[tip]=-5" }, { url: "/api/cart?items[0][unit_price]=-5" }],
+      { url: "/api/order?order[total]=-5" }, { url: "/api/order?order[tip]=-5" }, { url: "/api/cart?items[0][unit_price]=-5" },
+      // 'order' never shields a quantity: a numeric index before the leaf, or a non-sortable leaf, is a real attack
+      { url: "/api/order?order[0][quantity]=-1" }, { url: "/api/order?order[quantity]=-1" }, { url: "/api/order?order[seats]=-1" }],
     safe: [{ url: "/api/cart", method: "POST", body: { items: [{ sku: "A-1", quantity: 3 }], note: "-1 day" } }, { url: "/api/pay?amount=100&offset=-1" },
       // a signed-adjustment API uses its own names (delta / adjustment / change / balance), which never fire; a near
       // name is not the name (the key must be whole), in the body or the query

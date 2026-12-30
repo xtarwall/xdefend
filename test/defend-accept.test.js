@@ -49,6 +49,8 @@ const SAFE_QUERIES = [
 const MUST_FIRE_QUERIES = [
   "/api/cart?items[0][quantity]=-5", "/api/cart?items[0].quantity=-2", "/api/cart?cart[items][price]=-5",
   "/api/order?order[total]=-5", "/api/order?order[tip]=-5", "/api/pay?amount=-5", "/api/order?tip=-5", "/api/seats?seats[0]=-2",
+  // 'order' never shields a quantity: an index before the leaf, or a non-sortable leaf, is a real attack
+  "/api/order?order[0][quantity]=-1", "/api/order?order[quantity]=-1", "/api/order?order[seats]=-1",
 ];
 const MUST_FIRE_BODIES = [
   { amount: -5 }, { tip: -5 }, { tip: "-5" }, { seats: -3 }, { gratuity: -10 }, { quantity: -1e2 }, { tip: -1e2 },
@@ -82,6 +84,18 @@ test("the FP fix does NOT gut the rule: real negative-money attacks still 403 (b
     assert.deepEqual(d.respond, { status: 403, text: "Forbidden" }, `must still 403: ${JSON.stringify(body)}`);
     assert.equal(d.rule, "money.negative-amount");
   }
+});
+
+test("no ReDoS: the strict new-name body check is linear on a pathological value (50k spaces, scalar and array)", async () => {
+  const run = async (body) => { const g = createLiveGuard({ mode: "block", hints: false }); const t = Date.now(); await g.decide({ method: "POST", url: "/api/x", headers: {}, ip: "203.0.113.9", body }); return Date.now() - t; };
+  const pad = " ".repeat(50000);
+  const scalar = `{"tip":"-1${pad}x"}`;       // a quoted value that STARTS like a number then is not one
+  const arr = `{"seats":["-1${pad}x","ok"]}`; // same inside an array element
+  assert.ok(await run(scalar) < 300, "scalar pathological value decides fast (no catastrophic backtracking)");
+  assert.ok(await run(arr) < 300, "array pathological value decides fast");
+  // and neither of those pathological values FIRES (they are not whole numbers)
+  const g = createLiveGuard({ mode: "block", hints: false });
+  assert.equal((await g.decide({ method: "POST", url: "/api/x", headers: {}, ip: "203.0.113.9", body: scalar })).respond, null);
 });
 
 test("a stored-script hit in a never-markup field is still REPORTED (telemetry kept, just not a 403)", async () => {

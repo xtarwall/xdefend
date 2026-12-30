@@ -126,7 +126,7 @@
       "family": "business-logic",
       "title": "a negative amount, price, quantity, total, tip or seat count (disable it if your API takes signed adjustments)",
       "consoleToggle": true,
-      "procedure": "on the body: moneyNegativeBody (original names: amount/price/unit_price/unitprice/quantity/qty/total/subtotal) OR moneyNegativeBodyStrict (NEW names: tip/gratuity/seats/seat_count/seatcount — the WHOLE value must be a negative number, optional exponent, so prose like {\\\"tip\\\":\\\"- 1 cup flour\\\"} never fires). On the query, by parameter iteration: split each key on '[' ']' '.'; the LEAF is the last non-empty non-numeric segment, the PARENT is the next named segment before it (numeric array indices skipped). Fire when the LEAF (ASCII-lower) is a moneyFields name AND its value passes that name's test — ORIGINAL: ^-WS*[0-9] (begins with a negative number); NEW: ^-WS*[0-9][0-9.]*(exponent)?WS*$ (the whole value is a negative number) — UNLESS the leaf sits directly under a moneyBoundParents parent (sort/order/orderBy/filter/min/max/range/gte/lte), where a negative is a list bound not a quantity: exempt (for parent 'order' ONLY when the value is exactly -1, since order can be an order total). A money leaf under an array index or an ordinary object key (items[0][quantity]=-5, cart[items][price]=-5) STILL fires. WS = the portable whitespace class (JS_WS), so a no-break space between the minus and the digit is caught in every port exactly as JS \\s."
+      "procedure": "on the body: moneyNegativeBody (original names: amount/price/unit_price/unitprice/quantity/qty/total/subtotal — a negative digit may begin the value, as main did) OR moneyNegativeBodyStrict (NEW names: tip/gratuity/seats/seat_count/seatcount — the WHOLE value must be a negative number: a bare number -NUM or a quoted number \\\"-NUM\\\", each ending at a JSON boundary, incl. exponent and array elements, so prose like {\\\"tip\\\":\\\"- 1 cup flour\\\"} never fires; the regex is split into non-ambiguous bare|quoted alternatives, no \\\\s*\\\"?\\\\s* run, so it is linear with no catastrophic backtracking). PREFER, where the body is already parsed, walking it and testing Number(value)<0 on a new-money key — same result, no regex. On the query, by parameter iteration: split each key on '[' ']' '.'; the LEAF is the last non-empty non-numeric segment. Fire when the LEAF (ASCII-lower) is a moneyFields name AND its value passes that name's test — ORIGINAL: ^-WS*[0-9]; NEW: ^-WS*[0-9][0-9.]*(exponent)?WS*$ — UNLESS the leaf sits DIRECTLY under a bound parent: the NEAREST NON-EMPTY segment before the leaf is a NAMED moneyBoundParents word (sort/orderBy/filter/min/max/range/gte/lte => always a bound; 'order' => a bound ONLY for a moneyOrderSortable leaf (price/amount/total) at value exactly -1). A numeric array index directly before the leaf is NOT a bound: items[0][quantity]=-5, order[0][quantity]=-1 and order[quantity]=-1 FIRE. WS = the portable whitespace class (JS_WS), so a no-break space between the minus and the digit is caught in every port exactly as JS \\s."
     },
     {
       "order": 12,
@@ -212,9 +212,9 @@
       "re2": true
     },
     "moneyNegativeBodyStrict": {
-      "js": "\"(?:tip|gratuity|seats|seat_count|seatcount)\"\\s*:\\s*(?:\\[\\s*(?:\"?-?\\s*[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?\\s*\"?\\s*,\\s*)*)?\"?-\\s*[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?\\s*\"?\\s*[,}\\]]",
+      "js": "\"(?:tip|gratuity|seats|seat_count|seatcount)\"\\s*:\\s*(?:\\[\\s*(?:(?:\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"|[^\"\\[\\]{},\\s]+)\\s*,\\s*)*)?(?:\"-\\s*[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?\\s*\"|-\\s*[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?)\\s*[,}\\]]",
       "flags": "i",
-      "portable": "\"(?:[tT][iI][pP]|[gG][rR][aA][tT][uU][iI][tT][yY]|[sS][eE][aA][tT][sS]|[sS][eE][aA][tT]_[cC][oO][uU][nN][tT]|[sS][eE][aA][tT][cC][oO][uU][nN][tT])\"[\\x09-\\x0d    -     　﻿]*:[\\x09-\\x0d    -     　﻿]*(?:\\[[\\x09-\\x0d    -     　﻿]*(?:\"?-?[\\x09-\\x0d    -     　﻿]*[0-9][.0-9]*(?:[Ee][+\\-]?[0-9]+)?[\\x09-\\x0d    -     　﻿]*\"?[\\x09-\\x0d    -     　﻿]*,[\\x09-\\x0d    -     　﻿]*)*)?\"?-[\\x09-\\x0d    -     　﻿]*[0-9][.0-9]*(?:[Ee][+\\-]?[0-9]+)?[\\x09-\\x0d    -     　﻿]*\"?[\\x09-\\x0d    -     　﻿]*[,\\]}]",
+      "portable": "\"(?:[tT][iI][pP]|[gG][rR][aA][tT][uU][iI][tT][yY]|[sS][eE][aA][tT][sS]|[sS][eE][aA][tT]_[cC][oO][uU][nN][tT]|[sS][eE][aA][tT][cC][oO][uU][nN][tT])\"[\\x09-\\x0d    -     　﻿]*:[\\x09-\\x0d    -     　﻿]*(?:\\[[\\x09-\\x0d    -     　﻿]*(?:(?:\"(?:[^\"\\\\]|\\\\[\\d\\D])*\"|[^\\x09-\\x0d \",\\[\\]{}   -     　﻿]+)[\\x09-\\x0d    -     　﻿]*,[\\x09-\\x0d    -     　﻿]*)*)?(?:\"-[\\x09-\\x0d    -     　﻿]*[0-9][.0-9]*(?:[Ee][+\\-]?[0-9]+)?[\\x09-\\x0d    -     　﻿]*\"|-[\\x09-\\x0d    -     　﻿]*[0-9][.0-9]*(?:[Ee][+\\-]?[0-9]+)?)[\\x09-\\x0d    -     　﻿]*[,\\]}]",
       "re2": true
     },
     "scannerUa": {
@@ -472,6 +472,11 @@
       "range",
       "gte",
       "lte"
+    ],
+    "moneyOrderSortable": [
+      "price",
+      "amount",
+      "total"
     ],
     "consoleToggles": [
       "money.negative-amount"
