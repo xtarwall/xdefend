@@ -43,7 +43,8 @@ In observe mode nothing is blocked, so each piece writes **one JSON line per rul
 logs): time, rule id, observed or blocked, method, the path **without its query or `;` path parameters**, and the client IP. Never headers,
 never bodies. Nothing is sent anywhere: the lines stay in your own logs. `XDEFEND_LOG=off` (proxy and the Python
 function wrappers) or `log: false` (`log=False` in Python) turns them off. The Go function wrappers write no line yet:
-pass your own guard built with `OnEvent` to see matches. One exception, opt-in: an [agent honeytoken](#agent-honeytokens-fake-ai-model-api-keys-proxy-only-off-by-default)
+pass options with your own `OnEvent` to see matches, and log `ev.ReportPath` when it is set (`ev.Path` is the decoded path
+and can hold a `;` path parameter). One exception, opt-in: an [agent honeytoken](#agent-honeytokens-fake-ai-model-api-keys-proxy-only-off-by-default)
 hit is answered `401` in observe mode too, and its `decoy_hit` line carries header names and the values of client and
 SDK headers (never a credential).
 

@@ -176,6 +176,19 @@ test("Worker tripwire: its mode follows the main guard per request (a console sw
   assert.equal((await w.fetch(req("https://app.example.com/a"), env(), ctx)).status, 200);   // and back
 });
 
+test("Worker tripwire: its log line never carries a path parameter or query value", async () => {
+  const MARK = "xd-marker-7f3a9c";
+  const f = async () => new Response(`{"k":"${MARK}"}`, { status: 200, headers: { "content-type": "application/json" } });
+  for (const mode of ["block", "observe"]) {
+    const logs = [];
+    const w = createOriginWorker({ fetch: f, log: (x) => logs.push(x) });
+    const r = await w.fetch(req("https://app.example.com/a;token=x%2FS3CR3T/leak?api_key=K3Y"), env({ XDEFEND_MODE: mode, XDEFEND_TRIPWIRE_MARKERS: MARK }), { waitUntil() {} });
+    await r.text();
+    assert.deepEqual(logs.filter((l) => l.rule === "response.tripwire").map((l) => l.path), ["/a/leak"], mode);
+    assert.ok(!/S3CR3T|K3Y/.test(JSON.stringify(logs)), JSON.stringify(logs));
+  }
+});
+
 /* ---------- XDA5: any non-identity content-encoding is unscannable; SSE logged / refused (FIX-LIST XDA 17-18) ---------- */
 test("Worker tripwire (FIX-LIST XDA 17): identity was asked for, so ANY other content-encoding (gzip, x-gzip, deflate, br) is logged, and refused 502 with closed", async () => {
   const MARK = "xd-marker-7f3a9c";

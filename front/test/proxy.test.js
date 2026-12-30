@@ -315,7 +315,7 @@ async function trapUpstream() {
     req.resume();
     req.on("end", () => {
       seen.push({ method: req.method, url: req.url, headers: req.headers });
-      if (req.url === "/leak") { res.writeHead(200, { "content-type": "application/json" }); res.write('{"rows":[{"k":"'); res.end(`${SECRET_MARKER}"}]}`); return; }
+      if (/\/leak(?:\?|$)/.test(req.url)) { res.writeHead(200, { "content-type": "application/json" }); res.write('{"rows":[{"k":"'); res.end(`${SECRET_MARKER}"}]}`); return; }
       if (req.url === "/honey") { res.writeHead(200, { "content-type": "application/json", "x-xdefend-honey": "user-4242" }); res.end('{"id":"user-4242"}'); return; }
       res.writeHead(200, { "content-type": "text/plain" });
       res.end("ok");
@@ -448,6 +448,17 @@ test("traps e2e: the tripwire refuses a marked upstream response in block mode (
   const line = logs.find((l) => l.rule === "response.tripwire");
   assert.deepEqual({ xdefend: line.xdefend, status: line.status, path: line.path, markers: line.markers }, { xdefend: "blocked", status: 403, path: "/leak", markers: 1 });
   assert.ok(!JSON.stringify(logs).includes(SECRET_MARKER));
+});
+
+test("traps e2e: a tripwire log line never carries a path parameter or query value", async () => {
+  for (const mode of ["block", "observe"]) {
+    const { port, logs } = await trapFront({ XDEFEND_TRIPWIRE_MARKERS: SECRET_MARKER }, mode);
+    await send(port, { path: "/a;token=x%2FS3CR3T/leak?api_key=K3Y" });
+    await new Promise((r) => setTimeout(r, 20));
+    const lines = logs.filter((l) => l.rule === "response.tripwire");
+    assert.deepEqual(lines.map((l) => l.path), ["/a/leak"], mode);
+    assert.ok(!/S3CR3T|K3Y/.test(JSON.stringify(logs)), JSON.stringify(logs));
+  }
 });
 
 test("traps e2e: with the tripwire on, a client Range / If-Range never reaches the upstream; an unasked 206 is refused in block mode", async () => {
