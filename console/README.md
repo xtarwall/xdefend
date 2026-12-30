@@ -209,7 +209,7 @@ the hold has already happened. If one held handler does several things, one appr
 request it was given for.
 
 One person can open 10 new requests an hour and an organization 200. Past that the action is refused with `too_many_requests`,
-the Approvals page says who was turned away and your owners get one email an hour. One person's limit does not touch the others.
+the Approvals page says who was turned away and your owners get one email an hour about each limit. One person's limit does not touch the others.
 
 **Read limit.** `readLimit` counts reads per signed-in user on routes with `approvals.reads()`. A warning sign halves that
 user's limit, down to 5, and it grows back only after 24 hours with no new sign. In `block` mode a read past the limit gets

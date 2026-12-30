@@ -149,8 +149,7 @@ export function createApprovals(o = {}) {
     // what is only listed never takes the last places of what is held
     if (pending.size >= (observed ? MAX_ASKS / 2 : MAX_ASKS) || mine >= MAX_ASKS_EACH) return { state: "busy" };
     const d = gate.describeScope(view), cut = (p, n) => (p.length > n ? `${p.slice(0, n - 3)}...` : p);
-    let note = null;
-    try { note = o.describe?.(req, action); } catch (e) { onError(e); }
+    let note = direct("describe", () => o.describe?.(req, action));
     note = noteOf([d.askedPath && `Asked for as ${cut(d.askedPath, 90)}.`, typeof note === "string" ? note : ""].filter(Boolean).join(" "));
     asking.set(person, mine + 1);
     const p = (async () => {
@@ -223,14 +222,17 @@ export function createApprovals(o = {}) {
     if (!block) watch(req, action);
     return !block;
   }
-  function signedIn(req) { try { return identityOf(o.identify(req)); } catch (e) { onError(e); return null; } }
-  /** null = the request does not name one; in block mode a dangerous action is then refused. */
-  function tenantFor(req) {
-    let t = null;
-    try { t = o.tenant(req); } catch (e) { onError(e); }
-    if (typeof t?.then === "function") { t.then(undefined, () => {}); say("tenant returned a promise: it must return the customer or workspace directly"); return null; }
-    return tenantName(t);
+  /** what one of your functions returns, now. A promise is no answer: said once, and its failure can never end the app. */
+  function direct(name, f) {
+    let v = null;
+    try { v = f(); } catch (e) { onError(e); }
+    if (typeof v?.then !== "function") return v;
+    v.then(undefined, () => {}); say(`${name} returned a promise: it must return its value directly`);
+    return null;
   }
+  const signedIn = (req) => identityOf(direct("identify", () => o.identify(req)));
+  /** null = the request does not name one; in block mode a dangerous action is then refused. */
+  const tenantFor = (req) => tenantName(direct("tenant", () => o.tenant(req)));
   const holds = new Set();
   const named = (action) => { holds.add(validAction(action)); return action; };
   function hold(action, handler) {

@@ -355,3 +355,14 @@ test("a console that never answers: one refusal inside the time limit; a late an
   const c = fakeConsole(); await app(c).hold(EXPORT, () => { ran++; })(req(), res({ headersSent: true, writableEnded: true }), () => {});
   assert.deepEqual([ran, sent.length], [0, 1], "nothing is written into a finished answer");
 });
+
+test("identify, tenant or describe that returns a failing promise: refused in block mode, said once, and never an unhandled rejection", async (t) => {
+  const lost = []; const on = (e) => lost.push(e); process.on("unhandledRejection", on); t.after(() => process.off("unhandledRejection", on));
+  const bad = async () => { throw new Error("db"); };
+  for (const [o, reason] of [[{ identify: bad }, "no_identity"], [{ tenant: bad }, "no_tenant"], [{ describe: bad }, "approval_required"]]) for (const mode of ["block", "observe"]) {
+    const said = [], a = app(fakeConsole(), { ...o, mode, onStatus: (m) => said.push(m) });
+    for (let i = 0; i < 2; i++) assert.equal((await a.check(req(), EXPORT)).reason, mode === "block" ? reason : undefined);
+    assert.equal(said.filter((m) => /returned a promise/.test(m)).length, 1);
+  }
+  await tick(); assert.deepEqual(lost, []);
+});
