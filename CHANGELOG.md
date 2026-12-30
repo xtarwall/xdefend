@@ -2,10 +2,18 @@
 
 ## Unreleased
 
+## 0.1.14 (30 December 2026)
+
+- Release: a front-door release. New versions on npm (`@xtarwall/xdefend`), Packagist (`xtarwall/xdefend`, no code change) and
+  the container image `ghcr.io/xtarwall/xdefend-front`. JSR, PyPI, RubyGems, Maven Central, NuGet, crates.io and the Go
+  modules stay at their current versions: nothing they ship changed. The Python function wrappers are files you copy from
+  this repository, so take them again from the `v0.1.14` tag.
 - Front door, every wrapper's match log line (Node: proxy, auth, AWS Lambda, Google Cloud, Azure, Cloudflare; Python:
   Cloud Functions, Azure Functions): the logged path is now cut like the guard's `reportPath`: query and fragment
   removed and each segment cut at its first raw or encoded `;`, so `/a;token=S3CR3T/.env?api_key=K3Y` logs `/a/.env`.
-  A path parameter or query value no longer reaches stdout or Cloud Logging (automated review, sensitive data in logs).
+  A path parameter or query value no longer reaches stdout or Cloud Logging.
+- Front door, response tripwire log lines (proxy and Cloudflare Worker): the same cut. They logged the decoded path, so a
+  `;token=...` path parameter could reach the log when a marked response was refused or observed.
 - Front door, Python function wrappers (Cloud Functions, Azure Functions): each match is now logged as one JSON line on
   stdout, the same fields as the Node wrappers (time, observed or blocked, rule, method, path without its query, client
   IP); `log=False` or `XDEFEND_LOG=off` turns it off, your own `on_event` replaces it. Found on a real Cloud Function,

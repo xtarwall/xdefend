@@ -12,7 +12,10 @@ Every version bump lands on `main` through a pull request before anything is tag
 2. `CHANGELOG.md`: rename `## Unreleased` to `## X.Y.Z (date)` and start a new empty `## Unreleased` above it.
 3. The core version is the same in `package.json`, `jsr.json`, `python/pyproject.toml`, `ruby/lib/xdefend/version.rb`,
    `jvm/pom.xml`, `dotnet/src/Xtarwall.XDefend/Xtarwall.XDefend.csproj` and the PHP package. The Rust crates have their
-   own version line (section 3).
+   own version line (section 3). Exception: when a release changes nothing a registry ships, its manifest keeps the last
+   published version and that registry is skipped. 0.1.14 (front door only) bumped `package.json` alone, plus the PHP
+   console's floor, which CI compares with `package.json`. The next release that changes a skipped port brings it to that
+   release's number. The `xdefendVersion` stamp in every `rules.json` copy always follows `package.json`.
 4. Every console's minimum core version (table below) is met by the core version being released.
 
 Pushing a `vX.Y.Z` tag starts two workflows: `php-split` (copies `php/` into `xtarwall/xdefend-php`, which Packagist reads)
@@ -27,7 +30,7 @@ Publish each line in order: the core, wait until the registry serves it, then th
 | npm / JSR | `@xtarwall/xdefend` | `@xtarwall/xdefend-console` | peer `^0.1.2` (`console/package.json`) |
 | PyPI | `xdefend` | `xdefend-console` | `xdefend>=0.1.10` (`python/console/pyproject.toml`) |
 | RubyGems | `xdefend` | `xdefend-console` | `>= 0.1.13` (`CORE_REQUIREMENT`, `ruby/console/lib/xdefend/console/version.rb`) |
-| Packagist | `xtarwall/xdefend` (via the `vX.Y.Z` tag and `php-split`) | `xtarwall/xdefend-console` | `>=0.1.13 <0.2` (`php/console/composer.json`) |
+| Packagist | `xtarwall/xdefend` (via the `vX.Y.Z` tag and `php-split`) | `xtarwall/xdefend-console` | `>=0.1.14 <0.2` (`php/console/composer.json`) |
 | Maven Central | `com.xtarwall:xdefend` | `com.xtarwall:xdefend-console` | `xdefend.version` 0.1.13 (`jvm/console/pom.xml`; CI fails when it is older than `jvm/pom.xml`) |
 | NuGet | `Xtarwall.XDefend` | `Xtarwall.XDefend.Console` | `XDefendCoreMinVersion` 0.1.13; the console's ProjectReference packs the core's current `Version` as the dependency |
 | crates.io | `xdefend` | `xdefend-console` | `xdefend = { version = "0.7.0" }` (`rust/console/Cargo.toml`): see section 3 |
