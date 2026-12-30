@@ -233,7 +233,7 @@ export function createSyslogExporter(opts = {}) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Cloud exporters (W13U-x1): AWS Security Hub, Google Security Command Center, Microsoft Sentinel.
+// Cloud exporters: AWS Security Hub, Google Security Command Center, Microsoft Sentinel.
 
 const BODY_CAP = 65536;
 const SAFE_TOKEN = /^[\x21-\x7e]{1,8192}$/;
