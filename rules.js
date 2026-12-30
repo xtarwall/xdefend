@@ -593,10 +593,14 @@ const asciiLower = (s) => s.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charC
 const MONEY_SEG = /[[\].]/;                      // split a query key into segments on '[' ']' '.'
 const MONEY_INDEX = /^[0-9]+$/;                   // an array index segment (items[0]) — a quantity, never a bound parent
 const MONEY_NEG_PREFIX = /^-\s*[0-9]/;           // ORIGINAL name: the value begins with a negative number (as main did)
-// NEW name: a '-' immediately followed by a digit (optional leading whitespace). An app casts "-5x" / "-5abc" / "-10 off"
-// to a NEGATIVE number (PHP intval, JS parseInt), so they fire; only prose with a SPACE after the minus ("- 1 cup
-// flour", "- 10 degrees") is not a negative and does not fire. No trailing anchor, so it is linear (no ReDoS).
-const MONEY_NEG_NEW = /^\s*-[0-9]/;
+// NEW name: the WHOLE value must be a negative number (optional surrounding quotes and whitespace). A web app only ever
+// sends a tip / gratuity / seat count as a plain number, so a value that is entirely -5 / "-5" / -1e2 is a real negative
+// and fires; a value where any non-numeric text follows the digits is prose, not a quantity ({"tip":"-10 degrees is
+// fine"}, ?tip=-5abc), so it does NOT fire. Both ends are anchored and the two star charsets ([0-9.] and the whitespace
+// class) are disjoint, so the match is linear (no ReDoS). DOCUMENTED KNOWN LIMIT: "-5x" / "-5abc" (which a loose cast
+// reads as -5) are NOT caught — a value rule cannot tell them from the reviewer's "-10 degrees is fine" prose, and the
+// zero-false-positive fixture takes priority (REVIEW-GUARD finding 4).
+const MONEY_NEG_NEW = /^\s*"?-[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?"?\s*$/;
 const MONEY_NEG_ONE = /^-\s*0*1(?:\.0+)?\s*$/;    // the value is exactly -1 (a Mongo "descending" bound)
 // parent keys under which a negative money name DIRECTLY beneath them is a LIST BOUND, not a quantity: a sort direction
 // or a filter / range operator (sort[price]=-1, filter[total]=-5, min.price=-1). The parent must DIRECTLY precede the
@@ -607,8 +611,9 @@ const MONEY_BOUND_PARENTS = new Set(["sort", "order", "orderby", "filter", "min"
 const MONEY_ORDER_SORTABLE = new Set(["price", "amount", "total"]);
 /** The negative-money QUERY detection, by parameter iteration (no backtracking, no separator blind spot). For each
  *  param whose key's LEAF (last non-empty non-numeric segment) is a money field AND whose value passes that name's test
- *  (ORIGINAL: begins with a negative number, as main did; NEW: a '-' immediately followed by a digit, so "-5x" fires
- *  but prose with a space after the minus does not), fire — UNLESS the leaf sits DIRECTLY under a bound parent. The bound parent
+ *  (ORIGINAL: begins with a negative number, as main did; NEW: the WHOLE value is a negative number, so {"tip":"-10
+ *  degrees"} and ?tip=-5abc are prose and never fire — "-5x"/"-5abc" are a documented known limit, not caught),
+ *  fire — UNLESS the leaf sits DIRECTLY under a bound parent. The bound parent
  *  must be the NEAREST NON-EMPTY segment before the leaf and must be NAMED: a numeric index directly before the leaf
  *  (items[0][quantity]=-5, order[0][quantity]=-1) is a real quantity and FIRES. For parent "order", exempt only a
  *  sortable field (price/amount/total) at value -1; order[quantity], order[tip] etc. fire. Fires if ANY param
@@ -673,13 +678,15 @@ const P = {
   // items[].quantity are read where they sit. ORIGINAL names use this pattern (exactly main's: a negative digit may
   // begin the value, even inside prose); the structure (array-value prefix, the negative value) is unchanged.
   moneyNegativeBody: new RegExp(`"(?:${ORIGINAL_MONEY_FIELDS.join("|")})"\\s*:\\s*(?:\\[\\s*(?:(?:"(?:[^"\\\\]|\\\\[\\s\\S])*"|[^"\\[\\]{},\\s]+)\\s*,\\s*)*)?"?-\\s*\\d`, "i"),
-  // NEW money names (tip, gratuity, seat counts) fire when the value is a '-' IMMEDIATELY followed by a digit — a
-  // scalar (-5, -1e2), a quoted value ("-5", "-5x", "-10 off") or an array element ([1,-5], ["0","-5"]). An app casts
-  // such a value to a NEGATIVE number (PHP intval, JS parseInt), so it is a real negative. Ordinary prose with a SPACE
-  // after the minus ({"tip":"- 1 cup flour, then stir"}, {"tip":"- 10 degrees"}) is NOT a negative and never fires.
-  // This is the ORIGINAL body pattern's structure with `-[0-9]` (no whitespace between the minus and the digit) at the
-  // end, so it stays linear (no `\s*"?\s*` run, no catastrophic backtracking) and the portable (RE2) rewrite is exact.
-  moneyNegativeBodyStrict: new RegExp(`"(?:${NEW_MONEY_FIELDS.join("|")})"\\s*:\\s*(?:\\[\\s*(?:(?:"(?:[^"\\\\]|\\\\[\\s\\S])*"|[^"\\[\\]{},\\s]+)\\s*,\\s*)*)?"?-[0-9]`, "i"),
+  // NEW money names (tip, gratuity, seat counts) fire only when the WHOLE value is a negative number — a bare number
+  // -NUM ending at a JSON boundary (-5, -1e2, and array elements [1,-5]) OR a quoted number "-NUM" ("-5", ["0","-5"]).
+  // So ordinary prose such as {"tip":"-10 degrees is fine for storage"}, {"gratuity":"-5 star service"} or {"tip":"- 1
+  // cup flour, then stir"} does NOT fire. The negative value is ONE of two NON-AMBIGUOUS alternatives — a bare number
+  // consumed up to its JSON delimiter (, } ]) OR a quoted number whose closing '"' follows the digits — each with `\s*`
+  // between disjoint charsets only, so the match is LINEAR (no `\s*"?\s*` run, no catastrophic backtracking) and, with
+  // no lookahead/backreference, the portable (RE2) rewrite is exact. A digit that merely BEGINS free text never reaches
+  // a delimiter or a closing quote, so it never fires. DOCUMENTED KNOWN LIMIT: "-5x" / "-5abc" are not caught (finding 4).
+  moneyNegativeBodyStrict: new RegExp(`"(?:${NEW_MONEY_FIELDS.join("|")})"\\s*:\\s*(?:\\[\\s*(?:(?:"(?:[^"\\\\]|\\\\[\\s\\S])*"|[^"\\[\\]{},\\s]+)\\s*,\\s*)*)?(?:-[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?\\s*[,}\\]]|"\\s*-[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?\\s*")`, "i"),
   // the query form reads the same names by parameter iteration (moneyNegativeQueryHit), not a regex: a bare money key
   // (tip=-5), an array append (seats[]=-2) or an array element (seats[0]=-2, seats.0=-2). A money name UNDER another
   // key — a sort or filter expression (sort[price]=-1, filter[total]=-5, min.price=-1, price[gte]=-10) — is a list

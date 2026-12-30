@@ -1341,7 +1341,7 @@ module XDefend
     # no-break space between the minus and the digit (Ruby's own \s is ASCII only and would miss it — F6).
     MWS = '[\t\n\v\f\r    -     　﻿]'
     MONEY_NEG_PREFIX = Regexp.new('\A-' + MWS + '*[0-9]').freeze                 # ORIGINAL: begins with a negative number
-    MONEY_NEG_NEW = Regexp.new('\A' + MWS + '*-[0-9]').freeze                    # NEW: a '-' immediately followed by a digit
+    MONEY_NEG_NEW = Regexp.new('\A' + MWS + '*"?-[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?"?' + MWS + '*\z').freeze # NEW: the WHOLE value is a negative number ("-5x"/"-5abc" not caught: finding 4)
     MONEY_NEG_ONE = Regexp.new('\A-' + MWS + '*0*1(?:\.0+)?' + MWS + '*\z').freeze                            # exactly -1
 
     # the negative-money QUERY detection by parameter iteration (no backtracking, no separator blind spot). The LEAF is

@@ -265,7 +265,8 @@ internal static class Rules
     // no-break space between the minus and the digit, and never .NET's extra IsWhiteSpace members (e.g. U+0085).
     private const string MoneyWs = @"[\t\n\x0b\f\r    -     　﻿]";
     private static readonly Regex MoneyNegPrefix = new Regex("^-" + MoneyWs + "*[0-9]", RegexOptions.CultureInvariant, Regex.InfiniteMatchTimeout);
-    private static readonly Regex MoneyNegNew = new Regex("^" + MoneyWs + "*-[0-9]", RegexOptions.CultureInvariant, Regex.InfiniteMatchTimeout);
+    // NEW: the WHOLE value is a negative number ("-5x"/"-5abc" a documented limit, not caught: finding 4). \z, not $: .NET $ matches before a trailing newline.
+    private static readonly Regex MoneyNegNew = new Regex("^" + MoneyWs + "*\"?-[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?\"?" + MoneyWs + @"*\z", RegexOptions.CultureInvariant, Regex.InfiniteMatchTimeout);
     private static readonly Regex MoneyNegOne = new Regex("^-" + MoneyWs + @"*0*1(?:\.0+)?" + MoneyWs + @"*\z", RegexOptions.CultureInvariant, Regex.InfiniteMatchTimeout);
     internal static readonly int JWT_HEADER_MAX, URL_PARSE_MAX, SLASHLESS_MAX, MAX_BODY_DEFAULT, MAX_BODY_CAP, PATH_MAX, QUERY_MAX;
 

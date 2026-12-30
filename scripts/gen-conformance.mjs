@@ -181,6 +181,14 @@ const EDGE = [
   { url: "/api/reviews", method: "POST", body: { gratuity: "- 2 stars, would not tip" } },
   { url: "/api/venue", method: "POST", body: { seats: "- 3 left after the rush" } },
   { url: "/api/order?tip=-%205%20off%20today" }, { url: "/api/order?gratuity=-free" },
+  // (C2) REVIEW-GUARD finding 4: a NEW money name whose value is a negative number FOLLOWED BY PROSE (no space after the
+  // minus) is free text, not a quantity: no fire. The WHOLE value must be a number for a NEW name to fire.
+  { url: "/api/recipes", method: "POST", body: { tip: "-10 degrees is fine for storage" } },
+  { url: "/api/reviews", method: "POST", body: { gratuity: "-5 star service was promised" } },
+  { url: "/api/order?tip=-10%20degrees" },
+  // (C3) DOCUMENTED KNOWN LIMIT: "-5x" / "-10 off" / "-5abc" (a loose cast reads them as -5 / -10) are NOT caught for NEW
+  // names — indistinguishable from the finding-4 prose above, so zero false positives takes priority.
+  { url: "/api/order", method: "POST", body: { tip: "-5x" } }, { url: "/api/order", method: "POST", body: { gratuity: "-10 off" } }, { url: "/api/order?tip=-5abc" },
 ];
 
 function infoOf(r, i) { return { method: r.method ?? "GET", url: r.url, headers: r.headers ?? {}, body: r.body, ip: r.ip ?? `198.51.100.${(i % 250) + 1}` }; }
@@ -249,7 +257,7 @@ const SEQUENCES = [
   // still refused or counted any of them would answer 429 on a later step and diverge here.
   { id: "fp-never-counts", note: "ordinary list/shop queries never match, so repeating them never holds or 429s the source",
     options: { mode: "block", rateLimit: { matches: 3, perSeconds: 60, holdSeconds: 60 } },
-    steps: [[0, "/api/products?sort[price]=-1", "198.51.100.200"], [1, "/api/products?order[price]=-1", "198.51.100.200"], [2, "/api/products?filter[total]=-5", "198.51.100.200"], [3, "/api/products?min.price=-1", "198.51.100.200"], [4, "/api/search?price[gte]=-10", "198.51.100.200"], [5, "/api/order?tip=-%205%20off", "198.51.100.200"], [6, "/", "198.51.100.200"], [7, "/api/products?range[price]=-5", "198.51.100.200"], [8, "/", "198.51.100.200"]] },
+    steps: [[0, "/api/products?sort[price]=-1", "198.51.100.200"], [1, "/api/products?order[price]=-1", "198.51.100.200"], [2, "/api/products?filter[total]=-5", "198.51.100.200"], [3, "/api/products?min.price=-1", "198.51.100.200"], [4, "/api/search?price[gte]=-10", "198.51.100.200"], [5, "/api/order?tip=-5%20off", "198.51.100.200"], [6, "/", "198.51.100.200"], [7, "/api/products?range[price]=-5", "198.51.100.200"], [8, "/", "198.51.100.200"]] },
 ];
 
 async function sequenceCases() {

@@ -69,7 +69,10 @@ final class Rules {
     private static final String MONEY_WS =
             "[\\t\\n\\x0b\\f\\r \\x{00a0}\\x{1680}\\x{2000}-\\x{200a}\\x{2028}\\x{2029}\\x{202f}\\x{205f}\\x{3000}\\x{feff}]";
     private static final Pattern MONEY_NEG_PREFIX = Pattern.compile("^-" + MONEY_WS + "*[0-9]");
-    private static final Pattern MONEY_NEG_NEW = Pattern.compile("^" + MONEY_WS + "*-[0-9]");
+    // NEW: the WHOLE value is a negative number ("-5x"/"-5abc" a documented limit, not caught: finding 4). \z (absolute
+    // end), not $: Java's $ matches before a final line terminator (e.g. U+0085), which is not in MONEY_WS, so $ would
+    // diverge from JS. The two star charsets ([0-9.] and MONEY_WS) are disjoint, so the match is linear (no ReDoS).
+    private static final Pattern MONEY_NEG_NEW = Pattern.compile("^" + MONEY_WS + "*\"?-[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?\"?" + MONEY_WS + "*\\z");
     private static final Pattern MONEY_NEG_ONE = Pattern.compile("^-" + MONEY_WS + "*0*1(?:\\.0+)?" + MONEY_WS + "*$");
     static final int JWT_HEADER_MAX, URL_PARSE_MAX, SLASHLESS_MAX, MAX_BODY_DEFAULT, MAX_BODY_CAP, PATH_MAX, QUERY_MAX;
 

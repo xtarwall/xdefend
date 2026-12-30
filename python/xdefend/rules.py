@@ -1112,7 +1112,7 @@ _ALL_DIGITS = re.compile(r"[0-9]+\Z")  # ASCII digits only (array index), like t
 # no-break space between the minus and the digit in every port (F6), never Python's extra \s members (e.g. U+0085).
 _MWS = "[\t\n\x0b\x0c\r \xa0  -     　﻿]"
 _MONEY_NEG_PREFIX = re.compile(r"^-" + _MWS + r"*[0-9]")      # ORIGINAL: begins with a negative number
-_MONEY_NEG_NEW = re.compile(r"^" + _MWS + r"*-[0-9]")         # NEW: a '-' immediately followed by a digit ("-5x" fires)
+_MONEY_NEG_NEW = re.compile(r"^" + _MWS + r'*"?-[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?"?' + _MWS + r"*\Z")  # NEW: the WHOLE value is a negative number ("-5x"/"-5abc" not caught: finding 4)
 _MONEY_NEG_ONE = re.compile(r"^-" + _MWS + r"*0*1(?:\.0+)?" + _MWS + r"*\Z")  # exactly -1 (a bound)
 
 

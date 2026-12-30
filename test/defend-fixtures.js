@@ -191,8 +191,9 @@ export const FIXTURES                                               = {
       // may be a scalar, a quoted number, an exponent or an array element that is itself a number
       { url: "/api/order", method: "POST", body: { order: { charges: { tip: -3 } } } }, { url: "/api/bulk", method: "POST", body: { lines: [{ ok: 1 }, { quantity: -2 }] } },
       { url: "/api/pay", method: "POST", body: { quantity: -1e2 } }, { url: "/api/venue", method: "POST", body: { seats: ["0", "-5"] } }, { url: "/api/order", method: "POST", body: { tip: -1e2 } },
-      // a NEW name whose value an app casts to a negative (a '-' then a digit, any trailing text): "-5x", "-10 off"
-      { url: "/api/order", method: "POST", body: { tip: "-5x" } }, { url: "/api/order", method: "POST", body: { gratuity: "-10 off" } }, { url: "/api/order?tip=-5abc" }, { url: "/api/pay?amount=-5xyz" },
+      // a NEW name whose WHOLE value is a negative number still fires, bare or quoted ("-5", exponent "-1e2"); an ORIGINAL
+      // name keeps its prefix behaviour, so amount=-5xyz (trailing text) still fires
+      { url: "/api/order", method: "POST", body: { tip: "-5" } }, { url: "/api/order", method: "POST", body: { tip: "-1e2" } }, { url: "/api/pay?amount=-5xyz" },
       // the query form: a bare money quantity key, an array append (seats[]) or an array element (seats[0]); a money
       // leaf under an ARRAY INDEX or an ordinary object key is still a quantity and FIRES (items[0][quantity], cart[items][price])
       { url: "/api/order/tip?tip=-5" }, { url: "/api/seats?seats[]=-2" }, { url: "/api/seats?seats[0]=-2" },
@@ -219,6 +220,14 @@ export const FIXTURES                                               = {
       // a NEW money name in prose with a SPACE after the minus is not a negative (an app casts "- 1 cup" to 0): no fire
       { url: "/api/notes", method: "POST", body: { tip: "- 1 cup flour, then stir" } }, { url: "/api/notes", method: "POST", body: { gratuity: "- 2 stars, avoid" } },
       { url: "/api/notes", method: "POST", body: { seats: "- 3 left after the rush" } }, { url: "/api/order?tip=-%205%20off" }, { url: "/api/order?gratuity=-free" },
+      // REVIEW-GUARD finding 4: a NEW money name whose value is a negative number FOLLOWED BY PROSE is free text, not a
+      // quantity, so it must not fire (the human reviewer's zero-false-positive fixture wins)
+      { url: "/api/notes", method: "POST", body: { tip: "-10 degrees is fine for storage" } }, { url: "/api/reviews", method: "POST", body: { gratuity: "-5 star service was promised" } },
+      { url: "/api/order?tip=-10%20degrees" },
+      // DOCUMENTED KNOWN LIMIT: "-5x" / "-5abc" / "-10 off" (which a loose cast reads as -5) are NOT caught for NEW names:
+      // a value rule cannot tell them from the reviewer's prose above. ORIGINAL names keep their prefix behaviour (amount=-5xyz fires)
+      { url: "/api/order", method: "POST", body: { tip: "-5x" } }, { url: "/api/order", method: "POST", body: { gratuity: "-10 off" } },
+      { url: "/api/order", method: "POST", body: { tip: "-10 degrees" } }, { url: "/api/order?tip=-5abc" },
       // a pathological key ('[tip' repeated to near the query cap) decides in linear time and does not fire (its top
       // segment is not a bare money name): the parameter-iteration query read has no backtracking
       { url: "/api/cart?" + "[tip".repeat(2000) + "x=-5" }],

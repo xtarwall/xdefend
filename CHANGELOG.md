@@ -10,9 +10,11 @@
   are unchanged. The report (telemetry) still fires for every field.
 - `money.negative-amount`: fewer false alarms on ordinary list and shop requests. A money name used as a sort or filter
   bound (`?sort[price]=-1`, `?filter[total]=-5`, `?min.price=-1`) is no longer read as a negative quantity, and a new
-  money name (`tip`, `gratuity`, seat counts) fires only when the whole value is a number, so free text such as
-  `{"tip":"- 1 cup flour"}` no longer fires. A real negative quantity still fires, nested or indexed included
-  (`?items[0][quantity]=-5`, `{"tip":-5}`).
+  money name (`tip`, `gratuity`, seat counts) fires only when the WHOLE value is a negative number, so free text such as
+  `{"tip":"-10 degrees is fine for storage"}` or `{"tip":"- 1 cup flour"}` no longer fires. A real negative quantity
+  still fires, nested, quoted or indexed included (`?items[0][quantity]=-5`, `{"tip":-5}`, `{"tip":"-5"}`). Known limit:
+  for these new names a value with text after the number (`"-5x"`, `"-5abc"`) is read as prose, not a number, so it is
+  not treated as a negative: a value rule cannot tell it apart from the ordinary free text above.
 - Docs: the quick start examples (JavaScript, Go, Java, Rust) log `reportPath` when it is set. They logged the decoded
   path, which can hold a path parameter such as `;token=...`. If you copied one of them, change that line in your app too.
 - Docs: README and SECURITY.md list the official sources (registries, container image, repository). SECURITY.md says how to

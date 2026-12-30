@@ -157,9 +157,9 @@ func asciiLower(s string) string {
 // no-break space between the minus and the digit (Go's own \s is ASCII only and would miss it — F6).
 const moneyWS = `[\t\n\x0b\f\r \x{00a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}\x{feff}]`
 
-var moneyNegPrefix = regexp.MustCompile(`^-` + moneyWS + `*[0-9]`)                      // ORIGINAL: begins with a negative number
-var moneyNegNew = regexp.MustCompile(`^` + moneyWS + `*-[0-9]`)                         // NEW: a '-' immediately followed by a digit
-var moneyNegOne = regexp.MustCompile(`^-` + moneyWS + `*0*1(?:\.0+)?` + moneyWS + `*$`) // exactly -1
+var moneyNegPrefix = regexp.MustCompile(`^-` + moneyWS + `*[0-9]`)                                              // ORIGINAL: begins with a negative number
+var moneyNegNew = regexp.MustCompile(`^` + moneyWS + `*"?-[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?"?` + moneyWS + `*$`) // NEW: the WHOLE value is a negative number ("-5x"/"-5abc" a documented limit, not caught)
+var moneyNegOne = regexp.MustCompile(`^-` + moneyWS + `*0*1(?:\.0+)?` + moneyWS + `*$`)                         // exactly -1
 
 // moneyNegativeQueryHit is the negative-money QUERY detection by parameter iteration (no backtracking, no separator
 // blind spot). The LEAF is the last non-numeric key segment; the DIRECT parent is the segment immediately before it.

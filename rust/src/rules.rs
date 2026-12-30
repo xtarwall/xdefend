@@ -92,9 +92,9 @@ fn money_neg_prefix() -> &'static regex::Regex {
     R.get_or_init(|| money_re(&["^-", MONEY_WS, "*[0-9]"]))
 }
 fn money_neg_new() -> &'static regex::Regex {
-    // NEW name: a '-' immediately followed by a digit (an app casts "-5x" to a negative, so it fires)
+    // NEW name: the WHOLE value is a negative number ("-5x"/"-5abc" are a documented limit, not caught: finding 4)
     static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    R.get_or_init(|| money_re(&["^", MONEY_WS, "*-[0-9]"]))
+    R.get_or_init(|| money_re(&["^", MONEY_WS, "*\"?-[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?\"?", MONEY_WS, "*$"]))
 }
 fn money_neg_one() -> &'static regex::Regex {
     static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
