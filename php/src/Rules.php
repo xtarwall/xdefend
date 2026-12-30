@@ -1052,8 +1052,9 @@ final class Rules
      *  opted-in route): the match is remembered but yields to any later hard rule (rules.js `soft`). */
     public static function storedScriptSoft(RequestContext $c): bool
     {
-        [$fired, $refuse] = self::storedScriptScan($c);
-        return $fired && !$refuse && $c->xssRefuseRoute !== true;
+        // report-only by DEFAULT for every key (a title/name may mention <script>); refusing is the per-route opt-in only.
+        [$fired, ] = self::storedScriptScan($c);
+        return $fired && $c->xssRefuseRoute !== true;
     }
 
     private static function ssrfUnits(RequestContext $c): array
@@ -1179,51 +1180,90 @@ final class Rules
         return function_exists('mb_strtolower') ? mb_strtolower($s, 'UTF-8') : Js::lower($s);
     }
 
+    // the portable whitespace class (scripts/export-rules.mjs JS_WS): matches JS \s EXACTLY (PHP PCRE \s is ASCII only
+    // and would miss a no-break space — F6). /u so \x{...} is a codepoint; \z is end-of-subject, like JS `$` without m.
+    private const MONEY_WS = '[\t\n\x0b\f\r \x{00a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}\x{feff}]';
+    private const MONEY_NEG_PREFIX = '~^-' . self::MONEY_WS . '*[0-9]~u';
+    private const MONEY_NEG_WHOLE = '~^-' . self::MONEY_WS . '*[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?' . self::MONEY_WS . '*\z~u';
+    private const MONEY_NEG_ONE = '~^-' . self::MONEY_WS . '*0*1(?:\.0+)?' . self::MONEY_WS . '*\z~u';
+
     /**
-     * The negative-money QUERY detection by parameter iteration (no regex over the key, so no backtracking and no
-     * separator blind spot): for each query param whose value is a negative number, split the key on '[' ']' '.', take
-     * the last non-empty non-numeric segment (array indices like items[0] are numeric, skipped), and fire when that
-     * whole segment (ASCII-lower; PHP strtolower folds A-Z only) is a money field (constants.moneyFields). Fires if ANY
-     * param qualifies. BOTH this and moneyNegativeBody read the same name set, so they cannot drift.
+     * The negative-money QUERY detection by parameter iteration (no backtracking, no separator blind spot). The LEAF is
+     * the last non-empty non-numeric key segment; the DIRECT parent is the nearest non-empty segment before it. Fire
+     * when the leaf (ASCII-lower) is a money field AND its value passes that name's test (NEW: the whole value is a
+     * negative number; ORIGINAL: it begins with one) — UNLESS the leaf is directly under a NAMED sort/filter/range bound
+     * parent (for 'order' only a sortable leaf at value -1). A numeric index before the leaf is a real quantity and
+     * FIRES. Fires if ANY param qualifies.
      */
     private static function moneyNegativeQueryHit($c): bool
     {
         foreach ($c->params as [$k, $v]) {
-            if ($v === null || !preg_match('/^-\s*[0-9]/', $v)) {
+            if ($v === null) {
                 continue;
             }
-            if (self::moneyKeyHit($k)) {
+            if (self::moneyParamFires($k, $v)) {
                 return true;
             }
             // PHP ONLY (php_register_variable): a real PHP app sees the key with its BASE name (before the first '[')
             // normalised — leading spaces stripped, ' ' and '.' turned into '_'. So "seat.count", "+tip" (" tip") and
             // "unit+price" ("unit price") arrive as seat_count / tip / unit_price. Normalise the base, then run the SAME
-            // segment walk, so a flat money name fires while a bracketed FILTER (price[gte]=-10) still does not. Other
-            // ports mark the shared case N/A.
+            // check. Other ports mark the shared case N/A.
             $br = strpos($k, '[');
             $base = str_replace([' ', '.'], '_', ltrim($br === false ? $k : substr($k, 0, $br), ' '));
             $nk = $br === false ? $base : $base . substr($k, $br);
-            if ($nk !== $k && self::moneyKeyHit($nk)) {
+            if ($nk !== $k && self::moneyParamFires($nk, $v)) {
                 return true;
             }
         }
         return false;
     }
 
-    /** the key's last non-empty non-numeric segment (split on '[' ']' '.') is a money field name (ASCII-lower, whole) */
-    private static function moneyKeyHit(string $k): bool
+    /** one param: the leaf is a money field, its value passes that name's test, and it is not a sort/filter bound. */
+    private static function moneyParamFires(string $k, string $v): bool
     {
         $segs = preg_split('/[\[\].]/', $k);
+        $leafIdx = -1;
+        $leaf = null;
         for ($i = count($segs) - 1; $i >= 0; $i--) {
             $s = $segs[$i];
-            // ctype_digit() needs the ctype extension (a shared ext `php -n` does not load); strspn over the digit
-            // set is a dependency-free equivalent for a non-empty string (all bytes are ASCII 0-9).
+            // strspn over the digit set is a ctype-free "all ASCII digits" test (a shared ctype ext `php -n` omits)
             if ($s === '' || strspn($s, '0123456789') === strlen($s)) {
                 continue;
             }
-            return in_array(strtolower($s), self::$C['moneyFields'], true);
+            $leaf = $s;
+            $leafIdx = $i;
+            break;
         }
-        return false;
+        if ($leaf === null) {
+            return false;
+        }
+        $name = strtolower($leaf);
+        if (!in_array($name, self::$C['moneyFields'], true)) {
+            return false;
+        }
+        $test = in_array($name, self::$C['newMoneyFields'], true) ? self::MONEY_NEG_WHOLE : self::MONEY_NEG_PREFIX;
+        if (preg_match($test, $v) !== 1) {
+            return false;
+        }
+        $parent = null;
+        for ($i = $leafIdx - 1; $i >= 0; $i--) {
+            if ($segs[$i] !== '') {
+                $parent = $segs[$i];
+                break;
+            }
+        }
+        if ($parent !== null && strspn($parent, '0123456789') !== strlen($parent)) {
+            $p = strtolower($parent);
+            if (in_array($p, self::$C['moneyBoundParents'], true)) {
+                if ($p !== 'order') {
+                    return false; // a sort/filter/range bound
+                }
+                if (in_array($name, self::$C['moneyOrderSortable'], true) && preg_match(self::MONEY_NEG_ONE, $v) === 1) {
+                    return false; // order[price]=-1 is a sort direction
+                }
+            }
+        }
+        return true;
     }
 
     private static function secretPath(string $p): bool
@@ -1298,7 +1338,9 @@ final class Rules
                         $st = 4;
                         continue 2;
                     }
-                    if (self::m($handler, $s, $m, 0, $i)) {
+                    // F7 speed: an event-handler attribute starts with "on", so only run the (\G-anchored) handler
+                    // regex when the current byte is 'o'/'O'. This keeps `<a <a <a ...` linear instead of quadratic.
+                    if (($ch | 0x20) === 111 && self::m($handler, $s, $m, 0, $i)) {
                         return true;
                     }
                     $st = 3;
@@ -1323,7 +1365,8 @@ final class Rules
                     } elseif ($ch === 62) {
                         $st = 0;
                     } else {
-                        if (self::m($handler, $s, $m, 0, $i)) {
+                        // F7 speed: only run the \G-anchored handler regex when the byte is 'o'/'O' (an "on..." attr)
+                        if (($ch | 0x20) === 111 && self::m($handler, $s, $m, 0, $i)) {
                             return true;
                         }
                         $st = 3;
@@ -1496,7 +1539,7 @@ final class Rules
             case 'encoding.overlong':
                 return $c->malformed;
             case 'money.negative-amount':
-                return self::test('moneyNegativeBody', $c->body) || self::moneyNegativeQueryHit($c);
+                return self::test('moneyNegativeBody', $c->body) || self::test('moneyNegativeBodyStrict', $c->body) || self::moneyNegativeQueryHit($c);
             case 'probe.scanner-ua':
                 return self::test('scannerUa', $c->header('user-agent'));
         }

@@ -34,12 +34,13 @@ T::test('guard-misses: a report-only body view never suppresses a later view har
 // context in a local $ctxOut, never on the shared guard, so one request never leaks into the next).
 T::test('guard-misses: sequential reuse keeps each verdict (no state bleed between requests)', static function (): void {
     $g = XDefend::create(['mode' => 'block', 'hints' => false]);
-    $name = Body::info('json', null, '{"name":"<script>x</script>"}', true, 'application/json', 102400)[0][0];
+    // a hard refusal (SSRF) and a report-only content hit, reused sequentially, must each keep their own verdict
+    $ssrf = Body::info('json', null, '{"u":"http://169.254.169.254/latest/meta-data/"}', true, 'application/json', 102400)[0][0];
     $body = Body::info('json', null, '{"body":"<script>x</script>"}', true, 'application/json', 102400)[0][0];
     for ($i = 0; $i < 40; $i++) {
-        $r = $g->decide(['method' => 'POST', 'url' => '/x', 'headers' => [], 'ip' => '198.' . ($i % 200 + 1) . '.100.1', 'views' => [$name]]);
-        T::eq(403, $r['respond']['status'] ?? null, 'never-markup refusal #' . $i);
-        T::eq('xss.stored-script', $r['rule']);
+        $r = $g->decide(['method' => 'POST', 'url' => '/x', 'headers' => [], 'ip' => '198.' . ($i % 200 + 1) . '.100.1', 'views' => [$ssrf]]);
+        T::eq(403, $r['respond']['status'] ?? null, 'hard refusal #' . $i);
+        T::eq('ssrf.metadata-host', $r['rule']);
         $o = $g->decide(['method' => 'POST', 'url' => '/x', 'headers' => [], 'ip' => '198.' . ($i % 200 + 1) . '.100.2', 'views' => [$body]]);
         T::eq(null, $o['respond'], 'content report #' . $i . ' must not be refused');
     }
