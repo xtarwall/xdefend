@@ -21,7 +21,7 @@ final class Rules {
 
     static final class Pats {
         Pattern sqliTautology, sqliUnionSelect, sqliStackedQuery, sqliTimeDelay, xssScriptOrJsUrl, bearerPrefix, jwtAlgNone,
-                moneyNegativeBody, moneyNegativeQuery, scannerUa, traversal, overlong, metadataNameText, metadataLiteral,
+                moneyNegativeBody, scannerUa, traversal, overlong, metadataNameText, metadataLiteral,
                 urlStart, authorityEnd, slashlessEnd, hostParseHint, nonAscii, portTail, wsRun, jsonEscape, ipToken, keyFile,
                 handler, backstop;
     }
@@ -51,6 +51,9 @@ final class Rules {
 
     static final List<Rule> ALL;
     static final Set<String> DOT_SEGMENT_OK = new HashSet<>();
+    // the field names a web app only ever sends non-negative (money and counts); read whole and ASCII-lower. BOTH the
+    // body and the query detection use it, so they cannot drift.
+    static final Set<String> MONEY_FIELDS = new HashSet<>();
     static final int JWT_HEADER_MAX, URL_PARSE_MAX, SLASHLESS_MAX, MAX_BODY_DEFAULT, MAX_BODY_CAP, PATH_MAX, QUERY_MAX;
 
     static {
@@ -62,7 +65,6 @@ final class Rules {
         pat.bearerPrefix = compile("bearerPrefix", false);
         pat.jwtAlgNone = compile("jwtAlgNone", false);
         pat.moneyNegativeBody = compile("moneyNegativeBody", false);
-        pat.moneyNegativeQuery = compile("moneyNegativeQuery", false);
         pat.scannerUa = compile("scannerUa", false);
         pat.traversal = compile("traversal", false);
         pat.overlong = compile("overlong", false);
@@ -91,6 +93,7 @@ final class Rules {
         QUERY_MAX = Spec.constant("queryMax");
         Hosts.init(Spec.at("constants"));
         for (String s : Spec.strings(Spec.at("constants").get("dotSegmentOk"))) DOT_SEGMENT_OK.add(s);
+        for (String s : Spec.strings(Spec.at("constants").get("moneyFields"))) MONEY_FIELDS.add(s);
         Map<String, Predicate<Ctx>> tests = tests();
         List<Js.JsObject> rs = new ArrayList<>();
         for (Object o : Spec.list(Spec.ROOT.get("rules"))) rs.add(Spec.obj(o));
@@ -503,9 +506,56 @@ final class Rules {
         });
         t.put("authz.jwt-alg-none", Rules::jwtAlgNone);
         t.put("encoding.overlong", c -> c.malformed);
-        t.put("money.negative-amount", c -> find(pat.moneyNegativeBody, c.body) || find(pat.moneyNegativeQuery, c.query));
+        t.put("money.negative-amount", c -> find(pat.moneyNegativeBody, c.body) || moneyNegativeQueryHit(c));
         t.put("probe.scanner-ua", c -> find(pat.scannerUa, c.header("user-agent")));
         return t;
+    }
+
+    /**
+     * The negative-money QUERY detection by parameter iteration (no regex over the key, so no backtracking and no
+     * separator blind spot): for each query param whose value is a negative number, split the key on '[' ']' '.', take
+     * the last non-empty non-numeric segment (array indices like items[0] are numeric, skipped), and fire when that
+     * whole segment (ASCII-lower) is a money field. Fires if ANY param qualifies. BOTH this and moneyNegativeBody read
+     * the same name set, so they cannot drift.
+     */
+    static boolean moneyNegativeQueryHit(Ctx c) {
+        for (String[] p : c.params) {
+            String v = p[1];
+            if (v == null || !negValue(v)) continue;
+            String[] segs = p[0].split("[\\[\\].]", -1);
+            for (int i = segs.length - 1; i >= 0; i--) {
+                String s = segs[i];
+                if (s.isEmpty() || allAsciiDigits(s)) continue;
+                if (MONEY_FIELDS.contains(asciiLower(s))) return true;
+                break; // this param's last named segment is not a money field; try the next param
+            }
+        }
+        return false;
+    }
+
+    /** a negative number: '-', then whitespace, then an ASCII digit (the JS {@code ^-\s*[0-9]}). */
+    private static boolean negValue(String v) {
+        int n = v.length();
+        if (n == 0 || v.charAt(0) != '-') return false;
+        int i = 1;
+        while (i < n && Character.isWhitespace(v.charAt(i))) i++;
+        return i < n && v.charAt(i) >= '0' && v.charAt(i) <= '9';
+    }
+
+    private static boolean allAsciiDigits(String s) {
+        if (s.isEmpty()) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if (ch < '0' || ch > '9') return false;
+        }
+        return true;
+    }
+
+    /** lower-case A-Z only, so no Unicode fold can reach a money name (the ASCII-fold invariant). */
+    private static String asciiLower(String s) {
+        char[] a = s.toCharArray();
+        for (int i = 0; i < a.length; i++) if (a[i] >= 'A' && a[i] <= 'Z') a[i] += 32;
+        return new String(a);
     }
 
     // ---- the request context -----------------------------------------------------------------------------------------

@@ -66,6 +66,7 @@ var spec struct {
 		MetadataV6     string
 		MetadataV6Net  string
 		DotSegmentOk   []string
+		MoneyFields    []string
 		ConsoleToggles []string
 		HostIgnored    [][2]rune
 	}
@@ -93,7 +94,7 @@ var spec struct {
 // the compiled patterns the code uses (portable forms, or the RE2 routes)
 var pat struct {
 	sqliTautology, sqliUnionSelect, sqliStackedQuery, sqliTimeDelay, xssScriptOrJsUrl, bearerPrefix, jwtAlgNone,
-	moneyNegativeBody, moneyNegativeQuery, scannerUa, traversal, overlong, metadataNameText, metadataLiteral,
+	moneyNegativeBody, scannerUa, traversal, overlong, metadataNameText, metadataLiteral,
 	urlStart, authorityEnd, slashlessEnd, hostParseHint, nonASCII, portTail, wsRun, jsonEscape, ipToken, keyFile,
 	handler, backstop, decOctet *regexp.Regexp
 }
@@ -127,6 +128,59 @@ var allRules []Rule
 
 var dotSegmentOk map[string]bool
 
+// the field names a web app only ever sends non-negative (money and counts); read whole and ASCII-lower. BOTH the
+// body and the query detection use it, so they cannot drift.
+var moneyFields map[string]bool
+
+// asciiLower lower-cases A-Z only, so no Unicode fold can reach a money name (same ASCII-fold invariant as the patterns).
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i := range b {
+		if b[i] >= 'A' && b[i] <= 'Z' {
+			b[i] += 'a' - 'A'
+		}
+	}
+	return string(b)
+}
+
+var negValue = regexp.MustCompile(`^-\s*[0-9]`)
+
+// moneyNegativeQueryHit is the negative-money QUERY detection by parameter iteration (no regex over the key, so no
+// backtracking and no separator blind spot): for each parsed query param whose value is a negative number, split the
+// key on '[' ']' '.', take the last non-empty non-numeric segment (array indices like items[0] are numeric, skipped),
+// and fire when that whole segment (ASCII-lower) is a money field. Fires if ANY param qualifies.
+func moneyNegativeQueryHit(c *requestContext) bool {
+	for _, p := range c.params {
+		if !p.hasV || !negValue.MatchString(p.v) {
+			continue
+		}
+		segs := strings.FieldsFunc(p.k, func(r rune) bool { return r == '[' || r == ']' || r == '.' })
+		for i := len(segs) - 1; i >= 0; i-- {
+			s := segs[i]
+			if isAllDigits(s) {
+				continue
+			}
+			if moneyFields[asciiLower(s)] {
+				return true
+			}
+			break
+		}
+	}
+	return false
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func init() {
 	if err := json.Unmarshal(rulesJSON, &spec); err != nil {
 		panic("xdefend: rules.json does not parse: " + err.Error())
@@ -142,7 +196,6 @@ func init() {
 	pat.bearerPrefix = compilePattern("bearerPrefix", false)
 	pat.jwtAlgNone = compilePattern("jwtAlgNone", false)
 	pat.moneyNegativeBody = compilePattern("moneyNegativeBody", false)
-	pat.moneyNegativeQuery = compilePattern("moneyNegativeQuery", false)
 	pat.scannerUa = compilePattern("scannerUa", false)
 	pat.traversal = compilePattern("traversal", false)
 	pat.overlong = compilePattern("overlong", false)
@@ -168,6 +221,10 @@ func init() {
 	dotSegmentOk = map[string]bool{}
 	for _, s := range spec.Constants.DotSegmentOk {
 		dotSegmentOk[s] = true
+	}
+	moneyFields = map[string]bool{}
+	for _, s := range spec.Constants.MoneyFields {
+		moneyFields[s] = true
 	}
 	rs := append([]ruleSpec(nil), spec.Rules...)
 	sort.SliceStable(rs, func(a, b int) bool { return rs[a].Order < rs[b].Order })
@@ -720,7 +777,7 @@ var ruleTests = map[string]func(c *requestContext) bool{
 	"authz.jwt-alg-none": jwtAlgNone,
 	"encoding.overlong":  func(c *requestContext) bool { return c.malformed },
 	"money.negative-amount": func(c *requestContext) bool {
-		return pat.moneyNegativeBody.MatchString(c.body) || pat.moneyNegativeQuery.MatchString(c.query)
+		return pat.moneyNegativeBody.MatchString(c.body) || moneyNegativeQueryHit(c)
 	},
 	"probe.scanner-ua": func(c *requestContext) bool { return pat.scannerUa.MatchString(c.header("user-agent")) },
 }

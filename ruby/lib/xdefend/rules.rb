@@ -1259,6 +1259,26 @@ module XDefend
       c.path + " " + c.query
     end
 
+    # the field names a web app only ever sends non-negative (money and counts); read whole and ASCII-lower. BOTH the
+    # body and the query detection use it, so they cannot drift.
+    MONEY_FIELDS = C["moneyFields"].to_h { |x| [x, true] }.freeze
+    MONEY_SEG = /[\[\].]/.freeze
+    NEG_VALUE = /\A-\s*[0-9]/.freeze
+    ALL_DIGITS = /\A[0-9]+\z/.freeze
+
+    # the negative-money QUERY detection by parameter iteration (no regex over the key, so no backtracking and no
+    # separator blind spot): for each query param whose value is a negative number, split the key on '[' ']' '.', take
+    # the last non-empty non-numeric segment (array indices like items[0] are numeric, skipped), and fire when that
+    # whole segment (ASCII-lower) is a money field. Fires if ANY param qualifies.
+    def self.money_neg_query(c)
+      c.params.any? do |k, v|
+        next false if v.nil? || !NEG_VALUE.match?(v)
+
+        seg = k.split(MONEY_SEG).reverse.find { |s| !s.empty? && !ALL_DIGITS.match?(s) }
+        !seg.nil? && MONEY_FIELDS.key?(seg.downcase(:ascii))
+      end
+    end
+
     TESTS = {
       "probe.secret-file" => ->(c) { secret_path(c.path) },
       "sqli.tautology" => ->(c) { sqli_tautology(pq(c)) },
@@ -1275,7 +1295,7 @@ module XDefend
       },
       "authz.jwt-alg-none" => ->(c) { jwt_alg_none(c) },
       "encoding.overlong" => ->(c) { c.malformed },
-      "money.negative-amount" => ->(c) { P["moneyNegativeBody"].match?(c.body) || P["moneyNegativeQuery"].match?(c.query) },
+      "money.negative-amount" => ->(c) { P["moneyNegativeBody"].match?(c.body) || money_neg_query(c) },
       "probe.scanner-ua" => ->(c) { P["scannerUa"].match?(c.header("user-agent")) }
     }.freeze
 

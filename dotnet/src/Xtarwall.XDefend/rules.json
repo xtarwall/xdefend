@@ -118,7 +118,7 @@
       "family": "business-logic",
       "title": "a negative amount, price, quantity, total, tip or seat count (disable it if your API takes signed adjustments)",
       "consoleToggle": true,
-      "procedure": "moneyNegativeBody on body || moneyNegativeQuery on query"
+      "procedure": "moneyNegativeBody on body || any query param whose value is negative (^-\\s*[0-9]) and whose key's last non-empty non-numeric segment (split on '[' ']' '.') is a moneyFields name (ASCII-lower, whole)"
     },
     {
       "order": 11,
@@ -180,15 +180,9 @@
       "re2": true
     },
     "moneyNegativeBody": {
-      "js": "\"(?:amount|price|unit_?price|unitPrice|quantity|qty|total|subtotal|tip|gratuity|seats|seat_?count)\"\\s*:\\s*(?:\\[\\s*(?:(?:\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"|[^\"\\[\\]{},\\s]+)\\s*,\\s*)*)?\"?-\\s*\\d",
+      "js": "\"(?:amount|price|unit_price|unitprice|quantity|qty|total|subtotal|tip|gratuity|seats|seat_count|seatcount)\"\\s*:\\s*(?:\\[\\s*(?:(?:\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"|[^\"\\[\\]{},\\s]+)\\s*,\\s*)*)?\"?-\\s*\\d",
       "flags": "i",
-      "portable": "\"(?:[aA][mM][oO][uU][nN][tT]|[pP][rR][iI][cC][eE]|[uU][nN][iI][tT]_?[pP][rR][iI][cC][eE]|[uU][nN][iI][tT][pP][rR][iI][cC][eE]|[qQ][uU][aA][nN][tT][iI][tT][yY]|[qQ][tT][yY]|[tT][oO][tT][aA][lL]|[sS][uU][bB][tT][oO][tT][aA][lL]|[tT][iI][pP]|[gG][rR][aA][tT][uU][iI][tT][yY]|[sS][eE][aA][tT][sS]|[sS][eE][aA][tT]_?[cC][oO][uU][nN][tT])\"[\\x09-\\x0d    -     　﻿]*:[\\x09-\\x0d    -     　﻿]*(?:\\[[\\x09-\\x0d    -     　﻿]*(?:(?:\"(?:[^\"\\\\]|\\\\[\\d\\D])*\"|[^\\x09-\\x0d \",\\[\\]{}   -     　﻿]+)[\\x09-\\x0d    -     　﻿]*,[\\x09-\\x0d    -     　﻿]*)*)?\"?-[\\x09-\\x0d    -     　﻿]*[0-9]",
-      "re2": true
-    },
-    "moneyNegativeQuery": {
-      "js": "(?:^|&)(?:[^&=]*\\[)?(?:amount|price|quantity|qty|total|subtotal|tip|gratuity|seats|seat_?count)\\]?(?:\\[[^&=\\]]*\\])*=-\\s*\\d",
-      "flags": "i",
-      "portable": "(?:^|&)(?:[^&=]*\\[)?(?:[aA][mM][oO][uU][nN][tT]|[pP][rR][iI][cC][eE]|[qQ][uU][aA][nN][tT][iI][tT][yY]|[qQ][tT][yY]|[tT][oO][tT][aA][lL]|[sS][uU][bB][tT][oO][tT][aA][lL]|[tT][iI][pP]|[gG][rR][aA][tT][uU][iI][tT][yY]|[sS][eE][aA][tT][sS]|[sS][eE][aA][tT]_?[cC][oO][uU][nN][tT])\\]?(?:\\[[^&=\\]]*\\])*=-[\\x09-\\x0d    -     　﻿]*[0-9]",
+      "portable": "\"(?:[aA][mM][oO][uU][nN][tT]|[pP][rR][iI][cC][eE]|[uU][nN][iI][tT]_[pP][rR][iI][cC][eE]|[uU][nN][iI][tT][pP][rR][iI][cC][eE]|[qQ][uU][aA][nN][tT][iI][tT][yY]|[qQ][tT][yY]|[tT][oO][tT][aA][lL]|[sS][uU][bB][tT][oO][tT][aA][lL]|[tT][iI][pP]|[gG][rR][aA][tT][uU][iI][tT][yY]|[sS][eE][aA][tT][sS]|[sS][eE][aA][tT]_[cC][oO][uU][nN][tT]|[sS][eE][aA][tT][cC][oO][uU][nN][tT])\"[\\x09-\\x0d    -     　﻿]*:[\\x09-\\x0d    -     　﻿]*(?:\\[[\\x09-\\x0d    -     　﻿]*(?:(?:\"(?:[^\"\\\\]|\\\\[\\d\\D])*\"|[^\\x09-\\x0d \",\\[\\]{}   -     　﻿]+)[\\x09-\\x0d    -     　﻿]*,[\\x09-\\x0d    -     　﻿]*)*)?\"?-[\\x09-\\x0d    -     　﻿]*[0-9]",
       "re2": true
     },
     "scannerUa": {
@@ -413,6 +407,21 @@
       "..",
       ".well-known",
       ".netlify"
+    ],
+    "moneyFields": [
+      "amount",
+      "price",
+      "unit_price",
+      "unitprice",
+      "quantity",
+      "qty",
+      "total",
+      "subtotal",
+      "tip",
+      "gratuity",
+      "seats",
+      "seat_count",
+      "seatcount"
     ],
     "consoleToggles": [
       "money.negative-amount"
