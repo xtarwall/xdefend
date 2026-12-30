@@ -75,6 +75,24 @@ test("no rule backtracks badly: 50 KB pathological inputs stay fast (direct and 
   }
 });
 
+test("timing: a 1 MB body and a 10,000-key body decide in linear time (stored-XSS walk + money body regex)", () => {
+  // bhawesh-00 21:54: a 1 MB body AND 10,000 parameters must stay fast. The stored-XSS key-aware walk visits every key
+  // iteratively (no recursion, no regex over the key), the money body regex is RE2-safe, and the query money read is
+  // parameter iteration — all linear, so a large body or a parameter flood cannot DoS the guard.
+  const bigObj = {};
+  for (let i = 0; i < 10_000; i++) bigObj["field" + i] = "v" + i; // 10,000 keys: the stored-XSS walk visits each once
+  bigObj.body = "y".repeat(1_000_000);                            // a 1 MB content field (no script): one linear scan
+  const ms = cpuMs(() => matchRules(requestContext({ method: "POST", url: "/pay", headers: {}, body: bigObj }, { inspectBody: true, maxBody: 4_000_000 })));
+  assert.ok(ms < 400, `a 1 MB + 10,000-key body took ${ms.toFixed(1)} ms of CPU`);
+  // correctness under load: a never-markup key carrying a <script among 10,000 keys still refuses
+  bigObj.name = "<script>x</script>";
+  assert.equal(matchRules(requestContext({ method: "POST", url: "/pay", headers: {}, body: bigObj }, { inspectBody: true, maxBody: 4_000_000 }))?.id, "xss.stored-script");
+  // and a pathological bracket key repeated to the query cap decides in linear time (R1 ReDoS guard)
+  const patho = "/pay?" + "[tip".repeat(2_000) + "=-5";
+  const ms2 = cpuMs(() => matchRules(requestContext({ method: "GET", url: patho, headers: {} })));
+  assert.ok(ms2 < 50, `a '[tip'*2000 key took ${ms2.toFixed(1)} ms of CPU`);
+});
+
 test("the console may switch off only the toggle list (money.negative-amount)", () => {
   assert.deepEqual([...CONSOLE_TOGGLES], ["money.negative-amount"]);
   for (const id of CONSOLE_TOGGLES) assert.ok(RULE_IDS.includes(id));
