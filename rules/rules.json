@@ -126,7 +126,7 @@
       "family": "business-logic",
       "title": "a negative amount, price, quantity, total, tip or seat count (disable it if your API takes signed adjustments)",
       "consoleToggle": true,
-      "procedure": "on the body: moneyNegativeBody (original names: amount/price/unit_price/unitprice/quantity/qty/total/subtotal) OR moneyNegativeBodyStrict (NEW names: tip/gratuity/seats/seat_count/seatcount — the WHOLE value must be a negative number, so prose like {\\\"tip\\\":\\\"- 1 cup flour\\\"} never fires). On the query: a param fires only when its key is a money QUANTITY key — a bare money name, name[] or name[N] (regex ^([^[\\].]+)(\\[\\]|\\[[0-9]+\\]|\\.[0-9]+)?$, group 1 ASCII-lower in moneyFields) — AND its value passes the test for that name: ORIGINAL names ^-WS*[0-9] (value begins with a negative number), NEW names ^-WS*[0-9][0-9.]*WS*$ (the whole value is a negative number). A money name UNDER another key (sort[price]=-1, filter[total]=-5, min.price=-1, price[gte]=-10) is a list bound, NOT a quantity, and never fires. WS = the portable whitespace class (JS_WS), so a no-break space between the minus and the digit is caught in every port exactly as JS \\s."
+      "procedure": "on the body: moneyNegativeBody (original names: amount/price/unit_price/unitprice/quantity/qty/total/subtotal) OR moneyNegativeBodyStrict (NEW names: tip/gratuity/seats/seat_count/seatcount — the WHOLE value must be a negative number, optional exponent, so prose like {\\\"tip\\\":\\\"- 1 cup flour\\\"} never fires). On the query, by parameter iteration: split each key on '[' ']' '.'; the LEAF is the last non-empty non-numeric segment, the PARENT is the next named segment before it (numeric array indices skipped). Fire when the LEAF (ASCII-lower) is a moneyFields name AND its value passes that name's test — ORIGINAL: ^-WS*[0-9] (begins with a negative number); NEW: ^-WS*[0-9][0-9.]*(exponent)?WS*$ (the whole value is a negative number) — UNLESS the leaf sits directly under a moneyBoundParents parent (sort/order/orderBy/filter/min/max/range/gte/lte), where a negative is a list bound not a quantity: exempt (for parent 'order' ONLY when the value is exactly -1, since order can be an order total). A money leaf under an array index or an ordinary object key (items[0][quantity]=-5, cart[items][price]=-5) STILL fires. WS = the portable whitespace class (JS_WS), so a no-break space between the minus and the digit is caught in every port exactly as JS \\s."
     },
     {
       "order": 12,
@@ -212,9 +212,9 @@
       "re2": true
     },
     "moneyNegativeBodyStrict": {
-      "js": "\"(?:tip|gratuity|seats|seat_count|seatcount)\"\\s*:\\s*(?:\\[\\s*(?:\"?-?\\s*[0-9][0-9.]*\"?\\s*,\\s*)*)?\"?-\\s*[0-9][0-9.]*\"?\\s*[,}\\]]",
+      "js": "\"(?:tip|gratuity|seats|seat_count|seatcount)\"\\s*:\\s*(?:\\[\\s*(?:\"?-?\\s*[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?\\s*\"?\\s*,\\s*)*)?\"?-\\s*[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?\\s*\"?\\s*[,}\\]]",
       "flags": "i",
-      "portable": "\"(?:[tT][iI][pP]|[gG][rR][aA][tT][uU][iI][tT][yY]|[sS][eE][aA][tT][sS]|[sS][eE][aA][tT]_[cC][oO][uU][nN][tT]|[sS][eE][aA][tT][cC][oO][uU][nN][tT])\"[\\x09-\\x0d    -     　﻿]*:[\\x09-\\x0d    -     　﻿]*(?:\\[[\\x09-\\x0d    -     　﻿]*(?:\"?-?[\\x09-\\x0d    -     　﻿]*[0-9][.0-9]*\"?[\\x09-\\x0d    -     　﻿]*,[\\x09-\\x0d    -     　﻿]*)*)?\"?-[\\x09-\\x0d    -     　﻿]*[0-9][.0-9]*\"?[\\x09-\\x0d    -     　﻿]*[,\\]}]",
+      "portable": "\"(?:[tT][iI][pP]|[gG][rR][aA][tT][uU][iI][tT][yY]|[sS][eE][aA][tT][sS]|[sS][eE][aA][tT]_[cC][oO][uU][nN][tT]|[sS][eE][aA][tT][cC][oO][uU][nN][tT])\"[\\x09-\\x0d    -     　﻿]*:[\\x09-\\x0d    -     　﻿]*(?:\\[[\\x09-\\x0d    -     　﻿]*(?:\"?-?[\\x09-\\x0d    -     　﻿]*[0-9][.0-9]*(?:[Ee][+\\-]?[0-9]+)?[\\x09-\\x0d    -     　﻿]*\"?[\\x09-\\x0d    -     　﻿]*,[\\x09-\\x0d    -     　﻿]*)*)?\"?-[\\x09-\\x0d    -     　﻿]*[0-9][.0-9]*(?:[Ee][+\\-]?[0-9]+)?[\\x09-\\x0d    -     　﻿]*\"?[\\x09-\\x0d    -     　﻿]*[,\\]}]",
       "re2": true
     },
     "scannerUa": {
@@ -454,6 +454,24 @@
       "seats",
       "seat_count",
       "seatcount"
+    ],
+    "newMoneyFields": [
+      "tip",
+      "gratuity",
+      "seats",
+      "seat_count",
+      "seatcount"
+    ],
+    "moneyBoundParents": [
+      "sort",
+      "order",
+      "orderby",
+      "filter",
+      "min",
+      "max",
+      "range",
+      "gte",
+      "lte"
     ],
     "consoleToggles": [
       "money.negative-amount"

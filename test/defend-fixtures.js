@@ -187,24 +187,28 @@ export const FIXTURES                                               = {
       // the field name set a web app only ever sends non-negative: a tip, a seat count, gratuity, a subtotal
       { url: "/api/order/tip", method: "POST", body: { base: 100, tip: -60 } }, { url: "/api/seats", method: "POST", body: { seats: -2, unit: 50 } },
       { url: "/api/order", method: "POST", body: { gratuity: -5 } }, { url: "/api/cart", method: "POST", body: { seat_count: -1 } },
-      // nested to any depth and inside arrays of objects (the stringified body is read whole)
+      // nested to any depth and inside arrays of objects (the stringified body is read whole); a NEW name's whole value
+      // may be a scalar, a quoted number, an exponent or an array element that is itself a number
       { url: "/api/order", method: "POST", body: { order: { charges: { tip: -3 } } } }, { url: "/api/bulk", method: "POST", body: { lines: [{ ok: 1 }, { quantity: -2 }] } },
-      // the query form fires only on a money QUANTITY key: a bare name, an array append (seats[]) or an array element
-      // (seats[0]). A money name UNDER another key is a sort/filter bound, not a quantity, and never fires (see safe).
+      { url: "/api/pay", method: "POST", body: { quantity: -1e2 } }, { url: "/api/venue", method: "POST", body: { seats: ["0", "-5"] } }, { url: "/api/order", method: "POST", body: { tip: -1e2 } },
+      // the query form: a bare money quantity key, an array append (seats[]) or an array element (seats[0]); a money
+      // leaf under an ARRAY INDEX or an ordinary object key is still a quantity and FIRES (items[0][quantity], cart[items][price])
       { url: "/api/order/tip?tip=-5" }, { url: "/api/seats?seats[]=-2" }, { url: "/api/seats?seats[0]=-2" },
-      { url: "/api/price?unit_price=-5" }, { url: "/api/price?unitPrice=-5" }, { url: "/api/pay?amount[0]=-5" }],
+      { url: "/api/price?unit_price=-5" }, { url: "/api/price?unitPrice=-5" }, { url: "/api/pay?amount[0]=-5" },
+      { url: "/api/cart?items[0][quantity]=-5" }, { url: "/api/cart?items[0].quantity=-2" }, { url: "/api/cart?cart[items][price]=-5" },
+      { url: "/api/order?order[total]=-5" }, { url: "/api/order?order[tip]=-5" }, { url: "/api/cart?items[0][unit_price]=-5" }],
     safe: [{ url: "/api/cart", method: "POST", body: { items: [{ sku: "A-1", quantity: 3 }], note: "-1 day" } }, { url: "/api/pay?amount=100&offset=-1" },
       // a signed-adjustment API uses its own names (delta / adjustment / change / balance), which never fire; a near
       // name is not the name (the key must be whole), in the body or the query
       { url: "/api/order", method: "POST", body: { tip_adjustment: -1, seat_delta: -2 } }, { url: "/api/wallet", method: "POST", body: { balance_change: -500, adjustment: -20 } },
       { url: "/api/order?tip_amount=-5&seat_delta=-2" }, { url: "/api/cart", method: "POST", body: { items: [{ sku: "A-1", seats: 4, tip: 3 }] } },
       { url: "/api/order?tip_adjustment=-5" }, { url: "/api/wallet?seat_delta=-2&balance_change=-500" },
-      // a money name UNDER another key is a Mongo-style sort/filter bound (-1 = descending), NOT a quantity: it never
-      // fires. The ordinary list/shop queries the review flagged, plus the old bracket/dotted paths that are now bounds.
+      // a money leaf directly UNDER a sort / filter / range operator parent is a Mongo-style list bound (-1 = descending),
+      // NOT a quantity: it never fires. 'order' is ambiguous, so order[...] is a bound ONLY when the value is exactly -1.
       { url: "/api/products?sort[price]=-1" }, { url: "/api/products?order[price]=-1" }, { url: "/api/products?orderBy[total]=-1" },
-      { url: "/api/products?filter[total]=-5" }, { url: "/api/products?min.price=-1" }, { url: "/api/products?range[price]=-5" },
-      { url: "/api/search?price[gte]=-10" }, { url: "/api/order?order[tip]=-5" }, { url: "/api/cart?items[0][quantity]=-2" },
-      { url: "/api/order?order.tip=-5" }, { url: "/api/cart?items[0].quantity=-2" }, { url: "/api/cart?items[0][unit_price]=-5" },
+      { url: "/api/products?filter[total]=-5" }, { url: "/api/products?min.price=-1" }, { url: "/api/products?max.price=-1" },
+      { url: "/api/products?range[price]=-5" }, { url: "/api/products?sort.price=-1" }, { url: "/api/search?price[gte]=-10" },
+      { url: "/api/search?price[lte]=-1" }, { url: "/api/order?order[amount]=-1" },
       // a NEW money name (tip, gratuity, seat count) in free text is not a quantity: the whole value must be a number
       { url: "/api/notes", method: "POST", body: { tip: "- 1 cup flour, then stir" } }, { url: "/api/notes", method: "POST", body: { gratuity: "-2 stars, avoid" } },
       { url: "/api/order?tip=-5%20off" },

@@ -174,7 +174,7 @@ const EDGE = [
   { url: "/api/products?sort[price]=-1&limit=20" }, { url: "/api/products?filter[total]=-5" }, { url: "/api/products?filter[subtotal]=-5" },
   { url: "/api/products?min.price=-1" }, { url: "/api/products?max.price=-1" }, { url: "/api/products?range[price]=-5" },
   { url: "/api/products?sort.price=-1" }, { url: "/api/products?order[amount]=-1" }, { url: "/api/search?price[gte]=-10" },
-  { url: "/api/search?price[lte]=-1&price[gte]=-100" }, { url: "/api/cart?items[0][quantity]=-2" }, { url: "/api/order?order[tip]=-5" },
+  { url: "/api/search?price[lte]=-1&price[gte]=-100" }, { url: "/api/products?filter[gratuity]=-5" }, { url: "/api/list?sort[seats]=-1" },
   // (C) a NEW money name (tip, gratuity, seat count) carrying ordinary prose, not a number: never fires.
   { url: "/api/recipes", method: "POST", body: { tip: "- 1 cup flour, then stir" } },
   { url: "/api/recipes", method: "POST", body: { tip: "-10 degrees is fine for storage" } },

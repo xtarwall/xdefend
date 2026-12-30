@@ -41,8 +41,18 @@ const SAFE_QUERIES = [
   "/api/products?sort[price]=-1", "/api/products?order[price]=-1", "/api/products?orderBy[total]=-1",
   "/api/products?filter[total]=-5", "/api/products?min.price=-1", "/api/products?max.price=-1",
   "/api/products?range[price]=-5", "/api/products?sort.price=-1", "/api/search?price[gte]=-10",
-  "/api/search?price[lte]=-1&price[gte]=-100", "/api/cart?items[0][quantity]=-2", "/api/order?order[tip]=-5",
+  "/api/search?price[lte]=-1&price[gte]=-100", "/api/products?order[amount]=-1", "/api/list?sort[seats]=-1",
   "/api/order?tip=-5%20off%20today", "/api/order?gratuity=-free",
+];
+// MUST still 403: the FP fix must NOT gut the rule. A real negative-quantity attack under an array index or an ordinary
+// object key still fires, and an order total other than -1 (not a sort direction) still fires.
+const MUST_FIRE_QUERIES = [
+  "/api/cart?items[0][quantity]=-5", "/api/cart?items[0].quantity=-2", "/api/cart?cart[items][price]=-5",
+  "/api/order?order[total]=-5", "/api/order?order[tip]=-5", "/api/pay?amount=-5", "/api/order?tip=-5", "/api/seats?seats[0]=-2",
+];
+const MUST_FIRE_BODIES = [
+  { amount: -5 }, { tip: -5 }, { tip: "-5" }, { seats: -3 }, { gratuity: -10 }, { quantity: -1e2 }, { tip: -1e2 },
+  { seats: ["0", "-5"] }, { tip: [1, -5] }, { order: { charges: { tip: -3 } } },
 ];
 
 test("FP=0: no reviewer safe input is REFUSED in block mode (bodies + queries)", async () => {
@@ -56,6 +66,21 @@ test("FP=0: no reviewer safe input is REFUSED in block mode (bodies + queries)",
     const d = await g.decide({ method: "GET", url, headers: { host: "h.test" }, ip: "203.0.113.9" });
     assert.equal(d.respond, null, `query not refused: ${url}`);
     assert.equal(d.rule, null, `query matches no rule: ${url}`);
+  }
+});
+
+test("the FP fix does NOT gut the rule: real negative-money attacks still 403 (bodies + nested/indexed queries)", async () => {
+  for (const url of MUST_FIRE_QUERIES) {
+    const g = createLiveGuard({ mode: "block", hints: false });
+    const d = await g.decide({ method: "GET", url, headers: { host: "h.test" }, ip: "203.0.113.9" });
+    assert.deepEqual(d.respond, { status: 403, text: "Forbidden" }, `must still 403: ${url}`);
+    assert.equal(d.rule, "money.negative-amount");
+  }
+  for (const body of MUST_FIRE_BODIES) {
+    const g = createLiveGuard({ mode: "block", hints: false });
+    const d = await g.decide({ method: "POST", url: "/api/x", headers: {}, ip: "203.0.113.9", body });
+    assert.deepEqual(d.respond, { status: 403, text: "Forbidden" }, `must still 403: ${JSON.stringify(body)}`);
+    assert.equal(d.rule, "money.negative-amount");
   }
 });
 

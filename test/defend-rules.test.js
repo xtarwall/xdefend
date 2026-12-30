@@ -9,6 +9,15 @@ import { FIXTURES, ORDINARY } from "./defend-fixtures.js";
 const ctxOf = (r                                                                                    ) =>
   requestContext({ method: r.method ?? "GET", url: r.url, headers: r.headers ?? {}, body: r.body }, { inspectBody: true });
 
+test("no dead money pattern: both moneyNegativeBody (original names) and moneyNegativeBodyStrict (new names) are consumed by the rule", () => {
+  // if a port (or the core) shipped moneyNegativeBodyStrict in rules.json but did not OR it into the money rule, a NEW
+  // name would silently stop being checked. Prove both halves fire from the rule itself. Ports are held to the same by
+  // the conformance must-fire fixtures ({amount:-5}, {tip:-5}, {quantity:-1e2}, {seats:["0","-5"]}).
+  const money = RULES.find((r) => r.id === "money.negative-amount");
+  assert.ok(money.test(ctxOf({ method: "POST", url: "/x", body: { amount: -5 } })), "original-name body fires (moneyNegativeBody)");
+  assert.ok(money.test(ctxOf({ method: "POST", url: "/x", body: { tip: -5 } })), "new-name body fires (moneyNegativeBodyStrict)");
+});
+
 /** CPU time of fn on this thread, the least of 3 runs, in ms. Wall-clock time (the old measure) also counted time the
  *  test was not even scheduled, so it failed on a loaded machine; a catastrophic backtrack burns CPU on every run, so
  *  the least of three still catches it, while a one-off GC pause or descheduling cannot fail the test. */
