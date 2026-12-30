@@ -614,6 +614,14 @@ class Guard(object):
         self._hints = _opt(o, "hints") is not False
         off = set(_opt(o, "disable") or [])
         self._rules = [r for r in (_opt(o, "rules") or RULES) if r.id not in off]
+        # xss.stored-script per-route opt-in (default none): exact request paths where a content-field hit is refused too
+        xrr = _opt(o, "xss_stored_refuse_routes", "xssStoredRefuseRoutes")
+        if xrr is None:
+            self._xss_refuse_routes = None
+        elif isinstance(xrr, (list, tuple)) and all(isinstance(p, str) and p.startswith("/") for p in xrr):
+            self._xss_refuse_routes = frozenset(xrr)
+        else:
+            raise ValueError('live guard: xss_stored_refuse_routes must be a list of request paths starting with "/"')
         self._uninspectable_on = UNINSPECTABLE_ID not in off  # Python only: see python/README.md "Bodies"
         self._too_large_on = TOO_LARGE_ID not in off
         self._encoding_on = ENCODING_ID not in off
@@ -757,6 +765,10 @@ class Guard(object):
         # SLAM: absent trap or trap["slam"] is not True = no slam ever applies (and never without a reporter: no console)
         self._slam_on = bool(tp) and tp.get("slam") is True
         self._slam_case = bool(tp) and tp.get("case_sensitive_paths", tp.get("caseSensitivePaths")) is True
+        # xss.stored-script per-route opt-in, canonicalised with the SAME helper and case fold the slam gate uses, so a
+        # trailing / duplicate slash, dot segment, ';params' or (default) case cannot slip the opt-in (review 22:31 #3)
+        self._xss_refuse_routes_canon = None if self._xss_refuse_routes is None else frozenset(
+            canon_path(p, self._slam_case) for p in self._xss_refuse_routes)
         for h in HOOKS:
             f = _trap_get(tp, h)
             if f is not None and not callable(f):
@@ -1413,6 +1425,15 @@ class Guard(object):
                 rules = [x for x in rules if x.id not in self._console_off or x.id in sr or x.id in rb_all]
             forced = False
             r = None
+            matched_ctx = None  # the rule context r matched on, kept for the stored-XSS soft (report-only) re-check
+            soft_r = None       # a remembered REPORT-only content hit: PROVISIONAL and non-suppressing across EVERY pass
+            soft_cx = None      # it is the decision only when no hard rule matches in any pass (review 22:31 #4 / 22:43)
+
+            def _rule_ctx(inf, whole=False):
+                cx = request_context(inf, True if whole else ib, self._max_body, whole=whole)
+                cx.xss_refuse_route = self._xss_refuse_routes_canon is not None and canon_path(cx.path, self._slam_case) in self._xss_refuse_routes_canon
+                return cx
+
             views = info.get("views") if ib else None
             # RISING block rules (W13U-x5): tried first as a slammed rule is (an earlier rule's observe-only match never
             # hides them); they block in observe mode too, never with allow_block=False
@@ -1424,20 +1445,41 @@ class Guard(object):
                 passes.append([x for x in self._rules if x.id in rb])
             passes.append(rules)
             for pass_rules in passes:
+                hard = None
+                hard_cx = None
                 if isinstance(views, (list, tuple)) and views:
                     # an adapter's body views (adapters.body_views): each runs through the rules whole and on its own,
-                    # never joined to another and cut; the first view that matches decides (one block, never counted twice)
+                    # never joined to another and cut; the first HARD match decides. A report-only (soft) content hit
+                    # never ends the view loop — a later view may read as a hard rule (a different decoding).
                     for v in views:
                         one = dict(info)
                         one["body"] = v
-                        r = match_rules(request_context(one, True, self._max_body, whole=True), pass_rules)
-                        if r:
-                            break
+                        cx = _rule_ctx(one, whole=True)
+                        cand = match_rules(cx, pass_rules)
+                        if cand is None:
+                            continue
+                        if getattr(cand, "soft", None) is not None and cand.soft(cx):
+                            if soft_r is None:
+                                soft_r, soft_cx = cand, cx
+                            continue
+                        hard, hard_cx = cand, cx
+                        break
                 else:
-                    r = match_rules(request_context(info, ib, self._max_body), pass_rules)
-                if r:
+                    cx = _rule_ctx(info)
+                    cand = match_rules(cx, pass_rules)
+                    if cand is not None:
+                        if getattr(cand, "soft", None) is not None and cand.soft(cx):
+                            if soft_r is None:
+                                soft_r, soft_cx = cand, cx
+                        else:
+                            hard, hard_cx = cand, cx
+                if hard is not None:
+                    r, matched_ctx = hard, hard_cx
                     forced = pass_rules is not rules
                     break
+            # no hard rule matched in any pass: the remembered provisional soft (report-only) becomes the decision
+            if r is None and soft_r is not None:
+                r, matched_ctx, forced = soft_r, soft_cx, False
             body_cut = False
             if slam_body and ib:
                 if isinstance(views, (list, tuple)) and views:
@@ -1475,14 +1517,26 @@ class Guard(object):
                     refusal = _ENCODING_RULE
                 elif unread == "unscanned" and self._strict_uploads and self._unscanned_on:
                     refusal = _UNSCANNED_RULE  # strict uploads: a part the guard could not fully inspect (413 in block mode)
-            # an observe-only match of another rule never skips the body refusal a slammed body-reading rule forces
-            # (or a body cut at max_body): answered with that refusal, the matched rule kept and reported as observed
+            # a REPORT-only match (xss.stored-script on a content field): reported in BOTH modes, never a 403, even when
+            # a slam / rising rule would force a block. Only true when r is the provisional soft match (no hard rule
+            # matched); read r.soft defensively so a synthetic refusal can never AttributeError the decision open.
+            report_only = getattr(r, "soft", None) is not None and matched_ctx is not None and r.soft(matched_ctx)
+            # an observe-only match of another rule never skips the body refusal a slammed body-reading rule forces (or a
+            # body cut at max_body): answered with that refusal, the matched rule kept and reported as observed. A
+            # REPORT-only decision must not suppress it either: a cut body in ANY mode, and a strict-uploads unscanned
+            # part in block / forced mode, are still answered even when the only matching rule is the content-field report.
             body_refused = None
-            if r and not blocking and not forced:
-                if forced_body and refusal is not None:
-                    body_refused = dict(_UNREAD_RESPONSES.get(refusal.id, R["blocked"]))
-                elif body_cut:
-                    body_refused = dict(R["blocked"])
+            if r is not None:
+                if report_only:
+                    if body_cut:
+                        body_refused = dict(R["blocked"])
+                    elif refusal is not None and (blocking or forced_body):
+                        body_refused = dict(_UNREAD_RESPONSES.get(refusal.id, R["blocked"]))
+                elif not blocking and not forced:
+                    if forced_body and refusal is not None:
+                        body_refused = dict(_UNREAD_RESPONSES.get(refusal.id, R["blocked"]))
+                    elif body_cut:
+                        body_refused = dict(R["blocked"])
             if not r:
                 if refusal is not None:
                     r = refusal
@@ -1495,7 +1549,7 @@ class Guard(object):
             if self.local and self._hints and not _hinted:
                 _hint_once(r.id, "blocked" if blocking else "observed")
             # on_event sink (built lazily): a rule match (synthetic body.* rules included), ref None, ruleId = the rule id
-            action = "blocked" if blocking or forced else "observed"
+            action = "blocked" if (blocking or forced) and not report_only else "observed"
             # match the JS oracle + Go port: among the synthetic body.* rules, ONLY body.unscanned reaches on_event
             # (body.too-large / body.encoding / body.uninspectable do not); every real rule still emits.
             if r.id not in (TOO_LARGE_ID, ENCODING_ID, UNINSPECTABLE_ID):
@@ -1509,6 +1563,9 @@ class Guard(object):
                         self._report_event(tag, action, info, ctx0, path)
             if body_refused is not None:
                 return {"respond": body_refused, "rule": r.id}
+            if report_only:
+                # the event was emitted (observed) above; never a 403, never counted toward the repeat-source limit
+                return {"respond": None, "rule": r.id}
             if forced:
                 return {"respond": dict(_UNREAD_RESPONSES.get(r.id, R["blocked"])), "rule": r.id}
             if not blocking:
@@ -1670,10 +1727,12 @@ class Guard(object):
 
 
 class _SyntheticRule(object):
-    __slots__ = ("id", "family", "title")
+    # `soft` is always None here (a synthetic body.* refusal is never a report-only content hit); it exists so the guard
+    # can read r.soft on ANY rule without an AttributeError that would fail the decision OPEN (review 22:43, CRITICAL).
+    __slots__ = ("id", "family", "title", "soft")
 
     def __init__(self, rid, family, title):
-        self.id, self.family, self.title = rid, family, title
+        self.id, self.family, self.title, self.soft = rid, family, title, None
 
 
 UNINSPECTABLE_ID = "body.uninspectable"
