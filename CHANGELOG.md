@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Console plug-in (`@xtarwall/xdefend-console`): new entry `./approvals`. Wrap the handler of a dangerous action with
+  `approvals.hold("customers.export", handler)` and an owner or admin approves each request once in the console before it runs.
+  Off unless `enabled: true`, `observe` by default. Also a read limit per signed-in user that shrinks on a warning sign. An
+  approval is for one person, app, host, tenant and exact request. The reporters are unchanged. See the plug-in's README.
+- Console plug-in: new entry `./contain`. A signed-in user caught misusing your app can be contained: their requests never reach
+  your real app or data and every request is recorded, until the time ends or an owner or admin releases them. Off unless
+  `enabled: true` and an `app` name are set, `observe` by default. Set `file` to keep the list across a restart. See the plug-in's README.
+- Console plug-in: a callback of yours that returns a promise which fails (`onError`, or an exporter's `describe`, `severity` or
+  `fields`) can no longer end the app.
 - Docs: the quick start examples (JavaScript, Go, Java, Rust) log `reportPath` when it is set. They logged the decoded
   path, which can hold a path parameter such as `;token=...`. If you copied one of them, change that line in your app too.
 - Docs: README and SECURITY.md list the official sources (registries, container image, repository). SECURITY.md says how to

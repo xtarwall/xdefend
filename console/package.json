@@ -1,6 +1,6 @@
 {
   "name": "@xtarwall/xdefend-console",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Console plug-in for XDefend (@xtarwall/xdefend): signs and sends the in-app guard's events and decoy touches to an Xtarwall console and applies only HMAC-verified console answers. The only XDefend package with network code. No dependencies.",
   "keywords": [
     "security",
@@ -36,6 +36,14 @@
       "types": "./exporters.d.ts",
       "default": "./exporters.js"
     },
+    "./approvals": {
+      "types": "./approvals.d.ts",
+      "default": "./approvals.js"
+    },
+    "./contain": {
+      "types": "./contain.d.ts",
+      "default": "./contain.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -44,6 +52,13 @@
     "console.js",
     "exporters.js",
     "exporters.d.ts",
+    "approvals.js",
+    "approvals.d.ts",
+    "stepup.js",
+    "contain.js",
+    "contain.d.ts",
+    "contained-file.js",
+    "signed-call.js",
     "login.js",
     "cli.js",
     "README.md",
@@ -56,7 +71,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "test": "node --test --test-timeout=60000 test/defend-guard.test.js test/defend-slam.test.js test/defend-rising.test.js test/exports.test.js test/console-queue.test.js test/console-workers.test.js test/decoy-presented.test.js test/exporters.test.js test/trip-release.test.js test/login.test.js test/no-redirect.test.js"
+    "test": "node --test --test-timeout=60000 test/defend-guard.test.js test/defend-slam.test.js test/defend-rising.test.js test/exports.test.js test/console-queue.test.js test/console-workers.test.js test/decoy-presented.test.js test/exporters.test.js test/trip-release.test.js test/login.test.js test/no-redirect.test.js test/approvals.test.js test/stepup.test.js test/contain.test.js"
   },
   "devDependencies": {
     "@xtarwall/xdefend": "^0.1.2"

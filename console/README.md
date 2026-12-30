@@ -117,6 +117,212 @@ event, trap event, `tick()` or full-table check sends what a dead timer would ha
 trap event's retry, the drop report). `drain(timeoutMs = 5000)` (tests, a graceful shutdown) resolves `true` when
 nothing is left, `false` at its deadline.
 
+## Approvals: hold a dangerous action until someone says yes
+
+You mark the actions that would hurt (export every customer, change a payout account, delete in bulk). Before a signed-in
+person can do one, an owner or admin of your organization approves it once in the console. A stolen session has no approval.
+Needs an organization on XDefeat and a console with Approvals switched on. Node 20+.
+
+```js
+import { createApprovals } from "@xtarwall/xdefend-console/approvals";
+
+const approvals = createApprovals({
+  enabled: true,
+  app: "shop-production",                           // this app and environment; give each its own name
+  mode: "observe",                                  // start here; "block" holds the action
+  consoleUrl: process.env.XTARWALL_CONSOLE_URL,
+  orgId: process.env.XTARWALL_ORG_ID,
+  tripKey: process.env.XTARWALL_TRIP_KEY,
+  identify: (req) => ({ userId: req.user?.id }),    // a user your app has VERIFIED, never a raw header
+  tenant: (req) => req.user?.companyId,             // only if one app serves several customers; the approver sees it
+  describe: (req, action) => "Export the customer list",   // optional note for the approver; no personal data
+  readLimit: { perHour: 300 },                      // optional
+  dangerous: [{ action: "customers.export", path: "/api/export" }],   // optional: addresses to watch for a forgotten hold
+});
+
+app.use(express.json());
+app.use(yourSignIn);
+app.use(approvals.middleware());                    // optional: watches the addresses in "dangerous", never refuses
+
+// the hold goes around the code that does it, after sign-in and the body parser
+app.get("/api/export", approvals.hold("customers.export", exportCustomers));
+app.post("/customers/:id/delete", approvals.hold("customers.delete", deleteCustomer));
+app.get("/customers/:id", approvals.reads(), showCustomer);                              // counts against readLimit
+```
+
+**Five minutes to the first held action:** run it in `observe`, do the action, and open Live defense > Approvals in the
+console: it is listed as "Watched, not held". Set `mode: "block"` and do it again: your app answers `403` with
+`{ reason: "approval_required", requestId }` and the request waits in the console. Choose **Approve once** and repeat the
+request. A runnable version is in [`examples/approvals`](https://github.com/xtarwall/xdefend/tree/main/examples/approvals).
+
+**The hold is on the action, not on an address.** The check runs right before your handler, so an alias, a redirect inside the app,
+a mounted router, a rewritten path or `method-override` all end at the same check. Hold every handler that does the action. If you
+cannot wrap the handler, put `approvals.hold("customers.export")` directly before it on the route. The request object is only
+read, never changed. A request that reaches no hold is never refused, delayed or answered.
+
+What an approval covers: one person, one action and one exact request (app, host, tenant, method, address, query and body). If your
+app rewrote the address, both the one asked for and the one it became count. It works once, on whichever of your servers gets the request. It
+lapses 15 minutes after it was given. A request nobody answers lapses after an hour. `app` is required: with one name for
+staging and production an approval given in one would count in the other. A request whose body changes every time (a timestamp,
+a one-time form token) never matches its approval. Use one hold per route: two holds with different actions need an approval
+each and the first one is used up while the second still waits.
+
+**Several customers in one app.** If your app works out the customer from a header, the session or a proxy's forwarded host,
+set `tenant`: a function that returns the customer's id or name for a request (at most 100 characters). The approver sees it
+and an approval for one customer never counts for another. With `tenant` set, `block` mode refuses a dangerous action that has
+none (`no_tenant`). Without it an approval says nothing about the customer. Anything else that changes what the action does and
+is not in the address, the method or the body (a header, a cookie, a value your own code puts on the request) belongs in `tenant` too.
+
+What the approver sees: your app name, the host, the tenant, a private tag of the user (print the tag of any user with
+`approvals.tag(userId)`), your action name, the method and path (both paths if your app rewrote it), your note and whether there was a query or a body. The query and
+the body themselves are never sent. If they matter to the decision, say so in `describe`.
+
+What happens when something is wrong:
+
+| | `observe` | `block` |
+|---|---|---|
+| Console unreachable, slow, not serving approvals or its answer is not signed | runs | refused (`store_error`) |
+| Nobody signed in | runs | refused (`no_identity`) |
+| A body that cannot be read: a file upload, `multipart/form-data`, a body nobody parsed, an empty `{}` sent without a length | runs, said once for each action and listed in the console | refused (`unreadable_request`), said once for each action |
+| The host is named twice and the two differ (`Host`, HTTP/2 `:authority`, a full address) | runs | refused (`unreadable_request`) |
+| One of your functions fails (`identify`, `tenant`, `describe`, `onEvidence`, `onStatus`, `onError`), also when it returns a promise | runs | your app keeps running; without a user or a tenant the action is refused |
+| An address in `dangerous` was reached and no hold ran | runs, said once and listed in the console | the same: it runs |
+| `consoleUrl`, `orgId` and `tripKey` not set | off, said once | off, said once |
+| The console says, signed, that the organization is not on XDefeat | off, said once | off, said once |
+
+The table is about the held handler. In `block` mode it waits for at most two console calls (`timeoutMs` each, 3 seconds by
+default), or three until the console has answered once. A refused request gets one `403` and its handler never runs. When approvals are off the handler runs as if the hold were not there.
+In `block` mode check at start-up that `approvals.enabled` is `true`.
+
+The app asks for your plan when it starts. Until the console has answered once, the app cannot know whether you are on XDefeat, so in
+`block` mode a held action is refused while the console cannot be reached. The app says so once (`onStatus`) and again when the console
+is back. After a signed "not on XDefeat" nothing waits and an outage changes nothing. The app asks for your plan again about once a
+minute, also when nobody uses it. After you move to XDefeat actions are held within 90 seconds, as long as the app can reach the
+console. Restart the app if you do not want to wait. An answer that fails never replaces the last signed one.
+
+An approval cannot say which file it is for, so a held action must not take an upload: upload first, then ask for the action by
+the file's id.
+
+**Addresses you know are dangerous.** List them in `dangerous` and mount `approvals.middleware()` before your routes. When one of
+them is answered and no hold ran, the app says so once and the console lists it as "No hold in your app". A redirect counts too when
+somebody is signed in, an error does not. This only watches: in either mode the request has gone through. With `block` and an address that has no hold, the app names the missing holds when it starts.
+
+**What is not covered.** Only the handlers you hold. Code that does the action somewhere else is not stopped: a scheduled job, a queue
+worker, a script, another service, a second handler without a hold or a direct database connection. Work a middleware does before
+the hold has already happened. If one held handler does several things, one approval covers all of them, and it covers the whole
+request it was given for.
+
+One person can open 10 new requests an hour and an organization 200. Past that the action is refused with `too_many_requests`,
+the Approvals page says who was turned away and your owners get one email an hour about each limit. One person's limit does not touch the others.
+Requests that reached a listed address without a hold are counted apart, with the same numbers. Past them the requests still go
+through, the page and one email say that not all of them were recorded.
+
+**Read limit.** `readLimit` counts reads per signed-in user on routes with `approvals.reads()`. A warning sign halves that
+user's limit, down to 5, and it grows back only after 24 hours with no new sign. In `block` mode a read past the limit gets
+`429`. You report the signs, for example from the guard's contain hook:
+`trap: { identify, onEvict: (who) => approvals.drift(who, "canary") }`. The limit counts from the first request, also while the
+console cannot be reached. Only a signed answer that the organization is not on XDefeat switches it off. Counts live in each process: several servers each keep
+their own and a restart clears them.
+
+`approvals.check(req, action)` gives the same decision without a response, for other frameworks: call it once, right before the action, and
+do not run the action when `held` is `true`. One approval is one call: a second `check` with the same object needs another approval.
+For a websocket or a queue pass an object for each message, `{ method, url, headers, body }` with the message as `body`, and make
+`identify` read the user from it. The request that opened a websocket does not say what a message asks for, so `block` mode refuses it. `createStepUpGate`, `createMemoryGrantStore`
+and `createDriftCap` are the parts underneath, for an approval flow of your own.
+
+## Contained: keep a caught user away from your app and data
+
+When a signed-in user has been caught misusing your app (they used a planted key, opened a planted page or read a planted
+record), you can contain them. From then on their requests never reach your real app or your real data, and every request is
+recorded. It ends by itself after 24 hours at most, and an owner or admin can release them at any time. Needs an organization
+on XDefeat and a console with Contained switched on. Node 20+.
+
+```js
+import { canarySha256, createDecoyGuard, createLiveGuard } from "@xtarwall/xdefend";
+import { createContainment } from "@xtarwall/xdefend-console/contain";
+
+// VERIFIED by your app, never a raw header. Nobody signed in = null, also when the visitor has a session id
+const whoIs = (req) => (req.user ? { userId: req.user.id, sessionId: req.sessionID } : null);
+const containment = createContainment({
+  enabled: true,
+  app: "shop-production",                           // this app and environment; give each its own name
+  mode: "observe",                                  // start here; "contain" stops a contained user's requests
+  consoleUrl: process.env.XTARWALL_CONSOLE_URL,
+  orgId: process.env.XTARWALL_ORG_ID,
+  tripKey: process.env.XTARWALL_TRIP_KEY,
+  identify: whoIs,
+  never: ({ userId }) => staffIds.has(userId),      // your staff and your allow list
+  file: "/var/lib/shop/contained.json",             // the list on this server, for a restart while the console is down
+});
+// a planted key: put it where only an intruder would look and give the guard its hash
+const decoys = createDecoyGuard({ canaries: [{ decoyId: "planted-key", sha256: await canarySha256(process.env.PLANTED_KEY) }] });
+const guard = createLiveGuard({ mode: "block", contain: true, decoys, trap: { identify: whoIs, onEvict: containment.caught } });
+
+app.use(yourSignIn);                                // 1. who is it
+app.use(containment.middleware());                  // 2. containment: after sign-in, before every route and body parser
+app.use(guard.express());                           // 3. the guard
+app.use("/orders", orders);                         // 4. your routes
+containment.checkOrder(app, { signIn: yourSignIn, before: ["/health"] }); // Express: is the order right?
+server.on("upgrade", containment.upgrade(yourUpgradeHandler, readUserFromUpgrade));   // websockets, if you have them
+```
+
+**Start in `observe`.** Nobody is contained. Live defense > Contained in the console lists who was caught, so you can see
+whether it is ever a real user. Then set `mode: "contain"`: an owner or admin chooses **Contain** for a caught user. With
+`automatic: true` a proven event contains the user by itself for `minutes` (60 by default). A runnable version is in
+[`examples/contain`](https://github.com/xtarwall/xdefend/tree/main/examples/contain).
+
+**Restarts.** Set `file` to a path your app can write to and never serves. It keeps the console's last signed list there: private
+tags and end times, no user ids, readable only by the user your app runs as. If the console cannot be reached when the app starts,
+whoever was contained stays contained. Without `file`, or when the file is missing, damaged, older than 24 hours or open to other
+users, the app says so and serves everybody until the console answers. Set `withoutList: "refuse"` to answer signed-in users with
+`503` in that case instead.
+
+How a real user stays safe:
+
+- `app` is part of the private tag. User 5 of your staging app is not user 5 of your production app, and the console shows which
+  app it was. Without `app` containment stays off and says so.
+- Identities only, never an IP address. Nobody is contained for sharing an office or a network with someone who was caught.
+- `never(identity)` must answer directly, not with a promise. It is asked before a containment starts and again on every request, with a numeric id both as a number and as
+  text. Whoever it names always gets through.
+- At most 20 containments an hour start by themselves. Past that the console lists who was caught (up to 100 an hour), tells
+  your owners by email and lets them contain by hand.
+- After a release, that user is not contained by itself again for 24 hours.
+- A release reaches each server within `pullSeconds` (5 by default), also while that server is still sending its records.
+
+What happens when something is wrong, in `contain` mode:
+
+| | Result |
+|---|---|
+| Console unreachable, slow or its answer is not signed | nobody new is contained; whoever is contained stays so until their time ends |
+| The app restarts while the console is unreachable | the list in `file` is used, also for somebody released since. Without a usable file the app serves everybody after `timeoutMs`, or refuses signed-in users with `withoutList: "refuse"` |
+| The organization is no longer on XDefeat | nobody new is contained; whoever is contained stays so until their time ends or you release them |
+| `app` not set, or `consoleUrl`, `orgId` and `tripKey` not set | off, said once; check `containment.enabled` at start-up |
+| Mounted before sign-in | nobody is contained; said by `onStatus` after the third signed-in request, and `checkOrder` throws at start on Express |
+| Containment or sign-in mounted under a path | only that path is covered; `checkOrder` throws at start on Express, also when it cannot tell |
+| `identify` throws or returns a promise | that request counts as signed out and goes to your app; `onError` or `onStatus` tells you |
+
+Know this before you rely on it:
+
+- It covers the routes mounted after it, on servers that run it. A route before it, another service or a direct database
+  connection is not covered. `checkOrder` throws for a route or router mounted earlier and names every other function mounted
+  earlier (a session, a security header). Check that none of them answers requests itself, then list them in `before`.
+- A contained user who signs out sees what any signed-out visitor sees. If they sign in with a different account, that account
+  is not contained. Return the `userId` so a new session of the same user is recognised.
+- A user is contained on all their devices. If a stolen session was caught, the real owner of the account is contained too: end
+  the session, reset the password and release them. Return only `sessionId` to contain one session.
+- `containment.upgrade` covers websockets your own `upgrade` listener handles. Your sign-in middleware does not run on those, so
+  its second argument must read the signed-in user from the raw request. A library that adds its own listener to the
+  server must be given the socket from inside `yourUpgradeHandler`.
+- Work your app already started for a request goes on after the connection is cut.
+- After you rotate the trip key, contained users are no longer recognised. Contain them again if you still need to.
+
+What leaves your server: your app name, a private tag of the user or session (print it with `containment.tag(userId)`), the kind of event, and
+for each stopped request the time, the method, a private tag of the path, the status and the size. Never the user id, the
+path, the query, the body, a header or the IP. Each server records up to 600 requests an hour for one contained user one by
+one and counts the rest in one line. A server that stops without `containment.close()` loses what it had not sent yet.
+
+`containment.check(req)` gives the decision without a response, for other frameworks. When it has a `status`, answer with that.
+
 ## Link this terminal's sign-in approval (`xdefend login`)
 
 `npx @xtarwall/xdefend-console login` (Python: `python -m xdefend_console login`, or the `xdefend` command of the

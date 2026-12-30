@@ -11,6 +11,7 @@ import { createServer as createHttpsServer } from "node:https";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createConsoleReporter, createDecoyReporter } from "../index.js";
 import { createOtlpLogExporter, createSyslogExporter, formatSyslog } from "../exporters.js";
 
 const EV = { type: "response", action: "identity_quarantine", method: "GET", path: "/admin-old", ip: "203.0.113.9", timestamp: 1767000000000, expires: 1767003600000, identity: { kind: "session", hash: "a".repeat(64), hash_key_id: "k1" }, body: "SECRET-BODY", headers: { cookie: "sid=SECRET" } };
@@ -580,4 +581,14 @@ test("Google SCC: an RSA key under 2048 bits is refused (same as the Python port
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 1024 });
   const sa = { client_email: "xd@proj.iam.gserviceaccount.com", private_key: privateKey.export({ type: "pkcs8", format: "pem" }) };
   assert.throws(() => createGoogleSccExporter({ source: "organizations/1/sources/2", serviceAccount: sa }), /at least 2048 bits/);
+});
+
+test("a callback of yours that returns a failing promise never ends the app: exporters and reporters", async (t) => {
+  const lost = [], on = (e) => lost.push(e); process.on("unhandledRejection", on); t.after(() => process.off("unhandledRejection", on));
+  const bad = async () => { throw new Error("down"); };
+  for (const name of ["onError", "describe", "severity", "fields"]) { const x = createOtlpLogExporter({ endpoint: "http://127.0.0.1:1/v1/logs", timeoutMs: 200, [name]: bad }); x.push(EV); await x.close(); }
+  const key = { orgId: "00000000-0000-4000-8000-000000000000", tripKey: "A".repeat(43), fetch: bad, onError: bad };
+  const r = createConsoleReporter({ ...key, consoleUrl: "https://console.invalid" }); r.attach({ apply() {}, onError() {} }); await r.pull();
+  await createDecoyReporter({ ...key, reportUrl: "https://console.invalid/api/decoy/trip", maxRetries: 0 }).trip?.({ decoyId: "a", source: "203.0.113.7" });
+  await new Promise((r2) => setTimeout(r2, 50)); assert.deepEqual(lost, []);
 });

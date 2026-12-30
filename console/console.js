@@ -47,6 +47,16 @@
 // It never contacts the attacker or anyone else: the only traffic is to the console URL you configure. The trip key
 // stays on your server: never ship it to a browser.
 
+/** what one of your functions returned: when it is a promise that fails, the failure goes to onFail and never ends the app. */
+export function quiet(v, onFail) {
+  if (typeof v?.then === "function") v.then(undefined, (e) => { if (onFail) safely(() => onFail(e)); });
+  return v;
+}
+/** call one of your functions. Whether it throws or returns a promise that fails, the app goes on. */
+export function safely(f, onFail) {
+  try { return quiet(f(), onFail); } catch (e) { if (onFail) safely(() => onFail(e)); return undefined; }
+}
+
 const enc = new TextEncoder();
 const hex = (buf) => Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
 function b64urlToBytes(s) {
@@ -119,7 +129,7 @@ const later = (ms) => new Promise((r) => { arm(ms, r); });
  *  (localhost, 127.0.0.1, [::1]) for development. The host is the one the WHATWG URL parser reads (look-alike names do
  *  not pass; a URL with user-info is refused). Throws a clear error at construction otherwise. */
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
-function requireSecureUrl(raw, who, field) {
+export function requireSecureUrl(raw, who, field) {
   let u;
   try { u = new URL(raw); } catch { throw new Error(`${who}: ${field} must be https://<your console> (not a valid URL)`); }
   if (u.username || u.password) throw new Error(`${who}: ${field} must not carry a user name or password (user@host)`);
@@ -158,7 +168,7 @@ export function createConsoleReporter(opts) {
   let sink = null;  // { apply, onError } from the guard this reporter is attached to
   // onError: the reporter's own, else the guard's; a throwing one is swallowed (fail open)
   const userOnError = typeof o.onError === "function" ? o.onError : null;
-  const onError = (e) => { const f = userOnError ?? sink?.onError; if (typeof f === "function") try { f(e); } catch { /* fail open */ } };
+  const onError = (e) => { const f = userOnError ?? sink?.onError; if (typeof f === "function") safely(() => f(e)); };
 
   let keyP = null;
   const key = () => (keyP ??= (async () => {
@@ -869,7 +879,7 @@ export function createDecoyReporter(opts) {
   const doFetch = typeof o.fetch === "function" ? o.fetch : (...a) => fetch(...a);
   const now = typeof o.now === "function" ? o.now : () => Date.now();
   const userOnError = typeof o.onError === "function" ? o.onError : null;
-  const onError = (e) => { if (userOnError) try { userOnError(e); } catch { /* fail open */ } };
+  const onError = (e) => { if (userOnError) safely(() => userOnError(e)); };
   const sleep = typeof o.sleep === "function" ? o.sleep : (ms) => new Promise((r) => setTimeout(r, ms));
   const timeoutMs = clamp(o.timeoutMs, 5000, 100, 30_000);
   const maxRetries = Math.max(0, Math.min(Number.isInteger(o.maxRetries) ? o.maxRetries : 4, 4));
