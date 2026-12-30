@@ -589,7 +589,15 @@ const asciiLower = (s) => s.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charC
 /** The negative-money QUERY detection, by parameter iteration (no regex, so no backtracking and no separator blind
  *  spot): for each parsed query param whose value is a negative number, split the key on '[' ']' '.', take the last
  *  non-empty non-numeric segment (the field name; array indices like items[0] are numeric and skipped), and fire when
- *  that whole segment (ASCII-lower) is a money field. Fires if ANY param qualifies, as the old query regex did. */
+ *  that whole segment (ASCII-lower) is a money field. Fires if ANY param qualifies, as the old query regex did.
+ *
+ *  Known limits (accepted, documented, not fixed):
+ *  1. A named (non-numeric) sub-field of a money key is read as the leaf, not the quantity, so a negative value there
+ *     does not fire. e.g. `seats[a]=-2` reads the segment `a`, which is not a money name — no match. (`seats[0]=-2`
+ *     and `seats=-2` do fire.) This keeps a filter operator like `price[gte]=-10` from firing, which matters more.
+ *  2. The negative-value test `^-\s*[0-9]` uses this runtime's whitespace class. The JS reference's `\s` treats a
+ *     no-break space (U+00A0), BOM (U+FEFF) and the like between the minus and the first digit as whitespace and fires;
+ *     a port whose `\s` is ASCII-only may miss `-<NBSP>5`. An ordinary space or tab is handled everywhere. */
 function moneyNegativeQueryHit(params) {
   for (const [k, v] of params) {
     if (v === null || !/^-\s*[0-9]/.test(v)) continue;
