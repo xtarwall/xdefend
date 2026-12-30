@@ -2,8 +2,10 @@ package com.xtarwall.xdefend;
 
 import com.google.re2j.Matcher;
 import com.google.re2j.Pattern;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -21,6 +23,7 @@ final class Rules {
 
     static final class Pats {
         Pattern sqliTautology, sqliUnionSelect, sqliStackedQuery, sqliTimeDelay, xssScriptOrJsUrl, bearerPrefix, jwtAlgNone,
+                storedScript, xssContentKey, xssNeverMarkupKey,
                 moneyNegativeBody, scannerUa, traversal, overlong, metadataNameText, metadataLiteral,
                 urlStart, authorityEnd, slashlessEnd, hostParseHint, nonAscii, portTail, wsRun, jsonEscape, ipToken, keyFile,
                 handler, backstop;
@@ -40,12 +43,16 @@ final class Rules {
     static final class Rule {
         final String id, family, title;
         final Predicate<Ctx> test;
+        /** soft (nullable): a REPORT-only hit that yields to any later rule and is never refused (reported in both
+         *  modes). Only xss.stored-script sets it (a content-field hit). */
+        final Predicate<Ctx> soft;
 
-        Rule(String id, String family, String title, Predicate<Ctx> test) {
+        Rule(String id, String family, String title, Predicate<Ctx> test, Predicate<Ctx> soft) {
             this.id = id;
             this.family = family;
             this.title = title;
             this.test = test;
+            this.soft = soft;
         }
     }
 
@@ -62,6 +69,9 @@ final class Rules {
         pat.sqliStackedQuery = compile("sqliStackedQuery", false);
         pat.sqliTimeDelay = compile("sqliTimeDelay", false);
         pat.xssScriptOrJsUrl = compile("xssScriptOrJsUrl", false);
+        pat.storedScript = compile("storedScript", false);
+        pat.xssContentKey = compile("xssContentKey", false);
+        pat.xssNeverMarkupKey = compile("xssNeverMarkupKey", false);
         pat.bearerPrefix = compile("bearerPrefix", false);
         pat.jwtAlgNone = compile("jwtAlgNone", false);
         pat.moneyNegativeBody = compile("moneyNegativeBody", false);
@@ -95,6 +105,7 @@ final class Rules {
         for (String s : Spec.strings(Spec.at("constants").get("dotSegmentOk"))) DOT_SEGMENT_OK.add(s);
         for (String s : Spec.strings(Spec.at("constants").get("moneyFields"))) MONEY_FIELDS.add(s);
         Map<String, Predicate<Ctx>> tests = tests();
+        Map<String, Predicate<Ctx>> softs = softs();
         List<Js.JsObject> rs = new ArrayList<>();
         for (Object o : Spec.list(Spec.ROOT.get("rules"))) rs.add(Spec.obj(o));
         rs.sort((a, b) -> Integer.compare(Spec.num(a.get("order")), Spec.num(b.get("order"))));
@@ -104,7 +115,7 @@ final class Rules {
             String id = Spec.str(r.get("id"));
             Predicate<Ctx> t = tests.get(id);
             if (t == null) missing.add(id);
-            else all.add(new Rule(id, Spec.str(r.get("family")), Spec.str(r.get("title")), t));
+            else all.add(new Rule(id, Spec.str(r.get("family")), Spec.str(r.get("title")), t, softs.get(id)));
         }
         if (!missing.isEmpty()) throw new IllegalStateException("xdefend: rules.json names rules this version does not implement: " + String.join(", ", missing));
         ALL = Collections.unmodifiableList(all);
@@ -504,11 +515,84 @@ final class Rules {
             for (String[] p : c.params) if (xssUnit(p[0]) || (p[1] != null && xssUnit(p[1]))) return true;
             return false;
         });
+        t.put("xss.stored-script", c -> storedScriptScan(c)[0]);
         t.put("authz.jwt-alg-none", Rules::jwtAlgNone);
         t.put("encoding.overlong", c -> c.malformed);
         t.put("money.negative-amount", c -> find(pat.moneyNegativeBody, c.body) || moneyNegativeQueryHit(c));
         t.put("probe.scanner-ua", c -> find(pat.scannerUa, c.header("user-agent")));
         return t;
+    }
+
+    /** the REPORT-only (report, never refuse) predicate per rule id; only xss.stored-script has one (a content-field hit) */
+    static Map<String, Predicate<Ctx>> softs() {
+        Map<String, Predicate<Ctx>> s = new HashMap<>();
+        s.put("xss.stored-script", Rules::storedScriptSoft);
+        return s;
+    }
+
+    // ---- the stored-XSS rule's key-aware body walk (rules.js storedScriptScan) ------------------------------------
+    /** a <script tag OR an inline event handler (the shared xssUnit tokenizer / backstop); NO javascript: branch. */
+    static boolean storedScriptSig(String s) {
+        return find(pat.storedScript, s) || xssUnit(s);
+    }
+
+    /** a content field (REPORT only, never refuse); checked FIRST so it wins when a key matches both classes. */
+    static boolean storedContentKey(String k) {
+        return find(pat.xssContentKey, k);
+    }
+
+    /** a never-markup field (REFUSE), only when NOT a content field. */
+    static boolean storedNeverMarkupKey(String k) {
+        return !storedContentKey(k) && find(pat.xssNeverMarkupKey, k);
+    }
+
+    /** walk a parsed body keeping each string's immediate object key (an array element inherits the nearest object key;
+     *  a keyless / top-level string has key null). Returns {fired, refuseKey}. Iterative. */
+    static boolean[] storedScriptWalk(Object root) {
+        boolean fired = false, refuse = false;
+        Deque<Object[]> stack = new ArrayDeque<>();
+        stack.push(new Object[] {root, null});
+        while (!stack.isEmpty()) {
+            Object[] f = stack.pop();
+            Object v = f[0];
+            String key = (String) f[1];
+            if (v instanceof String) {
+                if (storedScriptSig((String) v)) {
+                    fired = true;
+                    if (key != null && storedNeverMarkupKey(key)) refuse = true;
+                }
+            } else if (v instanceof List) {
+                List<Object> x = (List<Object>) v;
+                for (int i = x.size() - 1; i >= 0; i--) stack.push(new Object[] {x.get(i), key});
+            } else if (v instanceof Js.JsObject) {
+                Js.JsObject o = (Js.JsObject) v;
+                for (int i = 0; i < o.size(); i++) stack.push(new Object[] {o.vals.get(i), o.keys.get(i)});
+            }
+        }
+        return new boolean[] {fired, refuse};
+    }
+
+    /** a body the app parsed into a container (bodyObj) is walked whole; otherwise the body TEXT is JSON-parsed ONLY when
+     *  it was read whole (not truncated) — a cut or non-JSON body never fires. Returns {fired, refuseKey}. */
+    static boolean[] storedScriptScan(Ctx c) {
+        Object root = null;
+        if (c.bodyObj != null) {
+            root = c.bodyObj;
+        } else if (c.body != null && !c.body.isEmpty() && !c.truncated) {
+            try {
+                root = Js.jsonParse(c.body);
+            } catch (Js.NotJson e) {
+                root = null;
+            }
+        }
+        if (root == null) return new boolean[] {false, false};
+        return storedScriptWalk(root);
+    }
+
+    /** the hit is REPORT-only (a content field, not a never-markup key, and not an opted-in route). */
+    static boolean storedScriptSoft(Ctx c) {
+        boolean[] s = storedScriptScan(c);
+        return s[0] && !s[1] && !c.xssRefuseRoute;
     }
 
     /**
@@ -571,6 +655,8 @@ final class Rules {
         Object bodyObj; // a parsed JSON object or array, walked whole by the SSRF rule
         /** the body text was cut at maxBody, or could not be read as text at all (rules.js requestContext truncated) */
         boolean truncated;
+        /** the guard set this for a canonically-matched xss-stored-refuse route (a content hit refuses there) */
+        boolean xssRefuseRoute;
 
         String header(String name) {
             String v = headers.get(name);
@@ -674,7 +760,17 @@ final class Rules {
     }
 
     static Rule match(Ctx c, List<Rule> rules) {
-        for (Rule r : rules) if (r.test.test(c)) return r;
-        return null;
+        // a REPORT-only xss.stored-script content hit is remembered but YIELDS to any later hard match; it is the
+        // decision only when nothing after it matches (rules.js matchRules provisional soft).
+        Rule soft = null;
+        for (Rule r : rules) {
+            if (!r.test.test(c)) continue;
+            if (soft == null && r.soft != null && r.soft.test(c)) {
+                soft = r;
+                continue;
+            }
+            return r;
+        }
+        return soft;
     }
 }

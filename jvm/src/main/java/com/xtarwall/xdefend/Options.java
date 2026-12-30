@@ -15,6 +15,8 @@ public final class Options {
     Mode mode = Mode.OBSERVE;
     boolean allowBlock = true;
     final List<String> disable = new ArrayList<>();
+    /** xss.stored-script per-route opt-in: request paths (each starting with "/") where a content hit may refuse too */
+    final List<String> xssStoredRefuseRoutes = new ArrayList<>();
     DecoyGuard decoys;
     Double blockSeconds;
     boolean rateLimitOff;
@@ -55,6 +57,14 @@ public final class Options {
 
     /** Rule ids that are switched off (also "body.too-large", "body.encoding", "body.uninspectable"). */
     public Options disable(String... ids) { disable.addAll(Arrays.asList(ids)); return this; }
+
+    public Options xssStoredRefuseRoutes(String... paths) {
+        for (String p : paths) {
+            if (p == null || !p.startsWith("/")) throw new IllegalArgumentException("live guard: xssStoredRefuseRoutes must be request paths starting with \"/\"");
+        }
+        xssStoredRefuseRoutes.addAll(Arrays.asList(paths));
+        return this;
+    }
 
     /** Your decoy routes and canary keys: a touch answers 404 / 401 and, in block mode, blocks the source. */
     public Options decoys(DecoyGuard d) { decoys = d; return this; }
