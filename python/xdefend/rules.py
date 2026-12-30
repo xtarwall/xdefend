@@ -1111,9 +1111,9 @@ _ALL_DIGITS = re.compile(r"[0-9]+\Z")  # ASCII digits only (array index), like t
 # the portable whitespace class (scripts/export-rules.mjs JS_WS): matches JS \s EXACTLY, so the value tests catch a
 # no-break space between the minus and the digit in every port (F6), never Python's extra \s members (e.g. U+0085).
 _MWS = "[\t\n\x0b\x0c\r \xa0  -     　﻿]"
-_MONEY_NEG_PREFIX = re.compile(r"^-" + _MWS + r"*[0-9]")                                     # ORIGINAL: begins negative
-_MONEY_NEG_WHOLE = re.compile(r"^-" + _MWS + r"*[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?" + _MWS + r"*\Z")  # NEW: whole number
-_MONEY_NEG_ONE = re.compile(r"^-" + _MWS + r"*0*1(?:\.0+)?" + _MWS + r"*\Z")                 # exactly -1 (a bound)
+_MONEY_NEG_PREFIX = re.compile(r"^-" + _MWS + r"*[0-9]")      # ORIGINAL: begins with a negative number
+_MONEY_NEG_NEW = re.compile(r"^" + _MWS + r"*-[0-9]")         # NEW: a '-' immediately followed by a digit ("-5x" fires)
+_MONEY_NEG_ONE = re.compile(r"^-" + _MWS + r"*0*1(?:\.0+)?" + _MWS + r"*\Z")  # exactly -1 (a bound)
 
 
 def _ascii_lower(s):
@@ -1145,7 +1145,7 @@ def _money_neg_query(c):
         name = _ascii_lower(leaf)
         if name not in _MONEY_FIELDS:
             continue
-        test = _MONEY_NEG_WHOLE if name in _NEW_MONEY else _MONEY_NEG_PREFIX
+        test = _MONEY_NEG_NEW if name in _NEW_MONEY else _MONEY_NEG_PREFIX
         if not test.match(v):
             continue
         parent = None  # the nearest NON-EMPTY segment before the leaf (a numeric index counts: not a bound)

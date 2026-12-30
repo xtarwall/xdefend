@@ -882,7 +882,7 @@ module XDefend
             c = ctx_for(one.merge("body" => v), true, true)
             r = Rules.match_rules(c, rules)
             next unless r
-            s = !r.soft.nil? && r.soft.call(c)
+            s = r.respond_to?(:soft) && !r.soft.nil? && r.soft.call(c)
             return [r, false] unless s
             soft ||= [r, true]
           end
@@ -891,7 +891,7 @@ module XDefend
           c = ctx_for(one, ib)
           r = Rules.match_rules(c, rules)
           if r
-            s = !r.soft.nil? && r.soft.call(c)
+            s = r.respond_to?(:soft) && !r.soft.nil? && r.soft.call(c)
             return [r, false] unless s
             soft ||= [r, true]
           end

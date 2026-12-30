@@ -55,8 +55,8 @@ class GuardMissesViewsTest < Minitest::Test
     40.times do |i|
       threads << Thread.new do
         d = g.decide({ "method" => "POST", "url" => "/x", "headers" => {}, "ip" => "198.#{i % 200 + 1}.100.1",
-                       "views" => [{ "name" => "<script>x</script>" }] })
-        leaks << "refusal leaked: #{d['rule']}" unless d["respond"] && d["respond"]["status"] == 403 && d["rule"] == "xss.stored-script"
+                       "views" => [{ "u" => "http://169.254.169.254/latest/meta-data/" }] })
+        leaks << "refusal leaked: #{d['rule']}" unless d["respond"] && d["respond"]["status"] == 403 && d["rule"] == "ssrf.metadata-host"
       end
       threads << Thread.new do
         d = g.decide({ "method" => "POST", "url" => "/x", "headers" => {}, "ip" => "198.#{i % 200 + 1}.100.2",
@@ -66,5 +66,16 @@ class GuardMissesViewsTest < Minitest::Test
     end
     threads.each(&:join)
     assert leaks.empty?, (leaks.empty? ? "" : leaks.pop)
+  end
+
+  # F3: a customer rule object given through `rules:` that does NOT define `soft` must be treated as a HARD rule (refuse,
+  # fail CLOSED) when it matches, never raise a NoMethodError that fails the decision OPEN.
+  def test_customer_rule_without_soft_fails_closed
+    nosoft = Struct.new(:id, :family, :title, :test).new("test.nosoft", "test", "always matches", ->(_c) { true })
+    refute nosoft.respond_to?(:soft), "test premise: the rule has no soft method"
+    g = XDefend::Guard.new(mode: "block", hints: false, rules: [nosoft])
+    d = g.decide({ "method" => "GET", "url" => "/anything", "headers" => {}, "ip" => "203.0.113.9" })
+    assert d["respond"] && d["respond"]["status"] == 403, "a rule with no soft must refuse (fail closed), got #{d['respond'].inspect}"
+    assert_equal "test.nosoft", d["rule"]
   end
 end

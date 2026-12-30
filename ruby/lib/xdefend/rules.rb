@@ -1059,8 +1059,9 @@ module XDefend
     # the hit is REPORT-only (a content field, not a never-markup key, and not an opted-in route): it yields to any later
     # hard rule and is never refused.
     def self.stored_script_soft(c)
-      fired, refuse = stored_script_scan(c)
-      fired && !refuse && c.xss_refuse_route != true
+      # report-only by DEFAULT for every key (a title/name may mention <script>); refusing is the per-route opt-in only.
+      fired, = stored_script_scan(c)
+      fired && c.xss_refuse_route != true
     end
 
     def self.ssrf_units(c)
@@ -1331,20 +1332,59 @@ module XDefend
     # the field names a web app only ever sends non-negative (money and counts); read whole and ASCII-lower. BOTH the
     # body and the query detection use it, so they cannot drift.
     MONEY_FIELDS = C["moneyFields"].to_h { |x| [x, true] }.freeze
+    NEW_MONEY = C["newMoneyFields"].to_h { |x| [x, true] }.freeze
+    MONEY_BOUND_PARENTS = C["moneyBoundParents"].to_h { |x| [x, true] }.freeze
+    MONEY_ORDER_SORTABLE = C["moneyOrderSortable"].to_h { |x| [x, true] }.freeze
     MONEY_SEG = /[\[\].]/.freeze
-    NEG_VALUE = /\A-\s*[0-9]/.freeze
     ALL_DIGITS = /\A[0-9]+\z/.freeze
+    # the portable whitespace class (scripts/export-rules.mjs JS_WS): matches JS \s EXACTLY, so the value tests catch a
+    # no-break space between the minus and the digit (Ruby's own \s is ASCII only and would miss it — F6).
+    MWS = '[\t\n\v\f\r    -     　﻿]'
+    MONEY_NEG_PREFIX = Regexp.new('\A-' + MWS + '*[0-9]').freeze                 # ORIGINAL: begins with a negative number
+    MONEY_NEG_NEW = Regexp.new('\A' + MWS + '*-[0-9]').freeze                    # NEW: a '-' immediately followed by a digit
+    MONEY_NEG_ONE = Regexp.new('\A-' + MWS + '*0*1(?:\.0+)?' + MWS + '*\z').freeze                            # exactly -1
 
-    # the negative-money QUERY detection by parameter iteration (no regex over the key, so no backtracking and no
-    # separator blind spot): for each query param whose value is a negative number, split the key on '[' ']' '.', take
-    # the last non-empty non-numeric segment (array indices like items[0] are numeric, skipped), and fire when that
-    # whole segment (ASCII-lower) is a money field. Fires if ANY param qualifies.
+    # the negative-money QUERY detection by parameter iteration (no backtracking, no separator blind spot). The LEAF is
+    # the last non-empty non-numeric key segment; the DIRECT parent is the nearest non-empty segment before it. Fire
+    # when the leaf (ASCII-lower) is a money field AND its value passes that name's test (NEW: the whole value is a
+    # negative number; ORIGINAL: it begins with one) — UNLESS the leaf is directly under a NAMED sort/filter/range bound
+    # parent (for 'order' only a sortable leaf at value -1). A numeric index before the leaf is a real quantity and FIRES.
     def self.money_neg_query(c)
       c.params.any? do |k, v|
-        next false if v.nil? || !NEG_VALUE.match?(v)
+        next false if v.nil?
 
-        seg = k.split(MONEY_SEG).reverse.find { |s| !s.empty? && !ALL_DIGITS.match?(s) }
-        !seg.nil? && MONEY_FIELDS.key?(seg.downcase(:ascii))
+        segs = k.split(MONEY_SEG, -1)
+        leaf_idx = nil
+        (segs.length - 1).downto(0) do |i|
+          s = segs[i]
+          next if s.empty? || ALL_DIGITS.match?(s)
+
+          leaf_idx = i
+          break
+        end
+        next false if leaf_idx.nil?
+
+        name = segs[leaf_idx].downcase(:ascii)
+        next false unless MONEY_FIELDS.key?(name)
+
+        test = NEW_MONEY.key?(name) ? MONEY_NEG_NEW : MONEY_NEG_PREFIX
+        next false unless test.match?(v)
+
+        parent = nil
+        (leaf_idx - 1).downto(0) do |i|
+          next if segs[i].empty?
+
+          parent = segs[i]
+          break
+        end
+        if !parent.nil? && !ALL_DIGITS.match?(parent)
+          pl = parent.downcase(:ascii)
+          if MONEY_BOUND_PARENTS.key?(pl)
+            next false if pl != "order" # a sort/filter/range bound
+            next false if MONEY_ORDER_SORTABLE.key?(name) && MONEY_NEG_ONE.match?(v) # order[price]=-1 is a sort direction
+          end
+        end
+        true
       end
     end
 
@@ -1365,7 +1405,7 @@ module XDefend
       "xss.stored-script" => ->(c) { stored_script_scan(c)[0] },
       "authz.jwt-alg-none" => ->(c) { jwt_alg_none(c) },
       "encoding.overlong" => ->(c) { c.malformed },
-      "money.negative-amount" => ->(c) { P["moneyNegativeBody"].match?(c.body) || money_neg_query(c) },
+      "money.negative-amount" => ->(c) { P["moneyNegativeBody"].match?(c.body) || P["moneyNegativeBodyStrict"].match?(c.body) || money_neg_query(c) },
       "probe.scanner-ua" => ->(c) { P["scannerUa"].match?(c.header("user-agent")) }
     }.freeze
 
@@ -1490,7 +1530,9 @@ module XDefend
       soft = nil
       (rules || RULES).each do |r|
         next unless r.test.call(ctx)
-        if soft.nil? && !r.soft.nil? && r.soft.call(ctx)
+        # a customer rule given through `rules:` may not define `soft`; respond_to? guards the NoMethodError so a
+        # missing `soft` is treated as a HARD match (fail CLOSED), never a pass-through (F3).
+        if soft.nil? && r.respond_to?(:soft) && !r.soft.nil? && r.soft.call(ctx)
           soft = r
           next
         end

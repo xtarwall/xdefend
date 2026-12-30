@@ -191,6 +191,8 @@ export const FIXTURES                                               = {
       // may be a scalar, a quoted number, an exponent or an array element that is itself a number
       { url: "/api/order", method: "POST", body: { order: { charges: { tip: -3 } } } }, { url: "/api/bulk", method: "POST", body: { lines: [{ ok: 1 }, { quantity: -2 }] } },
       { url: "/api/pay", method: "POST", body: { quantity: -1e2 } }, { url: "/api/venue", method: "POST", body: { seats: ["0", "-5"] } }, { url: "/api/order", method: "POST", body: { tip: -1e2 } },
+      // a NEW name whose value an app casts to a negative (a '-' then a digit, any trailing text): "-5x", "-10 off"
+      { url: "/api/order", method: "POST", body: { tip: "-5x" } }, { url: "/api/order", method: "POST", body: { gratuity: "-10 off" } }, { url: "/api/order?tip=-5abc" }, { url: "/api/pay?amount=-5xyz" },
       // the query form: a bare money quantity key, an array append (seats[]) or an array element (seats[0]); a money
       // leaf under an ARRAY INDEX or an ordinary object key is still a quantity and FIRES (items[0][quantity], cart[items][price])
       { url: "/api/order/tip?tip=-5" }, { url: "/api/seats?seats[]=-2" }, { url: "/api/seats?seats[0]=-2" },
@@ -211,9 +213,9 @@ export const FIXTURES                                               = {
       { url: "/api/products?filter[total]=-5" }, { url: "/api/products?min.price=-1" }, { url: "/api/products?max.price=-1" },
       { url: "/api/products?range[price]=-5" }, { url: "/api/products?sort.price=-1" }, { url: "/api/search?price[gte]=-10" },
       { url: "/api/search?price[lte]=-1" }, { url: "/api/order?order[amount]=-1" },
-      // a NEW money name (tip, gratuity, seat count) in free text is not a quantity: the whole value must be a number
-      { url: "/api/notes", method: "POST", body: { tip: "- 1 cup flour, then stir" } }, { url: "/api/notes", method: "POST", body: { gratuity: "-2 stars, avoid" } },
-      { url: "/api/order?tip=-5%20off" },
+      // a NEW money name in prose with a SPACE after the minus is not a negative (an app casts "- 1 cup" to 0): no fire
+      { url: "/api/notes", method: "POST", body: { tip: "- 1 cup flour, then stir" } }, { url: "/api/notes", method: "POST", body: { gratuity: "- 2 stars, avoid" } },
+      { url: "/api/notes", method: "POST", body: { seats: "- 3 left after the rush" } }, { url: "/api/order?tip=-%205%20off" }, { url: "/api/order?gratuity=-free" },
       // a pathological key ('[tip' repeated to near the query cap) decides in linear time and does not fire (its top
       // segment is not a bare money name): the parameter-iteration query read has no backtracking
       { url: "/api/cart?" + "[tip".repeat(2000) + "x=-5" }],

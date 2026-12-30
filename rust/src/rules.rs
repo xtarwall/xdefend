@@ -91,9 +91,10 @@ fn money_neg_prefix() -> &'static regex::Regex {
     static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     R.get_or_init(|| money_re(&["^-", MONEY_WS, "*[0-9]"]))
 }
-fn money_neg_whole() -> &'static regex::Regex {
+fn money_neg_new() -> &'static regex::Regex {
+    // NEW name: a '-' immediately followed by a digit (an app casts "-5x" to a negative, so it fires)
     static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    R.get_or_init(|| money_re(&["^-", MONEY_WS, "*[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?", MONEY_WS, "*$"]))
+    R.get_or_init(|| money_re(&["^", MONEY_WS, "*-[0-9]"]))
 }
 fn money_neg_one() -> &'static regex::Regex {
     static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
@@ -143,7 +144,7 @@ fn money_neg_query(c: &Ctx) -> bool {
         if !fields.contains(&name) {
             continue;
         }
-        let test = if new_money_set().contains(&name) { money_neg_whole() } else { money_neg_prefix() };
+        let test = if new_money_set().contains(&name) { money_neg_new() } else { money_neg_prefix() };
         if !test.is_match(v) {
             continue;
         }

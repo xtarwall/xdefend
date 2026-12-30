@@ -175,12 +175,12 @@ const EDGE = [
   { url: "/api/products?min.price=-1" }, { url: "/api/products?max.price=-1" }, { url: "/api/products?range[price]=-5" },
   { url: "/api/products?sort.price=-1" }, { url: "/api/products?order[amount]=-1" }, { url: "/api/search?price[gte]=-10" },
   { url: "/api/search?price[lte]=-1&price[gte]=-100" }, { url: "/api/products?filter[gratuity]=-5" }, { url: "/api/list?sort[seats]=-1" },
-  // (C) a NEW money name (tip, gratuity, seat count) carrying ordinary prose, not a number: never fires.
+  // (C) a NEW money name carrying prose with a SPACE after the minus is not a negative (an app casts it to 0): no fire.
   { url: "/api/recipes", method: "POST", body: { tip: "- 1 cup flour, then stir" } },
-  { url: "/api/recipes", method: "POST", body: { tip: "-10 degrees is fine for storage" } },
-  { url: "/api/reviews", method: "POST", body: { gratuity: "-2 stars, would not tip" } },
-  { url: "/api/venue", method: "POST", body: { seats: "-3 left after the rush" } },
-  { url: "/api/order?tip=-5%20off%20today" }, { url: "/api/order?gratuity=-free" },
+  { url: "/api/recipes", method: "POST", body: { tip: "- 10 degrees is fine for storage" } },
+  { url: "/api/reviews", method: "POST", body: { gratuity: "- 2 stars, would not tip" } },
+  { url: "/api/venue", method: "POST", body: { seats: "- 3 left after the rush" } },
+  { url: "/api/order?tip=-%205%20off%20today" }, { url: "/api/order?gratuity=-free" },
 ];
 
 function infoOf(r, i) { return { method: r.method ?? "GET", url: r.url, headers: r.headers ?? {}, body: r.body, ip: r.ip ?? `198.51.100.${(i % 250) + 1}` }; }

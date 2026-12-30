@@ -1183,8 +1183,10 @@ final class Rules
     // the portable whitespace class (scripts/export-rules.mjs JS_WS): matches JS \s EXACTLY (PHP PCRE \s is ASCII only
     // and would miss a no-break space — F6). /u so \x{...} is a codepoint; \z is end-of-subject, like JS `$` without m.
     private const MONEY_WS = '[\t\n\x0b\f\r \x{00a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}\x{feff}]';
-    private const MONEY_NEG_PREFIX = '~^-' . self::MONEY_WS . '*[0-9]~u';
-    private const MONEY_NEG_WHOLE = '~^-' . self::MONEY_WS . '*[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?' . self::MONEY_WS . '*\z~u';
+    private const MONEY_NEG_PREFIX = '~^-' . self::MONEY_WS . '*[0-9]~u'; // ORIGINAL: begins with a negative number
+    // NEW: a '-' immediately followed by a digit. PHP casts "-5x"/"-10 off" to a NEGATIVE number (intval), so they fire;
+    // only prose with a space after the minus ("- 1 cup flour") is not a negative and does not fire.
+    private const MONEY_NEG_NEW = '~^' . self::MONEY_WS . '*-[0-9]~u';
     private const MONEY_NEG_ONE = '~^-' . self::MONEY_WS . '*0*1(?:\.0+)?' . self::MONEY_WS . '*\z~u';
 
     /**
@@ -1241,7 +1243,7 @@ final class Rules
         if (!in_array($name, self::$C['moneyFields'], true)) {
             return false;
         }
-        $test = in_array($name, self::$C['newMoneyFields'], true) ? self::MONEY_NEG_WHOLE : self::MONEY_NEG_PREFIX;
+        $test = in_array($name, self::$C['newMoneyFields'], true) ? self::MONEY_NEG_NEW : self::MONEY_NEG_PREFIX;
         if (preg_match($test, $v) !== 1) {
             return false;
         }

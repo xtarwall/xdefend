@@ -30,11 +30,11 @@ const SAFE_BODIES = [
   // content fields legitimately carry markup
   { body_html: "<p>See <code>&lt;script&gt;</code></p><script>init()</script>" },
   { content: "Paste this: <img src=x onerror=alert(1)> to test your filter" },
-  // (C) a NEW money name carrying prose, not a number
+  // (C) a NEW money name carrying prose with a SPACE after the minus (an app casts it to 0, not a negative)
   { tip: "- 1 cup flour, then stir" },
-  { tip: "-10 degrees is fine for storage" },
-  { gratuity: "-2 stars, would not tip" },
-  { seats: "-3 left after the rush" },
+  { tip: "- 10 degrees is fine for storage" },
+  { gratuity: "- 2 stars, would not tip" },
+  { seats: "- 3 left after the rush" },
 ];
 // (B) Mongo-style list/shop queries: a money name under sort/order/filter/min/max/range, a negative bound.
 const SAFE_QUERIES = [
@@ -42,7 +42,7 @@ const SAFE_QUERIES = [
   "/api/products?filter[total]=-5", "/api/products?min.price=-1", "/api/products?max.price=-1",
   "/api/products?range[price]=-5", "/api/products?sort.price=-1", "/api/search?price[gte]=-10",
   "/api/search?price[lte]=-1&price[gte]=-100", "/api/products?order[amount]=-1", "/api/list?sort[seats]=-1",
-  "/api/order?tip=-5%20off%20today", "/api/order?gratuity=-free",
+  "/api/order?tip=-%205%20off%20today", "/api/order?gratuity=-free",
 ];
 // MUST still 403: the FP fix must NOT gut the rule. A real negative-quantity attack under an array index or an ordinary
 // object key still fires, and an order total other than -1 (not a sort direction) still fires.
@@ -51,10 +51,13 @@ const MUST_FIRE_QUERIES = [
   "/api/order?order[total]=-5", "/api/order?order[tip]=-5", "/api/pay?amount=-5", "/api/order?tip=-5", "/api/seats?seats[0]=-2",
   // 'order' never shields a quantity: an index before the leaf, or a non-sortable leaf, is a real attack
   "/api/order?order[0][quantity]=-1", "/api/order?order[quantity]=-1", "/api/order?order[seats]=-1",
+  // a value an app casts to a negative (a '-' then a digit, any trailing text) still fires
+  "/api/order?tip=-5x", "/api/pay?amount=-5abc",
 ];
 const MUST_FIRE_BODIES = [
   { amount: -5 }, { tip: -5 }, { tip: "-5" }, { seats: -3 }, { gratuity: -10 }, { quantity: -1e2 }, { tip: -1e2 },
   { seats: ["0", "-5"] }, { tip: [1, -5] }, { order: { charges: { tip: -3 } } },
+  { tip: "-5x" }, { gratuity: "-10 off" }, { tip: "-10 degrees" },
 ];
 
 test("FP=0: no reviewer safe input is REFUSED in block mode (bodies + queries)", async () => {
@@ -89,11 +92,11 @@ test("the FP fix does NOT gut the rule: real negative-money attacks still 403 (b
 test("no ReDoS: the strict new-name body check is linear on a pathological value (50k spaces, scalar and array)", async () => {
   const run = async (body) => { const g = createLiveGuard({ mode: "block", hints: false }); const t = Date.now(); await g.decide({ method: "POST", url: "/api/x", headers: {}, ip: "203.0.113.9", body }); return Date.now() - t; };
   const pad = " ".repeat(50000);
-  const scalar = `{"tip":"-1${pad}x"}`;       // a quoted value that STARTS like a number then is not one
-  const arr = `{"seats":["-1${pad}x","ok"]}`; // same inside an array element
+  const scalar = `{"tip":"- 1${pad}x"}`;       // a space after the minus (prose): not a negative, must not fire
+  const arr = `{"seats":["- 1${pad}x","ok"]}`; // same inside an array element
   assert.ok(await run(scalar) < 300, "scalar pathological value decides fast (no catastrophic backtracking)");
   assert.ok(await run(arr) < 300, "array pathological value decides fast");
-  // and neither of those pathological values FIRES (they are not whole numbers)
+  // and neither of those pathological values FIRES (a space follows the minus, so not a negative)
   const g = createLiveGuard({ mode: "block", hints: false });
   assert.equal((await g.decide({ method: "POST", url: "/api/x", headers: {}, ip: "203.0.113.9", body: scalar })).respond, null);
 });
