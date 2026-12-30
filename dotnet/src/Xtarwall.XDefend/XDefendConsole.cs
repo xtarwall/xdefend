@@ -68,7 +68,6 @@ public sealed partial class XDefend
     internal readonly bool slamOn, slamCase;
     /// <summary>the xss-stored-refuse routes canonicalised with the slam case fold (null = none configured)</summary>
     internal readonly HashSet<string> xssRefuseRoutesCanon;
-    private RulesT.Ctx lastMatchCtx; // the context the last matchBody match came from (for the stored-XSS report-only re-check)
     private volatile ConsoleState cstate = ConsoleState.EMPTY;
     private readonly object applyLock = new object(); // serialises answers (each one replaces the state built from the last)
     private readonly HashSet<string> slamSeen = new HashSet<string>(StringComparer.Ordinal);   // under sync
@@ -407,23 +406,21 @@ public sealed partial class XDefend
         return c;
     }
 
-    private RulesT.Rule matchBody(Info info, BodyViews bv, List<RulesT.Rule> rs)
+    // Returns the matched rule and whether it is a REPORT-only (soft) content hit in the context it matched on. The
+    // per-request context stays LOCAL (never an instance field: the guard is shared across threads; a field would race
+    // one request's verdict onto another's).
+    private static (RulesT.Rule rule, bool soft)? hit(RulesT.Rule r, RulesT.Ctx c)
+        => r == null ? ((RulesT.Rule, bool)?)null : (r, r.soft != null && r.soft(c));
+
+    private (RulesT.Rule rule, bool soft)? matchBody(Info info, BodyViews bv, List<RulesT.Rule> rs)
     {
-        lastMatchCtx = null;
         if (bv == null)
         {
             RulesT.Ctx c0 = ctxFor(info, inspectBody && !(info.body is BodyViews));
-            RulesT.Rule r0 = RulesT.match(c0, rs);
-            if (r0 != null) lastMatchCtx = c0;
-            return r0;
+            return hit(RulesT.match(c0, rs), c0);
         }
         RulesT.Ctx c = ctxFor(info, false);
-        if (bv.views.Count == 0)
-        {
-            RulesT.Rule r1 = RulesT.match(c, rs);
-            if (r1 != null) lastMatchCtx = c;
-            return r1;
-        }
+        if (bv.views.Count == 0) return hit(RulesT.match(c, rs), c);
         foreach (object v in bv.views)
         {
             if (v is string sv)
@@ -436,8 +433,8 @@ public sealed partial class XDefend
                 c.body = Js.jsonStringify(v);
                 c.bodyObj = v;
             }
-            RulesT.Rule r = RulesT.match(c, rs);
-            if (r != null) { lastMatchCtx = c; return r; }
+            var m = hit(RulesT.match(c, rs), c);
+            if (m != null) return m;
         }
         return null;
     }
@@ -500,14 +497,14 @@ public sealed partial class XDefend
         if (slamBody && inspectBody && failClosedUnknownLength && UnknownLength(info)) bodyCut = true;
         RulesT.Rule r = null;
         bool forced = false;
+        bool reportOnly = false;
         // a REPORT-only xss.stored-script content hit in a slam / rising (forced) pass is PROVISIONAL and non-suppressing:
-        // reset it so the full pass (which includes xss.stored-script and any later hard rule) decides. A content field
-        // is never refused, even under a slam / rising rule. Only a HARD forced match sets forced.
+        // it is ignored here so the full pass (which includes xss.stored-script and any later hard rule) decides. A
+        // content field is never refused, even under a slam / rising rule. Only a HARD forced match sets forced.
         if (!blocking && forcedRules.Count != 0)
         {
-            r = matchBody(info, bvw, forcedRules);
-            if (r != null && r.soft != null && lastMatchCtx != null && r.soft(lastMatchCtx)) r = null;
-            else forced = r != null;
+            var m = matchBody(info, bvw, forcedRules);
+            if (m != null && !m.Value.soft) { r = m.Value.rule; forced = true; }
         }
         // RISING block rules (W13U-x5): tried first, as a slammed rule is, so an earlier rule's observe-only match never
         // hides them; they block in observe mode too (an org's allow-block choice), never with AllowBlock false
@@ -518,15 +515,15 @@ public sealed partial class XDefend
             foreach (RulesT.Rule x in rules) if (risingBlock.Contains(x.id)) rr.Add(x);
             if (rr.Count != 0)
             {
-                r = matchBody(info, bvw, rr);
-                if (r != null && r.soft != null && lastMatchCtx != null && r.soft(lastMatchCtx)) r = null;
-                else forced = r != null;
+                var m = matchBody(info, bvw, rr);
+                if (m != null && !m.Value.soft) { r = m.Value.rule; forced = true; }
             }
         }
         if (r == null)
         {
-            r = matchBody(info, bvw, active);
-            if (r == null && isViews && bvw.uninspectable && uninspectOn)
+            var m = matchBody(info, bvw, active);
+            if (m != null) { r = m.Value.rule; reportOnly = m.Value.soft; }
+            else if (isViews && bvw.uninspectable && uninspectOn)
             {
                 r = UNINSPECTABLE_RULE; // after every rule: a body read the wrong way
                 forced = forcedBody;    // a slammed body-reading rule refuses it in observe mode too
@@ -540,9 +537,8 @@ public sealed partial class XDefend
             return new Decision(BLOCKED, UNSCANNED, false, forcedBody);
         }
         if (r == null) return forcedBody ? new Decision(null, null, false, true) : Decision.PASS;
-        // a REPORT-only match (xss.stored-script on a content field): reported in BOTH modes, never a 403. Only true when
-        // r is the provisional soft match (no hard rule matched); read r.soft defensively (a synthetic rule never fires it).
-        bool reportOnly = r.soft != null && lastMatchCtx != null && r.soft(lastMatchCtx);
+        // reportOnly was computed from the full-pass match above (on the context it matched on, kept LOCAL): true only
+        // when r is the provisional soft (content-field) match, which never came from a forced pass.
         bool uninspectableHit = isViews && bvw.uninspectable && uninspectOn;
         // an observe-only match of another rule never skips the body refusal a slammed body-reading rule forces. A
         // REPORT-only decision must not suppress it either: a cut body in ANY mode, and an unread body in block / forced

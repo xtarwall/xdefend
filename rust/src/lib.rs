@@ -747,7 +747,7 @@ impl XDefend {
         let max_sources = clamp_int(o.max_sources, g.max_sources);
         let (slam_on, slam_case) = o.trap.as_ref().map_or((false, false), |t| (t.slam, t.case_sensitive_paths));
         // xss.stored-script per-route opt-in, canonicalised with the SAME helper and case fold the slam gate uses, so a
-        // trailing / duplicate slash, dot segment, ';params' or (default) case cannot slip it (review 22:31 #3)
+        // trailing / duplicate slash, dot segment, ';params' or (default) case cannot slip it
         let xss_refuse_routes_canon: Option<HashSet<String>> = if o.xss_stored_refuse_routes.is_empty() {
             None
         } else {
@@ -1718,7 +1718,7 @@ fn uninspectable_rule() -> &'static Rule {
         family: "evasion".into(),
         title: "a body the guard cannot read the way the app would (a charset that reads two ways or that this port cannot decode, a multipart body the frameworks read differently)".into(),
         test: |_| false,
-        soft: None, // a synthetic refusal is never a report-only content hit; present so r.soft is read without panic (review 22:43)
+        soft: None, // a synthetic refusal is never a report-only content hit; present so r.soft is read without panic
     })
 }
 

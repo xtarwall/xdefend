@@ -2,12 +2,12 @@
 
 declare(strict_types=1);
 
-// PHP-ONLY (money.negative-amount, review 22:23 #2 / 22:28): php_register_variable normalises an incoming variable's
+// PHP-ONLY (money.negative-amount): php_register_variable normalises an incoming variable's
 // BASE name (before the first '[') — leading spaces stripped, ' ' and '.' turned into '_' — so a real PHP app sees
 // "seat.count", "+tip" and "unit+price" as seat_count / tip / unit_price. The query detection normalises the base the
 // same way and then runs the same segment walk, so a flat money name under a signed value still fires while a bracketed
 // FILTER (price[gte]=-10) and a signed-delta name (tip_adjustment) do not. The JS oracle does NOT normalise keys, so
-// this case is PHP-local and is marked N/A for the other ports in the PR.
+// this case is PHP-local and is marked N/A for the other ports (they share the test fixture but skip it).
 use XDefend\XDefend;
 
 function mkn_fires(string $url): bool

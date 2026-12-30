@@ -151,7 +151,15 @@ public final class XDefend {
     final boolean slamOn, slamCase;
     /** the xss-stored-refuse routes canonicalised with the slam case fold (null = none configured) */
     final Set<String> xssRefuseRoutesCanon;
-    private Rules.Ctx lastMatchCtx; // the context the last matchBody match came from (for the stored-XSS report-only re-check)
+
+    /** a matched rule and whether it is a REPORT-only (soft) content hit in the context it matched on. Returned from
+     *  matchBody so the per-request context stays LOCAL to decide() — never an instance field (the guard is shared
+     *  across threads; a field would race one request's verdict onto another's). */
+    private static final class Match {
+        final Rules.Rule rule;
+        final boolean soft;
+        Match(Rules.Rule rule, boolean soft) { this.rule = rule; this.soft = soft; }
+    }
     private volatile Console.State cstate = Console.State.EMPTY;
     private final Object applyLock = new Object(); // serialises answers (each one replaces the state built from the last)
     private final Set<String> slamSeen = new HashSet<>();   // under this
@@ -260,7 +268,7 @@ public final class XDefend {
         trip = Tripwire.parse(this, o);
         slamOn = o.trap != null && o.trap.slam;
         slamCase = o.trap != null && o.trap.caseSensitivePaths;
-        // canonicalise the xss-stored-refuse routes with the SAME helper and case fold the slam gate uses (review 22:31 #3)
+        // canonicalise the xss-stored-refuse routes with the SAME helper and case fold the slam gate uses
         if (o.xssStoredRefuseRoutes.isEmpty()) {
             xssRefuseRoutesCanon = null;
         } else {
@@ -1467,16 +1475,13 @@ public final class XDefend {
         if (slamBody && inspectBody && failClosedUnknownLength && unknownLength(info)) bodyCut = true;
         Rules.Rule r = null;
         boolean forced = false;
+        boolean reportOnly = false;
         // a REPORT-only xss.stored-script content hit in a slam / rising (forced) pass is PROVISIONAL and non-suppressing:
-        // reset it so the full pass (which includes xss.stored-script and any later hard rule) decides. A content field
-        // is never refused, even under a slam / rising rule. Only a HARD forced match sets forced.
+        // it is ignored here so the full pass (which includes xss.stored-script and any later hard rule) decides. A
+        // content field is never refused, even under a slam / rising rule. Only a HARD forced match sets forced.
         if (!blocking && !forcedRules.isEmpty()) {
-            r = matchBody(info, bv, forcedRules);
-            if (r != null && r.soft != null && lastMatchCtx != null && r.soft.test(lastMatchCtx)) {
-                r = null;
-            } else {
-                forced = r != null;
-            }
+            Match m = matchBody(info, bv, forcedRules);
+            if (m != null && !m.soft) { r = m.rule; forced = true; }
         }
         // RISING block rules (W13U-x5): tried first, as a slammed rule is, so an earlier rule's observe-only match never
         // hides them; they block in observe mode too (an org's allow-block choice), never with allowBlock false
@@ -1485,17 +1490,14 @@ public final class XDefend {
             List<Rules.Rule> rr = new ArrayList<>();
             for (Rules.Rule x : rules) if (risingBlock.contains(x.id)) rr.add(x);
             if (!rr.isEmpty()) {
-                r = matchBody(info, bv, rr);
-                if (r != null && r.soft != null && lastMatchCtx != null && r.soft.test(lastMatchCtx)) {
-                    r = null;
-                } else {
-                    forced = r != null;
-                }
+                Match m = matchBody(info, bv, rr);
+                if (m != null && !m.soft) { r = m.rule; forced = true; }
             }
         }
         if (r == null) {
-            r = matchBody(info, bv, active);
-            if (r == null && isViews && bv.uninspectable && uninspectOn) {
+            Match m = matchBody(info, bv, active);
+            if (m != null) { r = m.rule; reportOnly = m.soft; }
+            else if (isViews && bv.uninspectable && uninspectOn) {
                 r = UNINSPECTABLE_RULE; // after every rule: a body read the wrong way
                 forced = forcedBody;    // a slammed body-reading rule refuses it in observe mode too
             }
@@ -1507,9 +1509,8 @@ public final class XDefend {
             return new Decision(BLOCKED, UNSCANNED, false, forcedBody);
         }
         if (r == null) return forcedBody ? new Decision(null, null, false, true) : Decision.PASS;
-        // a REPORT-only match (xss.stored-script on a content field): reported in BOTH modes, never a 403. Only true when
-        // r is the provisional soft match (no hard rule matched); read r.soft defensively (a synthetic rule never fires it).
-        final boolean reportOnly = r.soft != null && lastMatchCtx != null && r.soft.test(lastMatchCtx);
+        // reportOnly was computed from the full-pass Match above (the context it matched on, kept LOCAL): true only when r
+        // is the provisional soft (content-field) match, which never came from a forced pass.
         final boolean uninspectableHit = isViews && bv.uninspectable && uninspectOn;
         // an observe-only match of another rule never skips the body refusal a slammed body-reading rule forces (a body
         // read the wrong way, or cut): 403, the matched rule kept and reported as observed. A REPORT-only decision must
@@ -1565,19 +1566,18 @@ public final class XDefend {
         return c;
     }
 
-    private Rules.Rule matchBody(Info info, BodyViews bv, List<Rules.Rule> rs) {
-        lastMatchCtx = null;
+    private static Match hit(Rules.Rule r, Rules.Ctx c) {
+        return r == null ? null : new Match(r, r.soft != null && r.soft.test(c));
+    }
+
+    private Match matchBody(Info info, BodyViews bv, List<Rules.Rule> rs) {
         if (bv == null) {
             Rules.Ctx c = ctxFor(info, inspectBody && !(info.body instanceof BodyViews));
-            Rules.Rule r = Rules.match(c, rs);
-            if (r != null) lastMatchCtx = c;
-            return r;
+            return hit(Rules.match(c, rs), c);
         }
         Rules.Ctx c = ctxFor(info, false);
         if (bv.views.isEmpty()) {
-            Rules.Rule r = Rules.match(c, rs);
-            if (r != null) lastMatchCtx = c;
-            return r;
+            return hit(Rules.match(c, rs), c);
         }
         for (Object v : bv.views) {
             if (v instanceof String) {
@@ -1587,11 +1587,8 @@ public final class XDefend {
                 c.body = Js.jsonStringify(v);
                 c.bodyObj = v;
             }
-            Rules.Rule r = Rules.match(c, rs);
-            if (r != null) {
-                lastMatchCtx = c;
-                return r;
-            }
+            Match m = hit(Rules.match(c, rs), c);
+            if (m != null) return m;
         }
         return null;
     }

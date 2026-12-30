@@ -102,7 +102,7 @@ test("XD031: a slammed body-reading rule refuses an unscanned upload in observe 
 });
 
 test("stored-XSS finding 1: in BLOCK mode a content-field report never suppresses a slammed-body unscanned refusal", async () => {
-  // review 22:31 finding 1 (HIGH): a report-only xss.stored-script content hit must NOT hide the forced body refusal a
+  // a report-only xss.stored-script content hit must NOT hide the forced body refusal a
   // slammed body-reading rule applies to an unscanned / cut body. In block mode the old code returned respond:null here
   // (fail open); the fix refuses (403). Proof the refusal is independent of the report-only decision.
   const f = fakeReporter();

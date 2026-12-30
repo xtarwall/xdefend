@@ -229,7 +229,7 @@ public sealed partial class XDefend
         // the console side (Options.Reporter, Trap.Slam): still no network code here
         slamOn = o.trap != null && o.trap.slam;
         slamCase = o.trap != null && o.trap.caseSensitivePaths;
-        // canonicalise the xss-stored-refuse routes with the SAME helper and case fold the slam gate uses (review 22:31 #3)
+        // canonicalise the xss-stored-refuse routes with the SAME helper and case fold the slam gate uses
         if (o.xssStoredRefuseRoutes.Count == 0) xssRefuseRoutesCanon = null;
         else
         {

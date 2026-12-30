@@ -76,7 +76,7 @@ test("no rule backtracks badly: 50 KB pathological inputs stay fast (direct and 
 });
 
 test("timing: a 1 MB body and a 10,000-key body decide in linear time (stored-XSS walk + money body regex)", () => {
-  // bhawesh-00 21:54: a 1 MB body AND 10,000 parameters must stay fast. The stored-XSS key-aware walk visits every key
+  // a 1 MB body AND 10,000 parameters must stay fast. The stored-XSS key-aware walk visits every key
   // iteratively (no recursion, no regex over the key), the money body regex is RE2-safe, and the query money read is
   // parameter iteration — all linear, so a large body or a parameter flood cannot DoS the guard.
   const bigObj = {};
