@@ -119,7 +119,7 @@ const later = (ms) => new Promise((r) => { arm(ms, r); });
  *  (localhost, 127.0.0.1, [::1]) for development. The host is the one the WHATWG URL parser reads (look-alike names do
  *  not pass; a URL with user-info is refused). Throws a clear error at construction otherwise. */
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
-function requireSecureUrl(raw, who, field) {
+export function requireSecureUrl(raw, who, field) {
   let u;
   try { u = new URL(raw); } catch { throw new Error(`${who}: ${field} must be https://<your console> (not a valid URL)`); }
   if (u.username || u.password) throw new Error(`${who}: ${field} must not carry a user name or password (user@host)`);
