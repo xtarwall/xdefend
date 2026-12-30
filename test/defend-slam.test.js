@@ -112,6 +112,16 @@ test("stored-XSS finding 1: in BLOCK mode a content-field report never suppresse
   assert.equal(d.respond?.status, 403, "the slammed-body unscanned refusal fires despite the content-field report");
 });
 
+test("stored-XSS finding 1 (cut body): in BLOCK mode a content-field report never suppresses a slammed cut-body refusal", async () => {
+  // the bodyCut branch: a body the slammed body-reading rule could not read whole (bodyTruncated) is refused in block
+  // mode even when the scannable part was a content-field <script (report-only). No strictUploads, no unscanned.
+  const f = fakeReporter();
+  const g = createLiveGuard({ reporter: f.r, trap: { slam: true }, hints: false, mode: "block" });
+  f.answer({ slam: [{ id: randomUUID(), ruleId: "money.negative-amount", method: "POST", seconds: 600 }] });
+  const d = await g.decide({ method: "POST", url: "/upload", headers: { "user-agent": "t" }, ip: "203.0.113.25", body: { body: "<script>x</script>" }, bodyTruncated: true });
+  assert.equal(d.respond?.status, 403, "the slammed cut-body refusal fires despite the content-field report");
+});
+
 test("XD031: SLAM_BODY_RULES is every rule whose procedure reads the body (except xss.stored-script)", async () => {
   const { SLAM_BODY_RULES } = await import("../guard.js");
   const { readFileSync } = await import("node:fs");

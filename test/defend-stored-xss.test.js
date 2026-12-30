@@ -115,6 +115,7 @@ test("finding 4: a rising-armed stored-script yields to a real attack (scanner U
   const reporter = { attach(api) { this.api = api; }, async tick() { if (i < pulls.length) this.api.apply(pulls[i++]); }, event() {}, async pull() {}, async drain() {} };
   const g = createLiveGuard({ reporter, allowBlock: true }); // observe mode: the rising pass runs, so the soft match is tested across passes
   await g.decide(POST({ body: "<script>x</script>" }, { headers: { "user-agent": "sqlmap/1.7" } })); // arm the rising rule
+  assert.equal(g.rising().length, 1, "the rising block rule is in force (else the test proves nothing)");
   const d = await g.decide(POST({ body: "<script>x</script>" }, { headers: { "user-agent": "sqlmap/1.7" } }));
   // the rising-armed xss.stored-script is report-only, so it yields to the scanner-ua rule from the full pass: that rule
   // is the decision and is reported (the old code reported xss.stored-script, hiding the scanner).
