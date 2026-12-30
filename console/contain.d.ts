@@ -42,7 +42,7 @@ export interface Containment {
   /** wraps your server's "upgrade" listener (websockets). identify reads the signed-in user from the raw upgrade request (your sign-in middleware does not run on it) */
   upgrade(handler: (req: any, socket: any, head: any) => void, identify: ContainmentOptions["identify"]): (req: any, socket: any, head: any) => void;
   /** for other frameworks: when there is a status, answer with it and do not run your handler (503 = withoutList "refuse") */
-  check(req: any): Promise<{ contained: false; status?: 503 } | { contained: true; status: 403 }>;
+  check(req: any): Promise<{ contained: false; status?: 503 } | { contained: true; status: 403; message?: string }>;
   /** pass it to the guard as trap.onEvict */
   caught(identity: ContainedIdentity, ctx: { readonly reason: string }): Promise<void>;
   /** Express: call it when every route is mounted. signIn = your sign-in middleware; before = public route paths, routers and
@@ -56,4 +56,6 @@ export interface Containment {
   /** the private tag the Contained page shows for this user */
   tag(who: ContainedIdentity | string | number): string | null;
 }
+/** the fixed words a contained user gets when the notice is switched on in the console */
+export declare const NOTICE: string;
 export declare function createContainment(opts: ContainmentOptions): Containment;

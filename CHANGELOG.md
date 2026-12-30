@@ -9,6 +9,7 @@
 - Console plug-in: new entry `./contain`. A signed-in user caught misusing your app can be contained: their requests never reach
   your real app or data and every request is recorded, until the time ends or an owner or admin releases them. Off unless
   `enabled: true` and an `app` name are set, `observe` by default. Set `file` to keep the list across a restart. See the plug-in's README.
+- Console plug-in: an owner or admin can add a short notice to the refusal a contained user gets, in the console. Off by default.
 - Console plug-in: a callback of yours that returns a promise which fails (`onError`, or an exporter's `describe`, `severity` or
   `fields`) can no longer end the app.
 - Docs: the quick start examples (JavaScript, Go, Java, Rust) log `reportPath` when it is set. They logged the decoded
