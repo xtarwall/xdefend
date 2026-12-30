@@ -15,7 +15,7 @@ const until = async (f, what) => { for (let i = 0; i < 300; i++) { if (await f()
 const open = []; after(async () => { for (const x of open) await x(); });
 
 function fakeConsole() {
-  const c = { inside: new Map(), caught: [], rows: new Map(), raw: [], down: false, plan: true, unsigned: false, loseRowAnswers: 0, pulls: 0 };
+  const c = { inside: new Map(), caught: [], rows: new Map(), raw: [], down: false, plan: true, unsigned: false, loseRowAnswers: 0, pulls: 0, full: false };
   c.contain = (h, ms = HOUR) => c.inside.set(h, { h, exp: Date.now() + ms, q: randomBytes(32).toString("hex") });
   c.fetch = async (url, init) => {
     if (c.down) throw new Error("connect ECONNREFUSED");
@@ -30,8 +30,9 @@ function fakeConsole() {
       if (!c.plan) out = { state: "off" };
       else if (b.automatic && !b.observed) { c.contain(b.identityHash, b.minutes * 60_000); out = { state: "contained" }; } else out = { state: "noted" };
     } else {
+      c.rowCalls = (c.rowCalls ?? 0) + 1;
       const k = `${b.qid}|${b.guard}`, lane = c.rows.get(k) ?? [], laneId = hex(CHAIN, `xw-contain-v1|lane|${k}`);
-      for (const r of b.rows) {
+      for (const r of c.full ? [] : b.rows) {
         if (r.seq <= lane.length) continue;   // sent again
         assert.deepEqual([r.seq, r.prev], [lane.length + 1, lane.at(-1)?.hash ?? ""]);
         assert.equal(r.hash, hex(CHAIN, JSON.stringify(["xw-contain-v1", laneId, r.seq, r.at, r.kind, r.method, r.route, r.status, r.bytes, r.n, r.prev])));
@@ -39,7 +40,7 @@ function fakeConsole() {
       }
       c.rows.set(k, lane);
       if (c.loseRowAnswers-- > 0) throw new Error("socket hang up");
-      out = { state: "recorded" };
+      out = c.full ? { state: "refused", why: "capped" } : { state: "recorded" };
     }
     const text = JSON.stringify({ orgId: ORG, kind: b.kind, nonce: b.nonce, ...out });
     return new Response(text, { headers: c.unsigned ? {} : { [DEFEND_SIGNATURE_HEADER]: signAnswer(KEY, Date.now(), text) } });
@@ -205,12 +206,57 @@ test("wrong mount order: said at the third late sign-in, never for people simply
 
 test("checkOrder reads an Express app: throws in contain mode, says it in observe mode", async () => {
   const c = fakeConsole(), a = await app(c), o = await app(c, { mode: "observe" }), signIn = () => {}, authRouter = Object.assign(() => {}, { stack: [] });
-  const fn = (handle) => ({ handle, name: "fn" }), route = (path) => ({ route: { path }, handle: () => {} });
+  const fn = (handle, slash = true) => ({ handle, name: "fn", slash }), route = (path) => ({ route: { path }, handle: () => {} });
   const mw = a.k.middleware(), good = [fn(signIn), route("/health"), { handle: authRouter, name: "router" }, fn(mw), route("/orders")];
   a.k.checkOrder({ _router: { stack: good } }, { signIn, before: ["/health", authRouter] }); a.k.checkOrder({ router: { stack: [fn(signIn), fn(mw)] } }, { signIn });
   for (const [stack, opt, why] of [[good, { signIn }, /2 route\(s\) are mounted before.*\/health, a router/], [[fn(mw), fn(signIn)], { signIn }, /mounted too early/], [[fn(signIn)], { signIn }, /not mounted on this app/], [[fn(mw)], { signIn }, /sign-in middleware is not mounted/], [[fn(mw)], {}, /tell this check/], [null, { signIn }, /reads an Express app/]])
     assert.throws(() => a.k.checkOrder({ _router: { stack } }, opt), why);
   o.k.checkOrder({ _router: { stack: [fn(o.k.middleware()), fn(signIn)] } }, { signIn }); assert.match(o.said[0], /mounted too early/);
+});
+
+test("checkOrder: containment and sign-in must be on the whole app; what cannot be told fails; other early functions are named", async () => {
+  const c = fakeConsole(), a = await app(c), signIn = () => {}, mw = a.k.middleware(), helmet = () => {}, oops = (_e, _q, _r, _n) => {};
+  const v5 = (handle, slash = true) => ({ handle, name: handle.name, slash }), v4 = (handle, fast_slash = true) => ({ handle, name: handle.name, regexp: { fast_slash } });
+  const order = (...stack) => () => a.k.checkOrder({ router: { stack } }, { signIn });
+  for (const v of [v4, v5]) {
+    order(v(signIn), v(mw))();
+    assert.throws(order(v(signIn), v(mw, false)), /contain: mounted under a path/); assert.throws(order(v(signIn, false), v(mw)), /sign-in is mounted under a path/);
+    order(v(signIn), v(mw, false), v(mw))();   // under a path as well as on the whole app
+    assert.throws(order(v(signIn), v(mw, false), { route: { path: "/orders" }, handle: () => {} }, v(mw)), /\/orders/);
+  }
+  assert.throws(order({ handle: signIn }, { handle: mw }), /cannot tell whether containment.*cannot tell whether your sign-in/);
+  assert.deepEqual(a.said, []);
+  order(v4(function query() {}), v4(function expressInit() {}), v4(helmet), v4(oops), v4(signIn), v4(mw))();
+  assert.equal(a.said.length, 1); assert.match(a.said[0], /^1 other function\(s\) run before containment: helmet\./);
+  a.k.checkOrder({ router: { stack: [v5(function other() {}), v5(signIn), v5(mw)] } }, { signIn, before: [] }); assert.match(a.said[1], /: other\./);
+  a.k.checkOrder({ router: { stack: [v5(helmet), v5(signIn), v5(mw)] } }, { signIn, before: [helmet] }); assert.equal(a.said.length, 2);
+  mw({ baseUrl: "/admin", headers: {}, url: "/" }, { once: () => {} }, () => {}); assert.match(a.said[2], /mounted under a path/);
+});
+
+test("a slow and flooded upload delays neither a start nor a release; one upload run at a time, a few calls each", async () => {
+  const c = fakeConsole(), now = { rows: 0, most: 0, calls: 0, wait: 900, stopped: 0 }, slow = async (u, i) => {
+    if (JSON.parse(i.body).kind !== "rows") return c.fetch(u, i);
+    now.calls++; now.most = Math.max(now.most, ++now.rows); try { await new Promise((r) => setTimeout(r, now.wait)); return await c.fetch(u, i); } finally { now.rows--; }
+  };
+  const a = await app(c, { fetch: slow }), names = ["m1", "m2", "m3", "m4"], get = a.get;
+  a.get = async (...x) => { const r = await get(...x); if (r.status === 403) now.stopped++; return r; };
+  for (const n of names) c.contain(a.tag(n)); await until(async () => (await a.get("m4")).status === 403, "contained");
+  for (const n of names) for (let i = 0; i < 200; i++) assert.equal((await a.k.check({ method: "GET", url: "/x", headers: { "x-user": n } })).contained, true);
+  await until(() => now.calls >= 1, "uploading");
+  let t = Date.now(); c.contain(a.tag("late")); await until(async () => (await a.get("late")).status === 403, "a new start");
+  assert.ok(Date.now() - t < 2_000, `started after ${Date.now() - t} ms`);
+  t = Date.now(); c.inside.delete(a.tag("m1")); await until(async () => (await a.get("m1")).status === 200, "a release");
+  assert.ok(Date.now() - t < 2_000, `released after ${Date.now() - t} ms`);
+  assert.equal(now.most, 1); assert.ok(c.allRows().length < 200, "still uploading all the while");
+  now.wait = 0; await a.k.close();
+  assert.equal(c.allRows().length, 800 + now.stopped, "close sends the rest");
+});
+
+test("a console whose hour is full, or that does not answer, is asked once a turn and gets everything later", async () => {
+  const c = fakeConsole(), a = await app(c); c.contain(a.tag("mallory")); await until(async () => (await a.get("mallory")).status === 403, "contained");
+  c.full = true; for (let i = 0; i < 100; i++) await a.k.check({ method: "GET", url: "/x", headers: { "x-user": "mallory" } });
+  const p = c.pulls, n = c.rowCalls ?? 0; await until(() => c.pulls >= p + 3, "pulls"); assert.ok(c.rowCalls - n <= 4, `${c.rowCalls - n} calls`);
+  c.full = false; await until(() => c.allRows().length === 101, "all of them");
 });
 
 test("off and bad settings: off passes everything and calls nobody; a missing never or identify throws", async () => {

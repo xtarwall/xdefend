@@ -6,6 +6,7 @@ import { createApprovals } from "@xtarwall/xdefend-console/approvals";
 
 const approvals = createApprovals({
   enabled: true,
+  app: process.env.APP_NAME ?? "approvals-example",   // each app and environment needs its own name; the approver sees it
   mode: process.env.APPROVALS_MODE ?? "observe",      // "block" holds the action until it is approved
   consoleUrl: process.env.XTARWALL_CONSOLE_URL,
   orgId: process.env.XTARWALL_ORG_ID,

@@ -128,6 +128,7 @@ import { createApprovals } from "@xtarwall/xdefend-console/approvals";
 
 const approvals = createApprovals({
   enabled: true,
+  app: "shop-production",                           // this app and environment; give each its own name
   mode: "observe",                                  // start here; "block" holds the action
   consoleUrl: process.env.XTARWALL_CONSOLE_URL,
   orgId: process.env.XTARWALL_ORG_ID,
@@ -150,31 +151,35 @@ console: it is listed as "Watched, not held". Set `mode: "block"` and do it agai
 `{ reason: "approval_required", requestId }` and the request waits in the console. Choose **Approve once** and repeat the
 request. A runnable version is in [`examples/approvals`](https://github.com/xtarwall/xdefend/tree/main/examples/approvals).
 
-What an approval covers: one person, one action and one exact request (method, path, query and body). It works once, on
-whichever of your servers gets the request, and lapses 15 minutes after it was given. A request nobody answers lapses after an
-hour. A request whose body changes every time (a timestamp, a one-time form token) never matches its approval.
+What an approval covers: one person, one action and one exact request (app, host, method, path, query and body). It works once,
+on whichever of your servers gets the request. It lapses 15 minutes after it was given. A request nobody answers lapses after
+an hour. `app` is required: with one name for staging and production an approval given in one would count in the other. A request whose body changes every time (a timestamp, a one-time form token) never matches its approval.
 
-What the approver sees: a private tag of the user (print the tag of any user with `approvals.tag(userId)`), your action name,
-the method and path, your note, and whether there was a query or a body. The query and the body themselves are never sent. If
-they matter to the decision, say so in `describe`.
+What the approver sees: your app name, a private tag of the user (print the tag of any user with `approvals.tag(userId)`), your
+action name, the method and path, your note and whether there was a query or a body. The query and the body themselves are never sent. If
+they matter to the decision, say so in `describe`. The same goes for the host if one app serves several customers by host.
 
 What happens when something is wrong:
 
 | | `observe` | `block` |
 |---|---|---|
 | Console unreachable, slow, not serving approvals or its answer is not signed | goes through | refused (`store_error`) |
-| Nobody signed in, or a path or body that cannot be read (`multipart/form-data`, a body nobody parsed) | goes through | refused |
+| Nobody signed in, or a path or body that cannot be read (a file upload, `multipart/form-data`, a body nobody parsed) | goes through | refused |
+| The address was rewritten before the middleware ran and either address is a dangerous one. Or a full address names another host than `Host` | goes through | refused |
 | `consoleUrl`, `orgId` and `tripKey` not set | off, said once | off, said once |
 | The console says, signed, that the organization is not on XDefeat | off, said once | off, said once |
 
 So in `block` mode check at start-up that `approvals.enabled` is `true`. In `block` mode the middleware also refuses unreadable
-paths (`//`, `..`, bad percent-encoding) on every route it is mounted on. One person can open 10 new requests an hour and an
+paths (`//`, `..`, bad percent-encoding) on every route it is mounted on. An approval cannot say which file it is for, so a
+dangerous action must not take an upload: upload first, then ask for the action by the file's id. If your app rewrites addresses,
+mount approvals before the rewrite. One person can open 10 new requests an hour and an
 organization 200; past that the action is refused with `too_many_requests`.
 
 **Read limit.** `readLimit` counts reads per signed-in user on routes with `approvals.reads()`. A warning sign halves that
 user's limit, down to 5, and it grows back only after 24 hours with no new sign. In `block` mode a read past the limit gets
 `429`. You report the signs, for example from the guard's contain hook:
-`trap: { identify, onEvict: (who) => approvals.drift(who, "canary") }`. Counts live in each process: several servers each keep
+`trap: { identify, onEvict: (who) => approvals.drift(who, "canary") }`. The limit counts from the first request, also while the
+console cannot be reached. Only a signed answer that the organization is not on XDefeat switches it off. Counts live in each process: several servers each keep
 their own and a restart clears them.
 
 `approvals.check(req)` gives the decision without a response, for other frameworks. `createStepUpGate`, `createMemoryGrantStore`
@@ -206,7 +211,7 @@ app.use(yourSignIn);                                // 1. who is it
 app.use(containment.middleware());                  // 2. containment: after sign-in, before every route and body parser
 app.use(guard.express());                           // 3. the guard
 app.use("/orders", orders);                         // 4. your routes
-containment.checkOrder(app, { signIn: yourSignIn }); // Express: is the order right?
+containment.checkOrder(app, { signIn: yourSignIn, before: ["/health"] }); // Express: is the order right?
 server.on("upgrade", containment.upgrade(yourUpgradeHandler, readUserFromUpgrade));   // websockets, if you have them
 ```
 
@@ -219,9 +224,10 @@ How a real user stays safe:
 
 - Identities only, never an IP address. Nobody is contained for sharing an office or a network with someone who was caught.
 - `never(identity)` is asked before a containment starts and again on every request. Whoever it names always gets through.
-- At most 20 containments an hour start by themselves. Past that the console only lists who was caught.
+- At most 20 containments an hour start by themselves. Past that the console lists who was caught (up to 100 an hour), tells
+  your owners by email and lets them contain by hand.
 - After a release, that user is not contained by itself again for 24 hours.
-- A release reaches each server within `pullSeconds` (5 by default).
+- A release reaches each server within `pullSeconds` (5 by default), also while that server is still sending its records.
 
 What happens when something is wrong, in `contain` mode:
 
@@ -232,12 +238,14 @@ What happens when something is wrong, in `contain` mode:
 | The organization is no longer on XDefeat | nobody new is contained; whoever is contained stays so until their time ends or you release them |
 | `consoleUrl`, `orgId` and `tripKey` not set | off, said once; check `containment.enabled` at start-up |
 | Mounted before sign-in | nobody is contained; said by `onStatus` after the third signed-in request, and `checkOrder` throws at start on Express |
+| Containment or sign-in mounted under a path | only that path is covered; `checkOrder` throws at start on Express, also when it cannot tell |
 | `identify` throws or returns a promise | that request counts as signed out and goes to your app; `onError` or `onStatus` tells you |
 
 Know this before you rely on it:
 
 - It covers the routes mounted after it, on servers that run it. A route before it, another service or a direct database
-  connection is not covered.
+  connection is not covered. `checkOrder` throws for a route or router mounted earlier and names every other function mounted
+  earlier (a session, a security header). Check that none of them answers requests itself, then list them in `before`.
 - A contained user who signs out sees what any signed-out visitor sees. If they sign in with a different account, that account
   is not contained. Return the `userId` so a new session of the same user is recognised.
 - A user is contained on all their devices. If a stolen session was caught, the real owner of the account is contained too: end

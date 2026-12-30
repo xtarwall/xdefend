@@ -12,11 +12,11 @@ test("gate: off by default; observe never refuses; block refuses a dangerous rou
   assert.equal(off.enabled, false);
   assert.deepEqual(await off.check(req("/api/export")), { ok: true, action: null });
   const evs = [];
-  const obs = createStepUpGate({ enabled: true, rules, secret, identify, onEvidence: (e) => evs.push(e) });
+  const obs = createStepUpGate({ app: "shop", enabled: true, rules, secret, identify, onEvidence: (e) => evs.push(e) });
   const o = await obs.check(req("/api/export"));
   assert.equal(o.ok, true); assert.equal((o).observed, "approval_required");
   assert.equal(evs[0].action, "defend.stepup.would_refuse");
-  const g = createStepUpGate({ enabled: true, mode: "block", rules, secret, identify, store: createMemoryGrantStore() });
+  const g = createStepUpGate({ app: "shop", enabled: true, mode: "block", rules, secret, identify, store: createMemoryGrantStore() });
   assert.deepEqual(await g.check(req("/api/users")), { ok: true, action: null }, "a non-dangerous route is untouched");
   const r = await g.check(req("/api/export/all"));
   assert.equal(r.ok, false); assert.equal((r).reason, "approval_required"); assert.equal((r).status, 403);
@@ -26,7 +26,7 @@ test("gate: off by default; observe never refuses; block refuses a dangerous rou
 });
 test("gate: an approval works once, only for its identity, action and scope, and expires", async () => {
   let t = 1_000_000;
-  const g = createStepUpGate({ enabled: true, mode: "block", rules, secret, identify, now: () => t, ttlSeconds: 120, store: createMemoryGrantStore() });
+  const g = createStepUpGate({ app: "shop", enabled: true, mode: "block", rules, secret, identify, now: () => t, ttlSeconds: 120, store: createMemoryGrantStore() });
   const a = g.issue({ identity: "u:alice", action: "export.customers", scope: g.scopeOf(req("/api/export")), nowMs: t });
   assert.deepEqual(await g.check(req("/api/export", { [STEPUP_HEADER]: a.token })), { ok: true, action: "export.customers" });
   assert.equal(((await g.check(req("/api/export", { [STEPUP_HEADER]: a.token })))).reason, "approval_used", "single use");
@@ -41,18 +41,18 @@ test("gate: an approval works once, only for its identity, action and scope, and
   t += 121_000;
   assert.equal(((await g.check(req("/api/export", { [STEPUP_HEADER]: b.token })))).reason, "approval_expired");
   assert.throws(() => g.issue({ identity: "u:alice", action: "root.everything", scope: "x" }), /unknown action/);
-  assert.throws(() => createStepUpGate({ enabled: true, secret: Buffer.alloc(8), rules }), /32 bytes/);
+  assert.throws(() => createStepUpGate({ app: "shop", enabled: true, secret: Buffer.alloc(8), rules }), /32 bytes/);
 });
 test("gate: fails CLOSED in block mode on a store error or timeout; one grant id spends once across two gates sharing a store", async () => {
-  const bad = createStepUpGate({ enabled: true, mode: "block", rules, secret, identify, store: { spend: async () => { throw new Error("db down"); } }, onError: () => {} });
+  const bad = createStepUpGate({ app: "shop", enabled: true, mode: "block", rules, secret, identify, store: { spend: async () => { throw new Error("db down"); } }, onError: () => {} });
   const tok = bad.issue({ identity: "u:alice", action: "export.customers", scope: bad.scopeOf(req("/api/export")) }).token;
   assert.equal(((await bad.check(req("/api/export", { [STEPUP_HEADER]: tok })))).reason, "store_error");
-  const slow = createStepUpGate({ enabled: true, mode: "block", rules, secret, identify, storeTimeoutMs: 50, store: { spend: () => new Promise(() => {}) }, onError: () => {} });
+  const slow = createStepUpGate({ app: "shop", enabled: true, mode: "block", rules, secret, identify, storeTimeoutMs: 50, store: { spend: () => new Promise(() => {}) }, onError: () => {} });
   const tok2 = slow.issue({ identity: "u:alice", action: "export.customers", scope: slow.scopeOf(req("/api/export")) }).token;
   assert.equal(((await slow.check(req("/api/export", { [STEPUP_HEADER]: tok2 })))).reason, "store_error");
   const shared = createMemoryGrantStore();
-  const g1 = createStepUpGate({ enabled: true, mode: "block", rules, secret, identify, store: shared });
-  const g2 = createStepUpGate({ enabled: true, mode: "block", rules, secret, identify, store: shared });
+  const g1 = createStepUpGate({ app: "shop", enabled: true, mode: "block", rules, secret, identify, store: shared });
+  const g2 = createStepUpGate({ app: "shop", enabled: true, mode: "block", rules, secret, identify, store: shared });
   const t3 = g1.issue({ identity: "u:alice", action: "export.customers", scope: g1.scopeOf(req("/api/export")) }).token;
   const [x, y] = await Promise.all([g1.check(req("/api/export", { [STEPUP_HEADER]: t3 })), g2.check(req("/api/export", { [STEPUP_HEADER]: t3 }))]);
   assert.equal([x, y].filter((v) => v.ok).length, 1, "replayed on a second replica = refused");
@@ -87,7 +87,7 @@ test("cap: a full table evicts a NON-drifted identity first (a drifted one keeps
   assert.equal(cap.ceilingOf("u:bad"), 0);
   assert.equal(cap.take("u:bad").ok, false);
 });
-const blockGate = (extra = {}) => createStepUpGate({ enabled: true, mode: "block", rules, secret, identify, store: createMemoryGrantStore(), ...extra });
+const blockGate = (extra = {}) => createStepUpGate({ app: "shop", enabled: true, mode: "block", rules, secret, identify, store: createMemoryGrantStore(), ...extra });
 test("rule paths match case-insensitively by default (a case-insensitive router routes /API/Export to /api/export); caseSensitive is an opt-in", async () => {
   const g = blockGate();
   assert.equal(((await g.check(req("/API/Export")))).reason, "approval_required");
@@ -107,7 +107,7 @@ test("the RAW target is validated (no URL normalising): //, backslash, control c
   assert.deepEqual(await g.check(req("/api/users?next=/api/export")), { ok: true, action: null }, "a query is never the path");
 });
 test("under a mounted router the full path is used (originalUrl, else baseUrl + path), never the mount-relative req.path", async () => {
-  const g = createStepUpGate({ enabled: true, mode: "block", secret, identify, store: createMemoryGrantStore(), rules: [{ action: "export.all", path: "/admin/api/export" }] });
+  const g = createStepUpGate({ app: "shop", enabled: true, mode: "block", secret, identify, store: createMemoryGrantStore(), rules: [{ action: "export.all", path: "/admin/api/export" }] });
   const mounted = { method: "GET", originalUrl: "/admin/api/export?all=1", baseUrl: "/admin", path: "/api/export", url: "/api/export?all=1", headers: { "x-user": "alice" } };
   assert.equal(((await g.check(mounted))).reason, "approval_required");
   const noOriginal = { method: "GET", baseUrl: "/admin", path: "/api/export", url: "/api/export", headers: { "x-user": "alice" } };
@@ -135,10 +135,10 @@ test("the default scope binds the canonical query and a body digest; the approva
   assert.match(d.bodyDigest, /^(-|[0-9a-f]{64})$/); assert.equal(d.scope, g.scopeOf(want));
 });
 test("block mode REQUIRES an explicit grant store (a memory store is a single-process opt-in)", () => {
-  assert.throws(() => createStepUpGate({ enabled: true, mode: "block", rules, secret, identify }), /explicit grant store/);
-  assert.throws(() => createStepUpGate({ enabled: true, mode: () => "block", rules, secret, identify }), /explicit grant store/);
-  assert.equal(createStepUpGate({ enabled: true, rules, secret, identify }).enabled, true, "observe needs none");
-  assert.equal(createStepUpGate({ enabled: true, mode: "block", rules, secret, identify, store: createMemoryGrantStore() }).enabled, true);
+  assert.throws(() => createStepUpGate({ app: "shop", enabled: true, mode: "block", rules, secret, identify }), /explicit grant store/);
+  assert.throws(() => createStepUpGate({ app: "shop", enabled: true, mode: () => "block", rules, secret, identify }), /explicit grant store/);
+  assert.equal(createStepUpGate({ app: "shop", enabled: true, rules, secret, identify }).enabled, true, "observe needs none");
+  assert.equal(createStepUpGate({ app: "shop", enabled: true, mode: "block", rules, secret, identify, store: createMemoryGrantStore() }).enabled, true);
 });
 test("an unreadable path is refused as approval_invalid WITHOUT consulting any token (no action confusion with rules[0])", async () => {
   let spends = 0;
@@ -148,15 +148,15 @@ test("an unreadable path is refused as approval_invalid WITHOUT consulting any t
   assert.equal(r.ok, false); assert.equal((r).reason, "approval_invalid"); assert.equal((r).action, "path.unreadable");
   assert.equal(spends, 0, "the store was never asked");
   const obs = [];
-  const o = createStepUpGate({ enabled: true, rules, secret, identify, onEvidence: (e) => obs.push(e) });
+  const o = createStepUpGate({ app: "shop", enabled: true, rules, secret, identify, onEvidence: (e) => obs.push(e) });
   assert.equal(((await o.check(req("//x")))).observed, "approval_invalid");
   assert.equal(obs[0].payload.action, "path.unreadable");
-  assert.deepEqual(await createStepUpGate({ enabled: true, mode: "block", rules: [], secret, identify, store: createMemoryGrantStore() }).check(req("//x")), { ok: true, action: null }, "no rules: nothing gated");
+  assert.deepEqual(await createStepUpGate({ app: "shop", enabled: true, mode: "block", rules: [], secret, identify, store: createMemoryGrantStore() }).check(req("//x")), { ok: true, action: null }, "no rules: nothing gated");
 });
 import { Readable } from "node:stream";
 import { describeStepUpScope, parseTarget } from "../stepup.js";
 const fRules = [{ action: "export", path: "/api/export" }, { action: "files.delete", path: "/api/files" }];
-const fGate = () => createStepUpGate({ enabled: true, mode: "block", secret, store: createMemoryGrantStore(), rules: fRules, identify: () => ({ userId: "u1" }) });
+const fGate = () => createStepUpGate({ app: "shop", enabled: true, mode: "block", secret, store: createMemoryGrantStore(), rules: fRules, identify: () => ({ userId: "u1" }) });
 const h1 = (method, url, extra = {}, h = {}) => ({ method, url, httpVersionMajor: 1, headers: { ...h }, ...extra });
 const withTok = (r, tok) => ({ ...r, headers: { ...r.headers, [STEPUP_HEADER]: tok } });
 test("only plain objects/arrays, strings or raw bytes are digested; an empty {} with a body on the wire = no scope (e2e: no reuse)", async () => {
@@ -229,7 +229,7 @@ test("the scope is an unambiguous JSON array over the RAW path (e2e: report%3Fx=
   const g = fGate();
   const a = h1("DELETE", "/api/files/report%3Fx=1"), b = h1("DELETE", "/api/files/report?x=1?");
   assert.notEqual(g.scopeOf(a), g.scopeOf(b));
-  assert.deepEqual(JSON.parse(g.scopeOf(a)), ["DELETE", "/api/files/report%3Fx=1", "", "-"]);
+  assert.deepEqual(JSON.parse(g.scopeOf(a)), ["shop", "", "DELETE", "/api/files/report%3Fx=1", "", "-"]);
   const tok = g.issue({ identity: "u:u1", action: "files.delete", scope: g.scopeOf(a) }).token;
   assert.equal(((await g.check(withTok(b, tok)))).reason, "approval_invalid", "the file 'report' is never deleted on the approval for 'report?x=1'");
   assert.deepEqual(await g.check(withTok(a, tok)), { ok: true, action: "files.delete" });
@@ -246,4 +246,37 @@ test("HTTP/2 GET/HEAD/OPTIONS without length headers are no-body only when the s
     assert.equal(describeStepUpScope({ method, url: "/api/export", headers: {}, httpVersionMajor: 2, stream: { endAfterHeaders: true } }) .bodyDigest, "-", `${method} h2 ended stream`);
     assert.equal(describeStepUpScope({ method, url: "/api/export", headers: {}, httpVersionMajor: 1 }) .bodyDigest, "-", `${method} h1`);
   }
+});
+test("an uploaded file is never covered by an approval: multipart, req.file and req.files have no scope and are refused", async () => {
+  const g = fGate(), form = { "content-type": "multipart/form-data; boundary=x", "content-length": "900" };
+  const up = (name, h = form) => h1("POST", "/api/export", { body: { note: "same" }, file: { fieldname: "f", originalname: name, buffer: Buffer.from(name) } }, h);
+  for (const r of [up("a.csv"), up("b.csv"), up("a.csv", {}), h1("POST", "/api/export", { body: { note: "same" } }, form), h1("POST", "/api/export", { body: { note: "same" }, files: [{ size: 1 }] }), h1("POST", "/api/export", { body: { note: "same" }, files: { f: {} } })]) {
+    assert.equal(g.scopeOf(r), null); assert.equal((await g.check(r)).ok, false);
+  }
+  const tok = g.issue({ identity: "u:u1", action: "export", scope: g.scopeOf(h1("POST", "/api/export", { body: { note: "same" } })) }).token;
+  assert.equal((await g.check(withTok(up("b.csv"), tok))).reason, "approval_invalid", "the fields alone were approved, not a file");
+  for (const none of [undefined, null, [], {}]) assert.notEqual(g.scopeOf(h1("POST", "/api/export", { body: { note: "same" }, files: none })), null, "no file");
+});
+test("an approval is bound to the app and the host; a full address must name the host it was sent to", async () => {
+  const store = createMemoryGrantStore(), make = (app) => createStepUpGate({ app, enabled: true, mode: "block", secret, store, rules: fRules, identify: () => ({ userId: "u1" }) });
+  const live = make("shop-production"), staging = make("shop-staging"), at = (host, url = "/api/export") => h1("GET", url, {}, { host });
+  const tok = staging.issue({ identity: "u:u1", action: "export", scope: staging.scopeOf(at("a.example")) }).token;
+  assert.equal((await live.check(withTok(at("a.example"), tok))).reason, "approval_invalid", "another app");
+  assert.equal((await staging.check(withTok(at("b.example"), tok))).reason, "approval_invalid", "another host");
+  assert.throws(() => live.issue({ identity: "u:u1", action: "export", scope: staging.scopeOf(at("a.example")) }), /scope must be/);
+  assert.equal((await staging.check(at("a.example", "http://b.example/api/export"))).action, "path.unreadable", "address and Host disagree");
+  assert.equal((await staging.check(at("a.example, b.example"))).action, "path.unreadable");
+  assert.equal(staging.scopeOf(at("A.example:80", "http://a.example/api/export")), staging.scopeOf(at("a.example", "/api/export")));
+  assert.equal(staging.scopeOf({ ...h1("GET", "/api/export"), headers: { ":authority": "a.example" } }), staging.scopeOf(at("a.example")));
+  assert.equal((await staging.check(withTok(at("a.example"), tok))).ok, true);
+  for (const app of [undefined, "", "Shop", "a b", "x".repeat(65)]) assert.throws(() => make(app), /app is required/);
+});
+test("a rewritten address is checked both ways: dangerous under either one = refused, and no approval covers it", async () => {
+  const g = fGate(), re = (originalUrl, url, more = {}) => h1("GET", url, { originalUrl, ...more });
+  for (const r of [re("/public/x", "/api/export"), re("/api/export", "/public/x"), re("/api/export?all=0", "/api/export?all=1"), re("/v1/export", "/export", { baseUrl: "/api" }), re("//x", "/ok"), re("/ok", "//x")]) {
+    assert.equal(g.scopeOf(r), null); const v = await g.check(r); assert.deepEqual([v.ok, v.action], [false, "path.unreadable"], JSON.stringify(r));
+  }
+  assert.deepEqual(await g.check(re("/v1/users", "/users")), { ok: true, action: null }, "a rewrite that touches nothing dangerous goes on");
+  for (const r of [re("/api/export?a=1", "/export?a=1", { baseUrl: "/api" }), re("/api/export?a=1", "/?a=1", { baseUrl: "/api/export" }), re("http://h.example/api/export?a=1", "http://h.example/export?a=1", { baseUrl: "/api" })])
+    assert.equal((await g.check(r)).reason, "approval_required", "a router mounted under a path is no rewrite");
 });

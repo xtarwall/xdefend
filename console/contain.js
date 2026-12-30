@@ -7,7 +7,7 @@
 // request of a contained identity before your code sees it. Who is contained is decided in your console: by an owner or admin,
 // or by a proven event when you set automatic: true. This process only follows the console's signed list, so:
 //   - a console that cannot be reached contains nobody new, and whoever is contained stays so until their time ends;
-//   - a release reaches every server within pullSeconds;
+//   - a release reaches every server within pullSeconds; the list is read on its own, whatever is still being sent;
 //   - identities only, never an IP address. never(identity) (your staff, your allow list) is checked at the start of a
 //     containment and again on every request: an identity it names always gets through.
 //
@@ -20,7 +20,7 @@ import { createSignedCall, readConnection } from "./signed-call.js";
 
 const VERSION = "xw-contain-v1", CHAIN_CONTEXT = "dh-contain-chain-v1";
 const HEX64 = /^[0-9a-f]{64}$/, METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
-const DAY_MS = 86_400_000, HOUR_MS = 3_600_000, ROWS_PER_CALL = 20, ROWS_PER_HOUR = 600, MAX_UNSENT = 1_000, MAX_PENDING = 1_000, PENDING_MS = 600_000;
+const DAY_MS = 86_400_000, HOUR_MS = 3_600_000, ROWS_PER_CALL = 20, CALLS_PER_TURN = 20, CALLS_PER_LANE = 5, MAX_CLOSE_CALLS = 10_000, ROWS_PER_HOUR = 600, MAX_UNSENT = 1_000, MAX_PENDING = 1_000, PENDING_MS = 600_000;
 const EVENTS = { canary_key: "canary", decoy_route: "route", honey_record: "record" };
 const BODY = JSON.stringify({ error: "forbidden" });
 const hmac = (key, s) => createHmac("sha256", key).update(s);
@@ -101,7 +101,7 @@ export function createContainment(o = {}) {
     let l = lanes.get(e.qid);
     if (!l) {
       const guard = randomBytes(8).toString("hex");
-      lanes.set(e.qid, l = { qid: e.qid, guard, laneId: hmac(chainKey, `${VERSION}|lane|${e.qid}|${guard}`).digest("hex"), seq: 0, prev: "", rows: [], hour, inHour: 0, over: 0, sending: null });
+      lanes.set(e.qid, l = { qid: e.qid, guard, laneId: hmac(chainKey, `${VERSION}|lane|${e.qid}|${guard}`).digest("hex"), seq: 0, prev: "", rows: [], hour, inHour: 0, over: 0 });
     }
     if (l.hour !== hour) { addRest(l, at); l.hour = hour; l.inHour = 0; }
     // past the hour's room each request is still counted, in one row
@@ -110,21 +110,37 @@ export function createContainment(o = {}) {
     const m = String(req.method ?? "GET").toUpperCase(), path = String(req.originalUrl ?? req.url ?? "/").split("?")[0];
     addRow(l, at, "request", METHODS.has(m) ? m : "OTHER", hmac(secret, `${VERSION}|route|${path}`).digest("hex").slice(0, 32), 403, BODY.length, 1);
   }
-  const sendRows = (l) => (l.sending ??= (async () => {
-    while (l.rows.length) {
+  /** sends one identity's rows, at most `calls` calls; returns how many it used and whether the console is full. */
+  async function sendRows(l, calls) {
+    let used = 0;
+    while (l.rows.length && used < calls) {
+      used++;
       const rows = l.rows.slice(0, ROWS_PER_CALL), a = await call("rows", { qid: l.qid, guard: l.guard, rows });
       if (a.state === "recorded") { l.rows.splice(0, rows.length); continue; }
-      if (a.why === "capped") return;   // the console's hour is full: kept here and sent later
+      if (a.why === "capped") return { used, full: true };   // the console's hour is full: kept here and sent later
       lanes.delete(l.qid);              // it ended, or the record cannot go on: the next request starts a new one
       throw new Error(`contain: ${l.rows.length + l.over} stopped requests could not be recorded (${a.why})`);
     }
-  })().finally(() => { l.sending = null; }));
-  async function sendAll() {
-    const open = new Set([...inside.values()].filter((e) => e.until > now()).map((e) => e.qid));
-    for (const l of [...lanes.values()]) {
-      const ended = !open.has(l.qid);
-      if (ended) addRest(l, now());
-      try { await sendRows(l); if (ended && !l.rows.length && !l.over) lanes.delete(l.qid); } catch (e) { onError(e); }
+    return { used, full: false };
+  }
+  /** at most `calls` calls, shared out in rounds so one busy identity cannot keep the others' rows waiting. */
+  async function sendAll(calls) {
+    const full = new Set();   // the console takes no more of these for now
+    for (let before = Infinity; calls > 0 && calls < before;) {
+      before = calls;
+      const open = new Set([...inside.values()].filter((e) => e.until > now()).map((e) => e.qid));
+      for (const l of [...lanes.values()]) {
+        if (calls <= 0) return;
+        if (full.has(l)) continue;
+        const ended = !open.has(l.qid);
+        if (ended) addRest(l, now());
+        lanes.delete(l.qid); lanes.set(l.qid, l);   // to the back: the next turn starts with whoever waited longest
+        try {
+          const r = await sendRows(l, Math.min(calls, CALLS_PER_LANE));
+          calls -= r.used;
+          if (r.full) full.add(l); else if (ended && !l.rows.length && !l.over) lanes.delete(l.qid);
+        } catch (e) { onError(e); if (lanes.has(l.qid)) return; calls--; }   // no answer: everybody waits for the next turn
+      }
     }
   }
 
@@ -134,8 +150,10 @@ export function createContainment(o = {}) {
     try {
       const a = await call("caught", { identityHash: h, trigger: p.trigger, observed: !block, automatic: o.automatic === true, minutes });
       if (pending.get(h) === p) pending.delete(h);
+      if (a.state === "capped") say("more identities were caught within an hour than your console contains or lists by itself: open Live defense, then Contained");
       if (a.state === "contained") await pull();
-    } catch (e) { onError(e); }   // told again with the next pull, for ten minutes
+      return true;
+    } catch (e) { onError(e); return false; }   // told again later, for ten minutes
   }
   /** the guard's trap.onEvict: the guard calls it only for a verified identity and a request a page elsewhere could not cause. */
   async function caught(identity, ctx) {
@@ -148,13 +166,23 @@ export function createContainment(o = {}) {
   }
 
   // ---- the console loop --------------------------------------------------------------------------------------------------
-  let timer = null, closed = false, settled = false;
+  // two runs that never wait for each other: the list is read every pullSeconds; what this server has to tell is sent beside
+  // it, one run at a time and CALLS_PER_TURN calls at most, so a slow or flooded upload cannot hold up a start or a release
+  let timer = null, closed = false, settled = false, sending = null;
+  async function sendTurn() {
+    let calls = CALLS_PER_TURN;
+    for (const [h, p] of [...pending]) {
+      if (p.until <= now()) { pending.delete(h); continue; }
+      if (calls <= CALLS_PER_TURN / 2) break;   // the other half is for the rows
+      calls--;
+      if (!(await report(h, p))) return;
+    }
+    await sendAll(calls);
+  }
+  const send = () => { sending ??= sendTurn().catch(onError).finally(() => { sending = null; }); };
   async function turn() {
-    let ok = true;
-    try { await pull(); } catch (e) { ok = false; onError(e); }
-    settled = true;
-    if (ok) for (const [h, p] of [...pending]) { if (p.until <= now()) pending.delete(h); else await report(h, p); }
-    if (ok) await sendAll();
+    try { await pull(); } catch (e) { onError(e); return; } finally { settled = true; }
+    if (!closed) send();
   }
   const loop = () => turn().finally(() => { if (!closed) { timer = setTimeout(loop, pullSeconds * 1000); timer.unref?.(); } });
   // the first list, or timeoutMs at most: a restart never lets a contained identity in for a moment
@@ -165,6 +193,7 @@ export function createContainment(o = {}) {
   // ---- requests ----------------------------------------------------------------------------------------------------------
   const live = new Set(), mounted = new Set();
   let everSignedIn = false, late = 0, seen = 0;
+  const NOT_ROOT = 'mounted under a path, so a contained identity still reaches everything outside that path. Mount it on the whole app: app.use(containment.middleware())';
   const WRONG_ORDER = "mounted too early: your app knows who is signed in only after this has run, so nobody can be contained. Mount it after your sign-in and before your routes";
   /** a request that goes through: cut off if its identity is contained while it is still open (a stream, a long download). */
   function follow(id, emitter, end) {
@@ -173,6 +202,7 @@ export function createContainment(o = {}) {
     live.add(x); emitter.once("close", () => live.delete(x));
   }
   function gate(req, res, next) {
+    if (typeof req.baseUrl === "string" && req.baseUrl) say(NOT_ROOT);
     const id = signedIn(req);
     if (id) {
       everSignedIn = true;
@@ -218,21 +248,38 @@ export function createContainment(o = {}) {
     try { record(e, req); } catch (err) { onError(err); }
     return { contained: true, status: 403 };
   }
-  /** Express: call it once every route is mounted, before listen(). A wrong order throws in contain mode, is said in observe. */
+  /** is this Express layer mounted on the whole app? true / false, or null = this Express does not say (4 and 5 both do). */
+  function atRoot(l) {
+    const v = typeof l?.slash === "boolean" ? l.slash : l?.regexp?.fast_slash;
+    return typeof v === "boolean" ? v : null;
+  }
+  /** Express: call it once every route is mounted, before listen(). A wrong order throws in contain mode, is said in observe.
+   *  Other functions mounted before containment are said in both modes: only you know whether one of them answers requests. */
   function checkOrder(app, { signIn, before = [] } = {}) {
     let stack = null;
     try { stack = (app?._router ?? app?.router)?.stack; } catch { /* Express 4 before its first route */ }
     const wrong = [];
     if (!Array.isArray(stack)) wrong.push("this check reads an Express app with its routes already mounted");
     else {
-      const at = stack.findIndex((l) => mounted.has(l.handle));
+      // the layer that counts is the first one on the whole app; one under a path protects that path only
+      const find = (is) => { const i = stack.findIndex((l) => is(l) && atRoot(l) === true); return i >= 0 ? i : stack.findIndex(is); };
+      const place = (i, what, why) => { const r = atRoot(stack[i]); if (r !== true) wrong.push(r === false ? why : `this check cannot tell whether ${what} is mounted on the whole app with this version of Express`); };
+      const at = find((l) => mounted.has(l.handle));
       if (at < 0) wrong.push("the containment middleware is not mounted on this app: app.use(containment.middleware())");
       else {
         const routes = (l) => l.route || Array.isArray(l.handle?.stack) || l.name === "router" || l.name === "mounted_app";
-        const early = stack.slice(0, at).filter((l) => routes(l) && !before.includes(l.route?.path) && !before.includes(l.handle));
+        place(at, "containment", NOT_ROOT);
+        const known = (l) => before.includes(l.handle) || (l.route && before.includes(l.route.path)), early = stack.slice(0, at).filter((l) => routes(l) && !known(l));
         if (early.length) wrong.push(`${early.length} route(s) are mounted before containment, so a contained identity still reaches them: ${early.map((l) => l.route?.path ?? "a router").join(", ")}. Mount containment first, or list them in before if they are public`);
         if (typeof signIn !== "function") wrong.push("tell this check which middleware signs people in: checkOrder(app, { signIn })");
-        else { const s = stack.findIndex((l) => l.handle === signIn); if (s < 0 || s > at) wrong.push(s < 0 ? "your sign-in middleware is not mounted on this app" : WRONG_ORDER); }
+        else {
+          const s = find((l) => l.handle === signIn);
+          if (s < 0) wrong.push("your sign-in middleware is not mounted on this app");
+          else { if (s > at) wrong.push(WRONG_ORDER); place(s, "your sign-in", "your sign-in is mounted under a path, so nobody is recognised outside that path. Mount it on the whole app"); }
+        }
+        // Express 4 puts its own two first; an error handler (four arguments) never sees a normal request
+        const other = stack.slice(0, at).filter((l, i) => !routes(l) && !known(l) && l.handle !== signIn && !mounted.has(l.handle) && l.handle?.length !== 4 && !(i < 2 && (l.name === "query" || l.name === "expressInit")));
+        if (other.length) say(`${other.length} other function(s) run before containment: ${other.map((l) => l.handle?.name || l.name || "unnamed").join(", ")}. If one of them answers requests itself, a contained identity still gets that answer. List the ones you checked in before`);
       }
     }
     if (wrong.length && block) throw new Error(`contain: ${wrong.join(". ")}`);
@@ -241,7 +288,7 @@ export function createContainment(o = {}) {
   return Object.freeze({
     enabled: true, middleware, upgrade, check, caught, checkOrder,
     ready: () => first,
-    close: async () => { closed = true; clearTimeout(timer); await first; await sendAll(); },
+    close: async () => { closed = true; clearTimeout(timer); await first; await sending; await sendAll(MAX_CLOSE_CALLS); },
     tag: (who) => { const f = formsOf(who); return f ? tagOf(f[0]).slice(0, 12) : null; },
   });
 }

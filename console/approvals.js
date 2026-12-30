@@ -6,14 +6,14 @@
 // your app answers 403. Once approved, the person repeats the same request and it goes through once.
 //
 // What leaves your server, signed with the key derived from your trip key: a keyed tag of the user id and of the request, the
-// action name, the method, the path without its query, whether there was a query or a body, and the note your own describe()
-// returns. Never the user id, the session, the query, the body, a header or the IP.
+// app name you set, the action name, the method, the path without its query, whether there was a query or a body, and the note
+// your own describe() returns. Never the user id, the session, the query, the body, a header or the IP.
 //
 // Off unless enabled: true. Off (and says so once) without a console connection, or when the console says, in a signed
 // answer, that the organization is not on XDefeat. An unreachable or unsigned console never switches it off: in block mode
 // a dangerous action is then refused (fail closed); in observe mode nothing is ever refused or delayed.
 import { createHmac } from "node:crypto";
-import { createDriftCap, createStepUpGate, STEPUP_HEADER, STEPUP_VERSION, UNREADABLE_ACTION } from "./stepup.js";
+import { APP_RE, createDriftCap, createStepUpGate, STEPUP_HEADER, STEPUP_VERSION, UNREADABLE_ACTION } from "./stepup.js";
 import { DEFEND_KEY_CONTEXT, requireSecureUrl } from "./console.js";
 import { createSignedCall, readConnection } from "./signed-call.js";
 export { createDriftCap, createMemoryGrantStore, createStepUpGate } from "./stepup.js";
@@ -44,12 +44,12 @@ function noteOf(v) {
   for (const ch of v.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu, " ").trim()) { if (out.length + ch.length > 200) break; out += ch; }
   return out || null;
 }
-/** what the gate reads, taken once: the same request is asked about, approved and spent. Only the two body-length headers are
- *  kept, so an approval header a client sends is never looked at. */
+/** what the gate reads, taken once: the same request is asked about, approved and spent. Only the host and the headers that say
+ *  whether there is a body are kept, so an approval header a client sends is never looked at. */
 function viewOf(req) {
   const h = req.headers, get = (n) => (typeof h?.get === "function" ? h.get(n) : h?.[n]) ?? undefined;
-  return { method: req.method, url: req.url, originalUrl: req.originalUrl, baseUrl: req.baseUrl, path: req.path, body: req.body, httpVersionMajor: req.httpVersionMajor,
-    stream: req.stream ? { endAfterHeaders: req.stream.endAfterHeaders } : undefined, headers: { "content-length": get("content-length"), "transfer-encoding": get("transfer-encoding") } };
+  return { method: req.method, url: req.url, originalUrl: req.originalUrl, baseUrl: req.baseUrl, path: req.path, body: req.body, file: req.file, files: req.files, httpVersionMajor: req.httpVersionMajor,
+    stream: req.stream ? { endAfterHeaders: req.stream.endAfterHeaders } : undefined, headers: { host: get("host") ?? (typeof h?.get === "function" ? undefined : h?.[":authority"]), "content-type": get("content-type"), "content-length": get("content-length"), "transfer-encoding": get("transfer-encoding") } };
 }
 function answer(res, status, reason, extra) {
   res.statusCode = status;
@@ -76,6 +76,7 @@ export function createApprovals(o = {}) {
   requireSecureUrl(o.consoleUrl, "approvals", "consoleUrl");
   const { tripKey, base, timeoutMs, doFetch, now } = readConnection(o, "approvals");
   if (typeof o.identify !== "function") throw new Error("approvals: identify(req) is required: return the signed-in user, { userId } or { sessionId }");
+  if (typeof o.app !== "string" || !APP_RE.test(o.app)) throw new Error('approvals: app is required: a name for this app and environment, such as "shop-production" (lowercase letters, digits and _ . -). The approver sees it');
   const wireKey = hmac(tripKey, DEFEND_KEY_CONTEXT).digest(), secret = hmac(tripKey, "xw-stepup-tags-v1").digest();
   const tagOf = (who) => hmac(secret, `${STEPUP_VERSION}|id|${who}`).digest("hex");
 
@@ -103,7 +104,7 @@ export function createApprovals(o = {}) {
     if (a.state !== "spent" && a.state !== "not_spent") throw new Error("approvals: the approval could not be used");
     return a.state === "spent";
   } };
-  const gateFor = (rules) => createStepUpGate({ enabled: true, mode, secret, rules, store, storeTimeoutMs: timeoutMs + 500, identify: (v) => ids.get(v), caseSensitive: o.caseSensitive === true, onEvidence: o.onEvidence, onError, now });
+  const gateFor = (rules) => createStepUpGate({ enabled: true, app: o.app, mode, secret, rules, store, storeTimeoutMs: timeoutMs + 500, identify: (v) => ids.get(v), caseSensitive: o.caseSensitive === true, onEvidence: o.onEvidence, onError, now });
   const paths = gateFor(o.dangerous ?? []);
   const cap = createDriftCap({ enabled: !!o.readLimit, secret, base: o.readLimit?.perHour, onEvidence: o.onEvidence, onError, now });
 
@@ -122,7 +123,7 @@ export function createApprovals(o = {}) {
     let note = null;
     try { note = noteOf(o.describe?.(req, action)); } catch (e) { onError(e); }
     const p = (async () => {
-      const a = { ...(await call("ask", { identityTag, action, scopeTag, method: d.method, path: d.path.length > 512 ? `${d.path.slice(0, 509)}...` : d.path, note, hasQuery: d.query !== "", hasBody: d.bodyDigest !== "-", observed: !block })), scopeTag };
+      const a = { ...(await call("ask", { app: o.app, identityTag, action, scopeTag, method: d.method, path: d.path.length > 512 ? `${d.path.slice(0, 509)}...` : d.path, note, hasQuery: d.query !== "", hasBody: d.bodyDigest !== "-", observed: !block })), scopeTag };
       if (a.state !== "approved" && a.state !== "off") remember(k, a, block ? REPEAT_MS : WATCH_REPEAT_MS);
       return a;
     })().finally(() => pending.delete(k));
@@ -173,7 +174,8 @@ export function createApprovals(o = {}) {
     hold: (action) => mount(gateFor([{ action, path: "/" }])),
     reads: () => (req, res, next) => {
       if (cap.enabled && !planFresh()) void planNow();
-      const who = cap.enabled && plan.state === "on" ? signedIn(req) : null;
+      // counted unless the console's last signed word is that the plan is off: not knowing yet is no reason to skip the limit
+      const who = cap.enabled && plan.state !== "off" ? signedIn(req) : null;
       if (who && !cap.take(who).ok && block) return answer(res, 429, "read_limit");
       next();
     },

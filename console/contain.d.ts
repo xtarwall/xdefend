@@ -35,8 +35,9 @@ export interface Containment {
   check(req: any): Promise<{ contained: false } | { contained: true; status: 403 }>;
   /** pass it to the guard as trap.onEvict */
   caught(identity: ContainedIdentity, ctx: { readonly reason: string }): Promise<void>;
-  /** Express: call it when every route is mounted. signIn = your sign-in middleware; before = public route paths or routers that
-   *  may come first. A wrong order throws in contain mode and is said in observe mode. */
+  /** Express: call it when every route is mounted. signIn = your sign-in middleware; before = public route paths, routers and
+   *  functions that may come first. Both containment and sign-in must be mounted on the whole app, not under a path. A wrong or
+   *  unreadable order throws in contain mode and is said in observe mode. Other functions mounted before are named by onStatus. */
   checkOrder(app: any, o: { signIn: (...a: any[]) => unknown; before?: unknown[] }): void;
   /** resolves once the first list was read, or could not be */
   ready(): Promise<void>;

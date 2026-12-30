@@ -18,6 +18,9 @@ export interface ApprovalsOptions {
   consoleUrl?: string; orgId?: string; tripKey?: string;
   /** "observe" (default): nothing is held, the console shows what would have been. "block": hold until approved; refuse when the console cannot be reached. */
   mode?: "observe" | "block";
+  /** a name for this app AND its environment, e.g. "shop-production": lowercase letters, digits and _ . - (at most 64). The
+   *  approver sees it, and an approval given in one app is never valid in another. Give each app and environment its own. */
+  app: string;
   dangerous?: DangerousAction[];
   identify: (req: any) => ApprovalIdentity | null | undefined;
   /** a short note for the approver (at most 200 characters), e.g. "Export 1,204 customers". It is sent to your console: leave personal data out. */
@@ -62,7 +65,7 @@ export interface StepUpGate {
   scopeOf(req: any): string | null;
   describeScope(req: any): { method: string; path: string; decodedPath: string; query: string; bodyDigest: string; scope: string } | null;
 }
-export declare function createStepUpGate(opts: { enabled?: boolean; mode?: "observe" | "block" | (() => unknown); secret?: Uint8Array; rules?: DangerousAction[]; ttlSeconds?: number; identify?: (req: any) => ApprovalIdentity | null | undefined;
+export declare function createStepUpGate(opts: { enabled?: boolean; /** required once enabled: this app and environment */ app?: string; mode?: "observe" | "block" | (() => unknown); secret?: Uint8Array; rules?: DangerousAction[]; ttlSeconds?: number; identify?: (req: any) => ApprovalIdentity | null | undefined;
   scopeOf?: (req: any) => string | null; caseSensitive?: boolean; store?: GrantStore; storeTimeoutMs?: number; onEvidence?: (ev: any) => void; onError?: (e: unknown) => void; now?: () => number }): StepUpGate;
 export declare function createMemoryGrantStore(max?: number): GrantStore;
 export declare function createDriftCap(opts: { enabled?: boolean; secret?: Uint8Array; base?: number; windowMs?: number; shrink?: number; floor?: number; driftMemoryMs?: number; maxIdentities?: number;

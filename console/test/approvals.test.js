@@ -10,7 +10,7 @@ import { defendKey, signAnswer, DEFEND_SIGNATURE_HEADER } from "./console-helper
 const { createApprovals } = api;
 
 const ORG = randomUUID(), TRIP = randomBytes(32), KEY = defendKey(TRIP);
-const conn = { enabled: true, consoleUrl: "https://console.test", orgId: ORG, tripKey: TRIP.toString("base64url"), identify: (r) => r.user ?? null, onStatus: () => {} };
+const conn = { enabled: true, app: "shop-production", consoleUrl: "https://console.test", orgId: ORG, tripKey: TRIP.toString("base64url"), identify: (r) => r.user ?? null, onStatus: () => {} };
 const dangerous = [{ action: "customers.export", path: "/api/export" }];
 const req = (o = {}) => ({ method: "GET", url: "/api/export?all=1", headers: {}, httpVersionMajor: 1, user: { userId: "alice@example.com" }, ...o });
 const tick = () => new Promise((r) => setTimeout(r, 20));
@@ -153,6 +153,7 @@ test("off without a connection or without enabled (said once); half a connection
   assert.throws(() => createApprovals({ ...conn, consoleUrl: "http://console.test" }), /https/);
   assert.throws(() => createApprovals({ ...conn, mode: "Block" }), /mode must be/);
   assert.throws(() => createApprovals({ ...conn, identify: undefined }), /identify/);
+  for (const app of [undefined, "Shop Production"]) assert.throws(() => createApprovals({ ...conn, app }), /app is required/);
   assert.throws(() => createApprovals({ ...conn }).hold("Not OK"), /action must match/);
 });
 
@@ -172,7 +173,7 @@ test("only tags leave the app: no user id, query, body or header; the note is on
   const wire = c.raw.join("");
   for (const secret of ["alice", "S3CR3T", "4242", "C00KIE", "card"]) assert.ok(!wire.includes(secret), secret);
   const ask = c.calls.at(-1);
-  assert.deepEqual([ask.path, ask.hasQuery, ask.hasBody, ask.method], ["/api/export", true, true, "POST"]);
+  assert.deepEqual([ask.app, ask.path, ask.hasQuery, ask.hasBody, ask.method], ["shop-production", "/api/export", true, true, "POST"]);
   assert.ok(ask.note.length <= 200 && ask.note.startsWith("Export  customers.export"));
   assert.equal(app(c).tag("alice@example.com"), ask.identityTag.slice(0, 12));
 });
@@ -193,4 +194,31 @@ test("over HTTP: hold(action) on one route, the 403 body, and the read limit tha
   for (let i = 0; i < 6; i++) assert.equal(await read(), 200);
   a.drift({ userId: "7", sessionId: null }, "canary");
   assert.equal(await read(), 429, "12 an hour became 6");
+});
+
+test("one approval, another file, app, host or a rewritten address: held, and the approval stays unused", async () => {
+  const c = fakeConsole(), post = (o = {}) => req({ method: "POST", body: { note: "same" }, headers: { host: "a.example" }, ...o });
+  await app(c).check(post()); c.rows[0].status = "approved";
+  for (const file of [{ originalname: "a.csv" }, { originalname: "b.csv" }]) assert.equal((await app(c).check(post({ file }))).reason, "unreadable_request");
+  assert.equal((await app(c).check(post({ files: [{ originalname: "a.csv" }] }))).reason, "unreadable_request");
+  assert.equal((await app(c).check(post({ headers: { host: "a.example", "content-type": "Multipart/Form-Data; boundary=x" } }))).reason, "unreadable_request");
+  assert.equal((await app(c).check(post({ url: "http://b.example/api/export?all=1" }))).reason, "unreadable_request");
+  assert.equal((await app(c).check(post({ originalUrl: "/public?all=1" }))).reason, "unreadable_request");
+  assert.equal(c.rows.length, 1, "none of these was asked about");
+  assert.equal((await app(c, { app: "shop-staging" }).check(post())).reason, "approval_required");
+  assert.equal((await app(c).check(post({ headers: { host: "b.example" } }))).reason, "approval_required");
+  assert.equal(c.rows[0].status, "approved"); assert.equal((await app(c).check(post())).held, false);
+  assert.equal((await app(c, { mode: "observe" }).check(post({ file: {  originalname: "a" } }))).held, false, "observe holds nothing");
+});
+
+test("the read limit counts while the plan is not known yet; only a signed off skips it", async () => {
+  const run = async (set, n = 5) => {
+    const c = fakeConsole(); set(c);
+    const a = app(c, { readLimit: { perHour: 3 }, onError: () => {} }), reads = a.reads(), out = [];
+    for (let i = 0; i < n; i++) { const r = { setHeader() {}, end() { out.push(this.statusCode); } }; reads(req(), r, () => out.push(200)); if (i === 0) await tick(); }
+    return out;
+  };
+  assert.deepEqual(await run((c) => { c.down = true; }), [200, 200, 200, 429, 429], "console down since the start");
+  assert.deepEqual(await run((c) => { c.tamper = (r) => { r.sig = ""; r.text = r.text.replace(/"state":"\w+"/, '"state":"off"'); }; }), [200, 200, 200, 429, 429], "an unsigned off");
+  assert.deepEqual(await run((c) => { c.plan = false; }), [200, 200, 200, 200, 200], "a signed off");
 });
