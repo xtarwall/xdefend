@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Front door, Python function wrappers (Cloud Functions, Azure Functions): each match is now logged as one JSON line on
+  stdout, the same fields as the Node wrappers (time, observed or blocked, rule, method, path without its query, client
+  IP); `log=False` or `XDEFEND_LOG=off` turns it off, your own `on_event` replaces it. Found on a real Cloud Function,
+  where the Python wrapper blocked correctly but logged nothing.
+- Front door docs, Cloud Functions (Node.js): the folder shape the adapter needs (`front/gcp/index.js` with
+  `shared.js`, `traps.js`, `traps-core.js` one level up), `"type": "module"`, a deploy line; the Go wrappers' missing log
+  line is written down.
+
 ## 0.1.13 (29 December 2026)
 - Release: core 0.1.13 on npm, JSR, PyPI, RubyGems, Packagist, Maven Central, NuGet and Go (`go/v0.1.13`, then the front-door module `front/go/v0.1.13`, whose `go.mod` now requires `github.com/xtarwall/xdefend/go v0.1.13`). 0.1.12 reached npm, JSR, Packagist and Go only; other registries go from their last version to 0.1.13.
 - Rust: core `xdefend` 0.7.0 ships now (it was set for 0.1.12 but never published; crates.io still serves 0.6.0). It adds `Sink::is_live` and carries the API breaks listed under 0.1.12; `xdefend-console` 0.1.0 (first upload) needs `xdefend` 0.7.0, so publish the core crate first.

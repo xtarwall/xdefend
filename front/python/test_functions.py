@@ -101,6 +101,33 @@ class GcpFunctionsFramework(unittest.TestCase):
         self.assertNotIn("/.env", ran)
         self.assertNotIn("/item", ran)
 
+    def test_match_logged_as_one_json_line(self):
+        # proven on a real Cloud Function 30 Dec 2026: before this, the Python wrapper logged nothing
+        import contextlib
+        import io
+        from functions_framework import create_app
+        c = create_app(target="hello", source=self.src, signature_type="http").test_client()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            r = c.get("/?file=../../../../etc/passwd", headers={"X-Forwarded-For": "203.0.113.7, 198.51.100.20"})
+        self.assertEqual(r.status_code, 403)
+        lines = [json.loads(x) for x in out.getvalue().splitlines() if x.startswith("{")]
+        self.assertEqual(len(lines), 1, out.getvalue())
+        rec = lines[0]
+        self.assertEqual((rec["xdefend"], rec["rule"], rec["method"], rec["path"], rec["ip"]),
+                         ("blocked", "traversal.parent-dir", "GET", "/", "198.51.100.20"))
+        self.assertTrue(rec["t"].endswith("Z"))
+        self.assertNotIn("passwd", out.getvalue(), "never the query")
+
+    def test_log_off(self):
+        from xdefend_gcp import with_xdefend
+        for kw, env in (({"log": False}, {}), ({}, {"XDEFEND_LOG": "off"})):
+            fn = with_xdefend(lambda request: "x", mode="block", env=env, **kw)
+            self.assertIsNone(fn.guard._on_event, (kw, env))
+        seen = []
+        custom = with_xdefend(lambda request: "x", mode="block", env={}, on_event=seen.append)
+        self.assertEqual(custom.guard._on_event, seen.append, "your own on_event replaces the default line")
+
     def test_observe_runs_the_function(self):
         from functions_framework import create_app
         c = create_app(target="watch", source=self.src, signature_type="http").test_client()
