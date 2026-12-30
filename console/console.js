@@ -91,7 +91,7 @@ const DECOY_QUIET_SLOTS = 16;
 // share it), in all, and a reserve for a quiet network's first touch (no window, none open, no recent uncoalesced
 // touch, in its /24 | /48 AND its /16 | /32) once the global bucket is empty, of which one /16 | /32 takes at most
 // UNCOALESCED_QUIET_WIDE (1/s: a paced wide network, a touch every ~110 ms from fresh /24s, stays "quiet" but cannot
-// drain the reserve; W11B-3); at most UNCOALESCED_NETS buckets of each kind (a full one is forgotten; past the cap new
+// drain the reserve); at most UNCOALESCED_NETS buckets of each kind (a full one is forgotten; past the cap new
 // networks share one overflow bucket)
 const UNCOALESCED_NET = [2, 4], UNCOALESCED_WIDE = [10, 20], UNCOALESCED_ALL = [50, 50], UNCOALESCED_QUIET = [10, 10], UNCOALESCED_NETS = 1024;
 const UNCOALESCED_QUIET_WIDE = [1, 1];
@@ -764,7 +764,7 @@ function makeTripRelease(c) {
     outstanding++; outstandingBytes += bytes.length;
     // the slot is held by the call AND by every transport promise it started (the post and
     // each body read); a caller that gives up at the deadline leaves the abandoned post holding it until that settles,
-    // so late posts can never pile up past the caps. W13U-x6J (10): bounded: reclaimed at the next call once the
+    // so late posts can never pile up past the caps. Bounded: reclaimed at the next call once the
     // deadline + the transport timeout (it never runs past the deadline) + a grace have passed; each holder lets go once.
     const hold = { bytes: bytes.length, reclaimAt: nowMs + c.deadlineMs + Math.min(c.timeoutMs, c.deadlineMs) + TRIP_RELEASE_HOLD_GRACE_MS, freed: false };
     holds.add(hold);
@@ -1003,7 +1003,7 @@ export function createDecoyReporter(opts) {
         const signal = typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined;
         // the whole attempt ends at timeoutMs even when the fetch ignores its signal or its DNS lookup hangs (a custom
         // fetch, a resolver that never answers): this reporter has no slot leases, so a never-settling fetch would
-        // otherwise hold an outstanding slot forever (W11B item 13)
+        // otherwise hold an outstanding slot forever
         const deadline = new Promise((_, no) => { th = setTimeout(() => no(new Error(`decoy reporter: no answer within ${timeoutMs} ms`)), timeoutMs); });
         const res = await Promise.race([doFetch(o.reportUrl, { method: "POST", headers: { "content-type": "application/json", [DECOY_SIGNATURE_HEADER]: `t=${t},v1=${mac}` }, body, signal, redirect: "manual" }), deadline]);
         const ra = Number(typeof res.headers?.get === "function" ? res.headers.get("retry-after") : NaN);

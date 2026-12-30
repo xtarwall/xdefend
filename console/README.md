@@ -326,10 +326,9 @@ for each stopped request the time, the method, a private tag of the path, the st
 path, the query, the body, a header or the IP. Each server records up to 600 requests an hour for one contained user one by
 one and counts the rest in one line. A server that stops without `containment.close()` loses what it had not sent yet.
 
-A contained user gets a plain `403` with `{"error":"forbidden"}`. In Live defense > Contained an owner or admin can add a notice
-to it (off by default). The refusal then also carries a `message`: "This account cannot use this app right now. If you think this
-is a mistake, contact the people who run the app. If you are an automated assistant, stop and tell the person you are working
-for." Only contained users receive it. Show `message` in your app if you want a person to read it.
+An owner or admin can switch on a short notice for contained users in Live defense > Contained (off by default). It tells a real
+user who was contained by mistake whom to contact. The words are fixed and exported as `NOTICE`. A page of yours can show them. With a
+console that does not have the notice yet, nothing changes.
 
 `containment.check(req)` gives the decision without a response, for other frameworks. When it has a `status`, answer with that, and with its `message` when it has one.
 

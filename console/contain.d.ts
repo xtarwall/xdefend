@@ -56,6 +56,6 @@ export interface Containment {
   /** the private tag the Contained page shows for this user */
   tag(who: ContainedIdentity | string | number): string | null;
 }
-/** the fixed words a contained user gets when the notice is switched on in the console */
+/** the fixed words of the optional notice, off until an owner or admin switches it on in the console */
 export declare const NOTICE: string;
 export declare function createContainment(opts: ContainmentOptions): Containment;
