@@ -305,8 +305,9 @@ Know this before you rely on it:
 
 - The guard itself must run with `mode: "block"` and `contain: true`. With the guard in `observe` nobody is ever caught, so nobody
   is contained. Only containment starts in `observe`.
-- A request that carries your planted key **and** a `Cookie` header is caught only when it is a script request from your own pages
-  (`Sec-Fetch-Site: same-origin`). Any other one is reported and contains nobody. This is on purpose: otherwise another website could make a real user's
+- A planted key catches a user only when the request is a script request from your own pages, or comes from a client that sends no
+  `Cookie` header and none of the headers a browser adds (`Origin`, `Sec-Fetch-*`; Node's own `fetch` adds one too). Any other
+  request with the key is reported and contains nobody. This is on purpose: otherwise another website could make a real user's
   browser send the key and get that user contained. A stolen session is usually a cookie, so do not count on the planted key alone.
 - It covers the routes mounted after it, on servers that run it. A route before it, another service or a direct database
   connection is not covered. `checkOrder` throws for a route or router mounted earlier and names every other function mounted

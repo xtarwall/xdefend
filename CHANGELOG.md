@@ -15,8 +15,8 @@
   fixed and exported as `NOTICE`. With a console that does not have the notice yet, nothing changes.
 - Types: `reporter: createConsoleReporter(...)` now compiles under TypeScript `strict` with core 0.1.14. The exporter examples in the
   README compile too.
-- README: `contain` needs the guard in `mode: "block"`. It also says when a planted key contains nobody (a request that carries a
-  `Cookie` header and does not come from a script on your own pages) and which files use the network.
+- README: `contain` needs the guard in `mode: "block"`. It also says when a planted key catches nobody (a request with a `Cookie`
+  header or browser headers that does not come from a script on your own pages) and which files use the network.
 
 ## Console plug-in 0.1.5 (30 December 2026)
 
