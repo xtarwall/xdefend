@@ -28,3 +28,19 @@ T::test('guard-misses: a report-only body view never suppresses a later view har
     T::eq(null, $d['respond'], 'a content field is never refused in block mode');
     T::eq('xss.stored-script', $d['rule']);
 });
+
+// PHP has no in-process parallelism: this is a SEQUENTIAL reuse test. One guard answers an alternating stream of a
+// never-markup refusal (name) and a content report (body); each verdict must stay its own (the fix keeps the match
+// context in a local $ctxOut, never on the shared guard, so one request never leaks into the next).
+T::test('guard-misses: sequential reuse keeps each verdict (no state bleed between requests)', static function (): void {
+    $g = XDefend::create(['mode' => 'block', 'hints' => false]);
+    $name = Body::info('json', null, '{"name":"<script>x</script>"}', true, 'application/json', 102400)[0][0];
+    $body = Body::info('json', null, '{"body":"<script>x</script>"}', true, 'application/json', 102400)[0][0];
+    for ($i = 0; $i < 40; $i++) {
+        $r = $g->decide(['method' => 'POST', 'url' => '/x', 'headers' => [], 'ip' => '198.' . ($i % 200 + 1) . '.100.1', 'views' => [$name]]);
+        T::eq(403, $r['respond']['status'] ?? null, 'never-markup refusal #' . $i);
+        T::eq('xss.stored-script', $r['rule']);
+        $o = $g->decide(['method' => 'POST', 'url' => '/x', 'headers' => [], 'ip' => '198.' . ($i % 200 + 1) . '.100.2', 'views' => [$body]]);
+        T::eq(null, $o['respond'], 'content report #' . $i . ' must not be refused');
+    }
+});

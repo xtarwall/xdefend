@@ -44,4 +44,27 @@ class GuardMissesViewsTest < Minitest::Test
     assert_equal "ssrf.metadata-host", d["rule"], "the alt_url's SSRF refusal must win over the view's content report"
     assert_equal 403, d["respond"]["status"]
   end
+
+  # No shared state leaks across concurrent requests: a never-markup refusal (name) and a content report (body)
+  # fired on one shared guard from many threads must each keep their own verdict. The fix keeps the match context
+  # in locals (match_info / decide), so there is no per-request state on the shared guard.
+  def test_concurrent_no_state_leak
+    g = guard
+    leaks = Queue.new
+    threads = []
+    40.times do |i|
+      threads << Thread.new do
+        d = g.decide({ "method" => "POST", "url" => "/x", "headers" => {}, "ip" => "198.#{i % 200 + 1}.100.1",
+                       "views" => [{ "name" => "<script>x</script>" }] })
+        leaks << "refusal leaked: #{d['rule']}" unless d["respond"] && d["respond"]["status"] == 403 && d["rule"] == "xss.stored-script"
+      end
+      threads << Thread.new do
+        d = g.decide({ "method" => "POST", "url" => "/x", "headers" => {}, "ip" => "198.#{i % 200 + 1}.100.2",
+                       "views" => [{ "body" => "<script>x</script>" }] })
+        leaks << "report leaked a refusal: #{d['rule']}" unless d["respond"].nil?
+      end
+    end
+    threads.each(&:join)
+    assert leaks.empty?, (leaks.empty? ? "" : leaks.pop)
+  end
 end
