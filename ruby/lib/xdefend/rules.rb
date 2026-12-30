@@ -994,6 +994,75 @@ module XDefend
 
     NOT_PARSED = Object.new.freeze
 
+    # ---- the stored-XSS rule's key-aware body walk (rules.js storedScriptScan) ----------------------------------------
+    # a <script tag OR an inline event handler (the shared xss_unit tokenizer / backstop); NO javascript: branch.
+    def self.stored_script_sig(s)
+      P["storedScript"].match?(s) || xss_unit(s)
+    end
+
+    # a content field (REPORT only, never refuse); checked FIRST so it wins when a key matches both classes.
+    def self.stored_content_key(k)
+      P["xssContentKey"].match?(k)
+    end
+
+    # a never-markup field (REFUSE), only when NOT a content field.
+    def self.stored_never_markup_key(k)
+      !stored_content_key(k) && P["xssNeverMarkupKey"].match?(k)
+    end
+
+    # walk a parsed body keeping each string's immediate object key (an array element inherits the nearest object key; a
+    # keyless / top-level string has key nil). Returns [fired, refuse_key]. Iterative, object/array cycles skipped.
+    def self.stored_script_walk(root)
+      fired = false
+      refuse = false
+      seen = {}.compare_by_identity
+      stack = [[root, nil]]
+      until stack.empty?
+        v, key = stack.pop
+        case v
+        when String, Symbol
+          s = v.is_a?(Symbol) ? v.to_s : to_u(v)
+          if stored_script_sig(s)
+            fired = true
+            refuse = true if !key.nil? && stored_never_markup_key(key)
+          end
+        when Array
+          next if seen.key?(v)
+          seen[v] = true
+          v.reverse_each { |x| stack << [x, key] } # inherit the nearest object key
+        when Hash
+          next if seen.key?(v)
+          seen[v] = true
+          v.each { |k, x| stack << [x, key_of(k)] }
+        end
+      end
+      [fired, refuse]
+    end
+
+    # a body the app parsed into a container (body_obj) is walked whole; otherwise the body TEXT is JSON-parsed ONLY when
+    # it was read whole (not truncated) — a cut or non-JSON body never fires.
+    def self.stored_script_scan(c)
+      root = nil
+      if c.body_obj.is_a?(Hash) || c.body_obj.is_a?(Array)
+        root = c.body_obj
+      elsif !c.body.empty? && c.truncated != true
+        root = begin
+          js_json_parse(c.body)
+        rescue ArgumentError
+          nil
+        end
+      end
+      return [false, false] if root.nil?
+      stored_script_walk(root)
+    end
+
+    # the hit is REPORT-only (a content field, not a never-markup key, and not an opted-in route): it yields to any later
+    # hard rule and is never refused.
+    def self.stored_script_soft(c)
+      fired, refuse = stored_script_scan(c)
+      fired && !refuse && c.xss_refuse_route != true
+    end
+
     def self.ssrf_units(c)
       units = [c.path]
       c.params.each do |k, v|
@@ -1293,13 +1362,19 @@ module XDefend
         P["xssScriptOrJsUrl"].match?(c.query) || c.parts.any? { |x| xss_unit(x) } ||
           c.params.any? { |k, v| xss_unit(k) || (!v.nil? && xss_unit(v)) }
       },
+      "xss.stored-script" => ->(c) { stored_script_scan(c)[0] },
       "authz.jwt-alg-none" => ->(c) { jwt_alg_none(c) },
       "encoding.overlong" => ->(c) { c.malformed },
       "money.negative-amount" => ->(c) { P["moneyNegativeBody"].match?(c.body) || money_neg_query(c) },
       "probe.scanner-ua" => ->(c) { P["scannerUa"].match?(c.header("user-agent")) }
     }.freeze
 
-    Rule = Struct.new(:id, :family, :title, :test) do
+    # a REPORT-only (report, never refuse) predicate per rule id; only xss.stored-script has one (a content-field hit)
+    SOFTS = {
+      "xss.stored-script" => ->(c) { stored_script_soft(c) }
+    }.freeze
+
+    Rule = Struct.new(:id, :family, :title, :test, :soft) do
       def match?(ctx)
         test.call(ctx)
       end
@@ -1308,7 +1383,7 @@ module XDefend
     missing = SPEC["rules"].map { |r| r["id"] }.reject { |id| TESTS.key?(id) }
     raise "xdefend: rules.json names rules this version does not implement: #{missing.join(', ')}" unless missing.empty?
 
-    RULES = SPEC["rules"].sort_by { |r| r["order"] }.map { |r| Rule.new(r["id"], r["family"], r["title"], TESTS[r["id"]]).freeze }.freeze
+    RULES = SPEC["rules"].sort_by { |r| r["order"] }.map { |r| Rule.new(r["id"], r["family"], r["title"], TESTS[r["id"]], SOFTS[r["id"]]).freeze }.freeze
 
     # ---- the request context ----------------------------------------------------------------------------------------
     def self.opt(h, k)
@@ -1333,7 +1408,7 @@ module XDefend
       v.to_s
     end
 
-    Context = Struct.new(:method, :path, :query, :params, :parts, :malformed, :headers, :body, :body_obj) do
+    Context = Struct.new(:method, :path, :query, :params, :parts, :malformed, :headers, :body, :body_obj, :truncated, :xss_refuse_route) do
       def header(name)
         Rules.header_of(headers, name)
       end
@@ -1367,18 +1442,22 @@ module XDefend
       raw_query = js_slice(q ? raw[(q + 1)..-1] : "", C["queryMax"])
       body = ""
       body_obj = nil
+      truncated = false
       b = opt(info, "body")
       if inspect_body && !b.nil?
         if b.is_a?(String)
           b = to_u(b)
           body = whole ? b : js_slice(b, max_body)
+          truncated = !whole && body.length < b.length
         elsif b.is_a?(Hash) || b.is_a?(Array)
           body_obj = b
-          body = begin
-            whole ? js_stringify(b) : js_slice(js_stringify(b), max_body)
+          full = begin
+            js_stringify(b)
           rescue ArgumentError
             ""
           end
+          body = whole ? full : js_slice(full, max_body)
+          truncated = !whole && body.length < full.length
         end
       end
       dec = ->(x) { lenient_decode(x.tr("+", " ")) }
@@ -1398,13 +1477,26 @@ module XDefend
         P["overlong"].match?(raw_path) || P["overlong"].match?(raw_query),
         opt(info, "headers"),
         body,
-        body_obj
+        body_obj,
+        truncated,
+        false
       )
     end
 
     # the first rule the request matches, or nil
     def self.match_rules(ctx, rules = nil)
-      (rules || RULES).find { |r| r.test.call(ctx) }
+      # a REPORT-only xss.stored-script content hit is remembered but YIELDS to any later hard match; it is the decision
+      # only when nothing after it matches (rules.js matchRules provisional soft).
+      soft = nil
+      (rules || RULES).each do |r|
+        next unless r.test.call(ctx)
+        if soft.nil? && !r.soft.nil? && r.soft.call(ctx)
+          soft = r
+          next
+        end
+        return r
+      end
+      soft
     end
   end
 end

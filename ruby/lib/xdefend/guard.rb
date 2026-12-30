@@ -21,7 +21,9 @@ module XDefend
   end
   UNINSPECTABLE.freeze
 
-  SyntheticRule = Struct.new(:id, :family, :title)
+  # :soft is always nil here (a synthetic body.* refusal is never a report-only content hit); it exists so the guard can
+  # read r.soft on ANY rule without a NoMethodError that would fail the decision OPEN (review 22:43, CRITICAL).
+  SyntheticRule = Struct.new(:id, :family, :title, :soft)
   UNINSPECTABLE_ID = "body.uninspectable"
   TOO_LARGE_ID = "body.too-large"
   ENCODING_ID = "body.encoding"
@@ -206,7 +208,8 @@ module XDefend
     "response_tripwire" => :response_tripwire, "responseTripwire" => :response_tripwire, "contain" => :contain,
     "trap" => :trap, "reporter" => :reporter,
     "identity_list" => :identity_list, "identityList" => :identity_list, "quarantine" => :quarantine,
-    "quarantine_identity" => :quarantine_identity, "quarantineIdentity" => :quarantine_identity
+    "quarantine_identity" => :quarantine_identity, "quarantineIdentity" => :quarantine_identity,
+    "xss_stored_refuse_routes" => :xss_stored_refuse_routes, "xssStoredRefuseRoutes" => :xss_stored_refuse_routes
   }.freeze
   # deny-set membership is tested during the scan (XDefend.identity_hit), short-circuiting on the first hit, bounded by
   # this many EXAMINED values (guard.js IDENTITY_SCAN_CAP): an intentional DoS bound, a silent short-circuit, never
@@ -273,6 +276,14 @@ module XDefend
       @hints = o[:hints] != false
       off = Array(o[:disable]).map(&:to_s)
       @rule_list = (o[:rules] || Rules::RULES).reject { |r| off.include?(r.id) }
+      # xss.stored-script per-route opt-in (default none): request paths where a content-field hit may refuse too
+      xrr = o[:xss_stored_refuse_routes]
+      unless xrr.nil?
+        unless xrr.is_a?(Array) && xrr.all? { |p| p.is_a?(String) && p.start_with?("/") }
+          raise ArgumentError, 'live guard: xss_stored_refuse_routes must be an array of request paths starting with "/"'
+        end
+        @xss_refuse_routes = xrr
+      end
       @uninspectable_on = !off.include?(UNINSPECTABLE_ID)
       @too_large_on = !off.include?(TOO_LARGE_ID)
       @encoding_on = !off.include?(ENCODING_ID)
@@ -382,6 +393,9 @@ module XDefend
       # AND the app's OWN mode :block (allow_block not false) AND the hook supplied
       tp = o[:trap]
       raise ArgumentError, "xdefend: trap must be a Hash" if !tp.nil? && !tp.is_a?(Hash)
+      # canonicalise the xss-stored-refuse routes with the SAME helper and case fold the slam gate uses (review 22:31 #3)
+      @slam_case = Contain.get(tp, "case_sensitive_paths") == true
+      @xss_refuse_routes_canon = @xss_refuse_routes&.each_with_object({}) { |p, h| h[Slam.canon_path(p, @slam_case)] = true }
       Contain::HOOKS.each do |h|
         v = Contain.get(tp, h)
         raise ArgumentError, "xdefend: trap.#{h} must be callable" if !v.nil? && !v.respond_to?(:call)
@@ -577,9 +591,19 @@ module XDefend
       r = nil
       forced = false
       begin
+        # a REPORT-only xss.stored-script content hit in a slam / rising (forced) pass is PROVISIONAL and non-suppressing:
+        # reset it so the full pass (which includes xss.stored-script and any later hard rule) decides. A content field is
+        # never refused, even under a slam / rising rule. Only a HARD forced match sets forced.
+        soft_yield = lambda do |rr|
+          rr && rr.respond_to?(:soft) && !rr.soft.nil? && !@last_match_ctx.nil? && rr.soft.call(@last_match_ctx)
+        end
         unless forced_rules.empty?
           r = match_info(info, ib, forced_rules)
-          forced = !r.nil?
+          if soft_yield.call(r)
+            r = nil
+          else
+            forced = !r.nil?
+          end
         end
         # RISING block rules (W13U-x5): tried first, as a slammed rule is, so an earlier rule's observe-only match never
         # hides them; they block in observe mode too (an org's allow-block choice), never with allow_block false
@@ -587,7 +611,11 @@ module XDefend
           rr = @rule_list.select { |x| rb[x.id] }
           unless rr.empty?
             r = match_info(info, ib, rr)
-            forced = !r.nil?
+            if soft_yield.call(r)
+              r = nil
+            else
+              forced = !r.nil?
+            end
           end
         end
         r ||= match_info(info, ib, rules)
@@ -610,9 +638,18 @@ module XDefend
         return { "respond" => R["blocked"].dup, "rule" => UNSCANNED_ID }
       end
       return { "respond" => nil, "rule" => nil } if r.nil?
-      # an observe-only match of another rule never skips the body refusal a slammed body-reading rule forces
-      body_refused = forced_body && !forced && !r.equal?(ur) && (!ur.nil? || body_cut)
-      action = blocking || forced ? "blocked" : "observed"
+      # a REPORT-only match (xss.stored-script on a content field): reported in BOTH modes, never a 403. Only true when r
+      # is the provisional soft match (no hard rule matched); read r.soft defensively (a synthetic rule never fires it).
+      report_only = r.respond_to?(:soft) && !r.soft.nil? && !@last_match_ctx.nil? && r.soft.call(@last_match_ctx)
+      # an observe-only match of another rule never skips the body refusal a slammed body-reading rule forces. A
+      # REPORT-only decision must not suppress it either: a cut body in ANY mode, and an unread-body refusal in block /
+      # forced mode, still answer, even when the only matching rule is the content-field report.
+      body_refused = if report_only
+                       body_cut || (!ur.nil? && (blocking || forced_body))
+                     else
+                       forced_body && !forced && !r.equal?(ur) && (!ur.nil? || body_cut)
+                     end
+      action = (blocking || forced) && !report_only ? "blocked" : "observed"
       XDefend.hint_once(r.id, action) if @hints && @reporter.nil? && !XDefend.hinted
       # on_event (built lazily): a rule match. Among the synthetic body.* rules ONLY body.unscanned reaches on_event
       # (body.too-large / body.encoding / body.uninspectable do not), as in guard.js and every port. The reporter gets
@@ -631,6 +668,8 @@ module XDefend
         refusal = ur && (body_refused || r.equal?(ur)) ? UNREAD_RESPONSES[ur.id] : nil
         return { "respond" => (refusal || R["blocked"]).dup, "rule" => r.id }
       end
+      # report-only: the event was emitted (observed) above; never a 403, never counted toward the repeat-source limit
+      return { "respond" => nil, "rule" => r.id } if report_only
       return { "respond" => nil, "rule" => r.id } unless blocking
       return { "respond" => UNREAD_RESPONSES[r.id].dup, "rule" => r.id } if UNREAD_RESPONSES.key?(r.id)
       begin
@@ -815,7 +854,18 @@ module XDefend
       end
     end
 
+    def xss_route?(path)
+      !@xss_refuse_routes_canon.nil? && @xss_refuse_routes_canon.key?(Slam.canon_path(path, @slam_case))
+    end
+
+    def ctx_for(one, ib, whole = false)
+      c = Rules.request_context(one, inspect_body: ib, max_body: @max_body, whole: whole)
+      c.xss_refuse_route = xss_route?(c.path)
+      c
+    end
+
     def match_info(info, ib, rules = @rule_list)
+      @last_match_ctx = nil
       views = ib ? info["views"] : nil
       urls = [info["url"]] + Array(info["alt_urls"])
       urls.each_with_index do |url, n|
@@ -823,13 +873,21 @@ module XDefend
         if n.zero? && views.is_a?(Array) && !views.empty?
           # each view runs through the rules whole and on its own, never joined to another and cut
           views.each do |v|
-            r = Rules.match_rules(Rules.request_context(one.merge("body" => v), inspect_body: true, max_body: @max_body, whole: true), rules)
-            return r if r
+            c = ctx_for(one.merge("body" => v), true, true)
+            r = Rules.match_rules(c, rules)
+            if r
+              @last_match_ctx = c
+              return r
+            end
           end
         else
           one = one.merge("body" => nil) if n > 0
-          r = Rules.match_rules(Rules.request_context(one, inspect_body: ib, max_body: @max_body), rules)
-          return r if r
+          c = ctx_for(one, ib)
+          r = Rules.match_rules(c, rules)
+          if r
+            @last_match_ctx = c
+            return r
+          end
         end
       end
       nil
