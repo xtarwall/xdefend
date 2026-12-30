@@ -363,6 +363,18 @@ test("finding 2: a report-only content view never hides a later view's hard refu
   assert.equal(d.respond?.status, 403);
 });
 
+test("finding 10: a two-view body reports the same content hit ONCE, not once per view (de-dupe)", async () => {
+  const events = [];
+  const g = createLiveGuard({ mode: "block", hints: false, rateLimit: false, onEvent: (e) => events.push(e) });
+  // two charset views of one body, both carrying a content-field <script that READS the same report-only hit
+  const views = [{ body: "<script>x</script>" }, { description: "<script>x</script>" }];
+  const info = { method: "POST", url: "/api/notes", headers: {}, ip: "203.0.113.9", body: views[0] };
+  const d = await decideViews(g, info, views, { inspectBody: true, maxBody: MAX_BODY });
+  assert.equal(d.respond, null, "report-only: never a 403");
+  assert.equal(d.rule, "xss.stored-script");
+  assert.equal(events.filter((e) => e.type === "rule_match" && e.ruleId === "xss.stored-script").length, 1, "the content hit is reported exactly once across the two views");
+});
+
 test("views: a UTF-8-only probe after 60 KB of windows-1252 padding is blocked (the UTF-8 view is read whole)", async () => {
   const { r, d } = await viewsDecide("block", padTo(UTF8_ONLY, 60_000 + UTF8_ONLY.length));
   assert.equal(r.views.length, 2);

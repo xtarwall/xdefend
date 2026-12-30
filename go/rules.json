@@ -100,9 +100,9 @@
       "order": 8,
       "id": "xss.stored-script",
       "family": "injection",
-      "title": "a stored script tag or inline event handler in a request body (reported for content fields, refused for never-markup fields such as name, title or email)",
+      "title": "a stored script tag or inline event handler in a request body (reported by default; a route may opt in to refuse it)",
       "consoleToggle": false,
-      "procedure": "walk the parsed body keeping each string's immediate object key (array elements inherit the nearest key; bodyObj walked whole, else JSON.parse(body) only when not truncated, a cut/non-JSON body never fires): fired = any string value matches storedScript OR xssUnit (NO javascript: branch); test = fired. The match REPORTS (observe, both modes) unless a firing value sits under a never-markup key (xssNeverMarkupKey and not xssContentKey) or the request path is in the guard's xssStoredRefuseRoutes, when it REFUSES (403 in block mode). A soft/report-only match yields to any later matching rule."
+      "procedure": "walk the parsed body (bodyObj walked whole, else JSON.parse(body) only when not truncated, a cut/non-JSON body never fires): fired = any string value matches storedScript OR xssUnit (NO javascript: branch); test = fired. REPORT-ONLY BY DEFAULT for EVERY key (observe AND block mode, never a 403 on its own: a title/name/author may legitimately mention <script>). It REFUSES (403 in block mode) ONLY when the request path is in the guard's xssStoredRefuseRoutes (soft = fired AND path not opted-in). The key classifiers (xssContentKey/xssNeverMarkupKey) no longer force a refusal; ports may drop the key tracking. A soft/report-only match yields to any later matching rule and is never counted toward the repeat-source limit."
     },
     {
       "order": 9,
@@ -126,7 +126,7 @@
       "family": "business-logic",
       "title": "a negative amount, price, quantity, total, tip or seat count (disable it if your API takes signed adjustments)",
       "consoleToggle": true,
-      "procedure": "moneyNegativeBody on body || any query param whose value is negative (^-\\s*[0-9]) and whose key's last non-empty non-numeric segment (split on '[' ']' '.') is a moneyFields name (ASCII-lower, whole)"
+      "procedure": "on the body: moneyNegativeBody (original names: amount/price/unit_price/unitprice/quantity/qty/total/subtotal) OR moneyNegativeBodyStrict (NEW names: tip/gratuity/seats/seat_count/seatcount — the WHOLE value must be a negative number, so prose like {\\\"tip\\\":\\\"- 1 cup flour\\\"} never fires). On the query: a param fires only when its key is a money QUANTITY key — a bare money name, name[] or name[N] (regex ^([^[\\].]+)(\\[\\]|\\[[0-9]+\\]|\\.[0-9]+)?$, group 1 ASCII-lower in moneyFields) — AND its value passes the test for that name: ORIGINAL names ^-WS*[0-9] (value begins with a negative number), NEW names ^-WS*[0-9][0-9.]*WS*$ (the whole value is a negative number). A money name UNDER another key (sort[price]=-1, filter[total]=-5, min.price=-1, price[gte]=-10) is a list bound, NOT a quantity, and never fires. WS = the portable whitespace class (JS_WS), so a no-break space between the minus and the digit is caught in every port exactly as JS \\s."
     },
     {
       "order": 12,
@@ -206,9 +206,15 @@
       "re2": true
     },
     "moneyNegativeBody": {
-      "js": "\"(?:amount|price|unit_price|unitprice|quantity|qty|total|subtotal|tip|gratuity|seats|seat_count|seatcount)\"\\s*:\\s*(?:\\[\\s*(?:(?:\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"|[^\"\\[\\]{},\\s]+)\\s*,\\s*)*)?\"?-\\s*\\d",
+      "js": "\"(?:amount|price|unit_price|unitprice|quantity|qty|total|subtotal)\"\\s*:\\s*(?:\\[\\s*(?:(?:\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"|[^\"\\[\\]{},\\s]+)\\s*,\\s*)*)?\"?-\\s*\\d",
       "flags": "i",
-      "portable": "\"(?:[aA][mM][oO][uU][nN][tT]|[pP][rR][iI][cC][eE]|[uU][nN][iI][tT]_[pP][rR][iI][cC][eE]|[uU][nN][iI][tT][pP][rR][iI][cC][eE]|[qQ][uU][aA][nN][tT][iI][tT][yY]|[qQ][tT][yY]|[tT][oO][tT][aA][lL]|[sS][uU][bB][tT][oO][tT][aA][lL]|[tT][iI][pP]|[gG][rR][aA][tT][uU][iI][tT][yY]|[sS][eE][aA][tT][sS]|[sS][eE][aA][tT]_[cC][oO][uU][nN][tT]|[sS][eE][aA][tT][cC][oO][uU][nN][tT])\"[\\x09-\\x0d    -     　﻿]*:[\\x09-\\x0d    -     　﻿]*(?:\\[[\\x09-\\x0d    -     　﻿]*(?:(?:\"(?:[^\"\\\\]|\\\\[\\d\\D])*\"|[^\\x09-\\x0d \",\\[\\]{}   -     　﻿]+)[\\x09-\\x0d    -     　﻿]*,[\\x09-\\x0d    -     　﻿]*)*)?\"?-[\\x09-\\x0d    -     　﻿]*[0-9]",
+      "portable": "\"(?:[aA][mM][oO][uU][nN][tT]|[pP][rR][iI][cC][eE]|[uU][nN][iI][tT]_[pP][rR][iI][cC][eE]|[uU][nN][iI][tT][pP][rR][iI][cC][eE]|[qQ][uU][aA][nN][tT][iI][tT][yY]|[qQ][tT][yY]|[tT][oO][tT][aA][lL]|[sS][uU][bB][tT][oO][tT][aA][lL])\"[\\x09-\\x0d    -     　﻿]*:[\\x09-\\x0d    -     　﻿]*(?:\\[[\\x09-\\x0d    -     　﻿]*(?:(?:\"(?:[^\"\\\\]|\\\\[\\d\\D])*\"|[^\\x09-\\x0d \",\\[\\]{}   -     　﻿]+)[\\x09-\\x0d    -     　﻿]*,[\\x09-\\x0d    -     　﻿]*)*)?\"?-[\\x09-\\x0d    -     　﻿]*[0-9]",
+      "re2": true
+    },
+    "moneyNegativeBodyStrict": {
+      "js": "\"(?:tip|gratuity|seats|seat_count|seatcount)\"\\s*:\\s*(?:\\[\\s*(?:\"?-?\\s*[0-9][0-9.]*\"?\\s*,\\s*)*)?\"?-\\s*[0-9][0-9.]*\"?\\s*[,}\\]]",
+      "flags": "i",
+      "portable": "\"(?:[tT][iI][pP]|[gG][rR][aA][tT][uU][iI][tT][yY]|[sS][eE][aA][tT][sS]|[sS][eE][aA][tT]_[cC][oO][uU][nN][tT]|[sS][eE][aA][tT][cC][oO][uU][nN][tT])\"[\\x09-\\x0d    -     　﻿]*:[\\x09-\\x0d    -     　﻿]*(?:\\[[\\x09-\\x0d    -     　﻿]*(?:\"?-?[\\x09-\\x0d    -     　﻿]*[0-9][.0-9]*\"?[\\x09-\\x0d    -     　﻿]*,[\\x09-\\x0d    -     　﻿]*)*)?\"?-[\\x09-\\x0d    -     　﻿]*[0-9][.0-9]*\"?[\\x09-\\x0d    -     　﻿]*[,\\]}]",
       "re2": true
     },
     "scannerUa": {

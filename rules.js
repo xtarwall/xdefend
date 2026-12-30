@@ -90,24 +90,22 @@ export const RULES = [
   },
   {
     // stored XSS: a <script tag (or an inline event handler) inside a request BODY, which an app may store and later
-    // render. The refuse-vs-report decision is BY the value's immediate KEY NAME, never by the benchmark:
-    //   - a CONTENT field (body, content, text, description, message, html / *_html / rich_text / richtext / wysiwyg /
-    //     editor*): REPORTED only, NEVER refused, even in block mode. These legitimately carry HTML and code (blogs,
-    //     CMS, docs, forums), so refusing them is a false alarm.
-    //   - a NEVER-MARKUP field (name, title, email, phone, address, author, ...): REFUSED (403 in block mode). These
-    //     never carry markup, so a <script in them is an attack.
-    //   - an unknown key, a keyless value or a top-level string: REPORTED only (content wins when both key classes
-    //     match: title_html observes). A per-route opt-in (xssStoredRefuseRoutes: "this route never takes HTML") lets
-    //     the guard refuse a content hit on that route too (applied in guard.js, not here).
-    // The body-object walk keeps the KEY of each string (the shared SSRF walk loses keys): see storedScriptScan. A
-    // non-object body is JSON.parsed only when the guard read it whole (not truncated); a cut or non-JSON body never
-    // fires (no false alarm on a cut CMS body). Default ON: the default self-check REPORTS a stored <script, and
-    // "not blocked by default" is satisfied by the content-field REPORT, not a default-off switch. Switch off with
-    // disable: ["xss.stored-script"]. Reports (test true) whenever it fires; `soft` is true only for a REPORT-only hit.
+    // render. REPORT-ONLY BY DEFAULT for EVERY key, in observe AND block mode — never a 403 on its own. A title, name,
+    // author, product description or forum post may legitimately mention "<script>" (e.g. "Why does <script async>
+    // block rendering?"), so refusing ANY field by default is a false alarm; the honest "self-check miss" is the REPORT.
+    // Refusing is a per-route OPT-IN: xssStoredRefuseRoutes ("these routes never take any HTML") makes the guard REFUSE
+    // a stored-script hit on those paths (403 in block mode), applied in guard.js (c.xssRefuseRoute), not here.
+    // The body-object walk visits each string value (see storedScriptScan); it still notes whether a firing value sits
+    // under a never-markup key (refuseKey), but that no longer forces a refusal — it is kept only so a console/route can
+    // distinguish the two later. A non-object body is JSON.parsed only when the guard read it whole (not truncated); a
+    // cut or non-JSON body never fires (no false alarm on a cut CMS body). Default ON: the default self-check REPORTS a
+    // stored <script; "not blocked by default" is satisfied by the REPORT, not a default-off switch. Switch off with
+    // disable: ["xss.stored-script"]. `soft` is true for every hit the route did not opt to refuse, so a report-only hit
+    // yields to any later hard rule and is never counted toward the repeat-source limit.
     id: "xss.stored-script", family: "injection",
-    title: "a stored script tag or inline event handler in a request body (reported for content fields, refused for never-markup fields such as name, title or email)",
+    title: "a stored script tag or inline event handler in a request body (reported by default; a route may opt in to refuse it)",
     test: (c) => storedScriptScan(c).fired,
-    soft: (c) => { const s = storedScriptScan(c); return s.fired && !s.refuseKey && c.xssRefuseRoute !== true; },
+    soft: (c) => { const s = storedScriptScan(c); return s.fired && c.xssRefuseRoute !== true; },
   },
   // ---- authz (money and data)
   {
@@ -145,6 +143,7 @@ export const RULES = [
     id: "money.negative-amount", family: "business-logic",
     title: "a negative amount, price, quantity, total, tip or seat count (disable it if your API takes signed adjustments)",
     test: (c) => P.moneyNegativeBody.test(c.body)
+      || P.moneyNegativeBodyStrict.test(c.body)
       || moneyNegativeQueryHit(c.params),
   },
   // ---- common probes
@@ -579,35 +578,41 @@ function travelView(v) {
 // matches "tip_adjustment", "seats" never matches "seat_delta". A signed-adjustment API uses its own names (delta,
 // adjustment, change, balance, and the like), which are NOT listed, so it never fires. Lower-case ASCII; compared
 // whole and case-insensitively (ASCII fold only, like every other name set here).
-const MONEY_FIELDS = Object.freeze([
-  "amount", "price", "unit_price", "unitprice", "quantity", "qty", "total", "subtotal",
-  "tip", "gratuity", "seats", "seat_count", "seatcount",
-]);
+// The field names a web app only ever sends non-negative (money and counts). ORIGINAL = the names main has always read
+// (a negative in the body or query is an attack, read exactly as main did). NEW = the names this rule added (tip,
+// gratuity, seat counts); to avoid false alarms on ordinary prose ({"tip":"- 1 cup flour, then stir"}, ?tip=-5%20off)
+// a NEW name fires only when the WHOLE value is a negative number, never when a negative digit merely begins free text.
+// MONEY_FIELDS (original then new) is the whole set, used by the query detection and exported in CONSTANTS.
+const ORIGINAL_MONEY_FIELDS = ["amount", "price", "unit_price", "unitprice", "quantity", "qty", "total", "subtotal"];
+const NEW_MONEY_FIELDS = ["tip", "gratuity", "seats", "seat_count", "seatcount"];
+const MONEY_FIELDS = Object.freeze([...ORIGINAL_MONEY_FIELDS, ...NEW_MONEY_FIELDS]);
 const MONEY_FIELD_SET = new Set(MONEY_FIELDS);
+const NEW_MONEY_SET = new Set(NEW_MONEY_FIELDS);
 /** ASCII-only lower-casing (A–Z → a–z), so no Unicode fold (ſ, K, …) can reach a money name. */
 const asciiLower = (s) => s.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
-/** The negative-money QUERY detection, by parameter iteration (no regex, so no backtracking and no separator blind
- *  spot): for each parsed query param whose value is a negative number, split the key on '[' ']' '.', take the last
- *  non-empty non-numeric segment (the field name; array indices like items[0] are numeric and skipped), and fire when
- *  that whole segment (ASCII-lower) is a money field. Fires if ANY param qualifies, as the old query regex did.
- *
- *  Known limits (accepted, documented, not fixed):
- *  1. A named (non-numeric) sub-field of a money key is read as the leaf, not the quantity, so a negative value there
- *     does not fire. e.g. `seats[a]=-2` reads the segment `a`, which is not a money name — no match. (`seats[0]=-2`
- *     and `seats=-2` do fire.) This keeps a filter operator like `price[gte]=-10` from firing, which matters more.
- *  2. The negative-value test `^-\s*[0-9]` uses this runtime's whitespace class. The JS reference's `\s` treats a
- *     no-break space (U+00A0), BOM (U+FEFF) and the like between the minus and the first digit as whitespace and fires;
- *     a port whose `\s` is ASCII-only may miss `-<NBSP>5`. An ordinary space or tab is handled everywhere. */
+// A query key that carries a money QUANTITY: the bare name (tip), an array append (seats[]) or an array element
+// (seats[0], seats.0). A money name that sits UNDER another key — a filter or sort expression (sort[price]=-1,
+// order[price]=-1, orderBy[total]=-1, filter[total]=-5, min.price=-1, price[gte]=-10) — is NOT a quantity: there
+// -1 is the ordinary Mongo-style "descending" / bound value, so it must NOT fire. Only the TOP-LEVEL key name
+// (group 1) is read; a nested path never does, because its top key is not a bare money name.
+const MONEY_QUERY_KEY = /^([^[\].]+)(?:\[\]|\[[0-9]+\]|\.[0-9]+)?$/;
+const MONEY_NEG_PREFIX = /^-\s*[0-9]/;          // ORIGINAL name: the value begins with a negative number (as main did)
+const MONEY_NEG_WHOLE = /^-\s*[0-9][0-9.]*\s*$/; // NEW name: the WHOLE value is a negative number (no trailing prose)
+/** The negative-money QUERY detection, by parameter iteration (no backtracking, no separator blind spot). A param
+ *  fires only when its key is a money QUANTITY key (MONEY_QUERY_KEY: bare / name[] / name[0]) whose name is a money
+ *  field AND whose value passes the right test: ORIGINAL names use the prefix test (main's behaviour), NEW names
+ *  require the whole value to be a negative number. Fires if ANY param qualifies. PORTS: the \s in the value tests is
+ *  the shared portable whitespace class (scripts/export-rules.mjs JS_WS: tab, LF, VT, FF, CR, space, U+00A0, U+1680,
+ *  U+2000–U+200A, U+2028, U+2029, U+202F, U+205F, U+3000, U+FEFF), so every port catches a no-break space between the
+ *  minus and the digit exactly as the JS \s does. */
 function moneyNegativeQueryHit(params) {
   for (const [k, v] of params) {
-    if (v === null || !/^-\s*[0-9]/.test(v)) continue;
-    const segs = k.split(/[[\].]/);
-    for (let i = segs.length - 1; i >= 0; i--) {
-      const s = segs[i];
-      if (s === "" || /^[0-9]+$/.test(s)) continue;
-      if (MONEY_FIELD_SET.has(asciiLower(s))) return true;
-      break; // the last named segment decides; a non-money name is not a money field
-    }
+    if (v === null) continue;
+    const m = MONEY_QUERY_KEY.exec(k);
+    if (!m) continue;
+    const name = asciiLower(m[1]);
+    if (!MONEY_FIELD_SET.has(name)) continue;
+    if ((NEW_MONEY_SET.has(name) ? MONEY_NEG_WHOLE : MONEY_NEG_PREFIX).test(v)) return true;
   }
   return false;
 }
@@ -633,13 +638,19 @@ const P = {
   // and the like, which are NOT listed, so they never fire). The name must be the whole JSON key (the closing '"'
   // follows it), so "tip_adjustment" or "seat_delta" never matches "tip" or "seats". A key in the text runs over a body
   // nested to any depth and over arrays of objects (the body is one stringified JSON text), so order[tip] and
-  // items[].quantity are read where they sit. The name alternation is built from MONEY_FIELDS so it cannot drift from
-  // the query half; the structure (array-value prefix, the negative value) is unchanged.
-  moneyNegativeBody: new RegExp(`"(?:${MONEY_FIELDS.join("|")})"\\s*:\\s*(?:\\[\\s*(?:(?:"(?:[^"\\\\]|\\\\[\\s\\S])*"|[^"\\[\\]{},\\s]+)\\s*,\\s*)*)?"?-\\s*\\d`, "i"),
-  // the query form reads the same names by parameter iteration (moneyNegativeQueryHit), not a regex: a bare key
-  // (tip=-5), an array append (seats[]=-2), a bracket path (order[tip]=-5, items[0][quantity]=-2) or a dotted path
-  // (order.tip=-5, items[0].quantity=-2) whose last named segment is the field. No backtracking, no separator blind
-  // spot. See moneyNegativeQueryHit above.
+  // items[].quantity are read where they sit. ORIGINAL names use this pattern (exactly main's: a negative digit may
+  // begin the value, even inside prose); the structure (array-value prefix, the negative value) is unchanged.
+  moneyNegativeBody: new RegExp(`"(?:${ORIGINAL_MONEY_FIELDS.join("|")})"\\s*:\\s*(?:\\[\\s*(?:(?:"(?:[^"\\\\]|\\\\[\\s\\S])*"|[^"\\[\\]{},\\s]+)\\s*,\\s*)*)?"?-\\s*\\d`, "i"),
+  // NEW money names (tip, gratuity, seat counts) fire only when the WHOLE value is a negative number — a scalar
+  // (-5, -5.0), a quoted number ("-5") or an array element that is itself a number ([1,-5]) — so ordinary prose such
+  // as {"tip":"- 1 cup flour, then stir"} or {"gratuity":"-2 stars"} does NOT fire. The negative number must reach a
+  // JSON value boundary (a closing quote, then "," "}" "]" possibly after whitespace); a digit that merely begins free
+  // text never does. No lookahead/backreference, so the portable (RE2) rewrite is exact.
+  moneyNegativeBodyStrict: new RegExp(`"(?:${NEW_MONEY_FIELDS.join("|")})"\\s*:\\s*(?:\\[\\s*(?:"?-?\\s*[0-9][0-9.]*"?\\s*,\\s*)*)?"?-\\s*[0-9][0-9.]*"?\\s*[,}\\]]`, "i"),
+  // the query form reads the same names by parameter iteration (moneyNegativeQueryHit), not a regex: a bare money key
+  // (tip=-5), an array append (seats[]=-2) or an array element (seats[0]=-2, seats.0=-2). A money name UNDER another
+  // key — a sort or filter expression (sort[price]=-1, filter[total]=-5, min.price=-1, price[gte]=-10) — is a list
+  // bound, not a quantity, and never fires. No backtracking, no separator blind spot. See moneyNegativeQueryHit above.
   scannerUa: /\b(?:sqlmap|nikto|nuclei|masscan|zgrab|wpscan|gobuster|dirbuster|ffuf)\b|nmap scripting engine/i,
 };
 export const PATTERNS = Object.freeze({

@@ -182,7 +182,9 @@ export async function decideViews(guard, info, views, bodyOpt) {
   let softD = null;  // a remembered REPORT-only match (xss.stored-script content field): PROVISIONAL and non-suppressing
   for (let i = 0; i < views.length; i++) {
     info.body = views[i];
-    d = await guard.decide(info, bodyOpt);
+    // once a report-only hit was reported for an earlier view, later views still run a full decide (a different
+    // decoding may hit a hard rule), but the SAME content report is not emitted again (de-dupe the two-view report).
+    d = await guard.decide(info, softD !== null ? { ...bodyOpt, softAlreadyReported: true } : bodyOpt);
     if (d?.tasks?.length) tasks.push(...d.tasks);
     if (d?.respond) break;
     if (d?.rule) {

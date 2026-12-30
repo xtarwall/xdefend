@@ -140,14 +140,15 @@ export const FIXTURES                                               = {
     fire: [{ url: "/api/notes", method: "POST", body: { body: "<script>alert(1)</script>" } },
       { url: "/api/posts", method: "POST", body: { body_html: "<p>hi</p><script>steal()</script>" } },
       { url: "/api/articles", method: "POST", body: { content: "<img src=x onerror=alert(1)>" } },
-      { url: "/api/docs", method: "POST", body: { title_html: "<script>x</script>" } },  // content wins over a never-markup token
-      // REFUSE (never-markup key): a <script or an onerror image in a field that never carries markup is an attack
+      { url: "/api/docs", method: "POST", body: { title_html: "<script>x</script>" } },
+      // a <script or an onerror image in any field FIRES (reports). It is report-only by default now (even for a name /
+      // title / email); refusing is a per-route opt-in, proved in the guard tests / conformance file, not here.
       { url: "/api/users", method: "POST", body: { name: "<script>alert(1)</script>" } },
       { url: "/api/users", method: "POST", body: { title: "<script>x</script>" } },
       { url: "/api/contacts", method: "POST", body: { email: "<img src=x onerror=alert(1)>" } },
       { url: "/api/contacts", method: "POST", body: { phone: "<script>x</script>" } },
       { url: "/api/profiles", method: "POST", body: { display_name: "<script>x</script>" } },
-      // a never-markup hit nested in an array / object still fires (and refuses)
+      // a hit nested in an array / object still fires
       { url: "/api/users", method: "POST", body: { contacts: [{ full_name: "<script>x</script>" }] } },
       // a whole JSON text body (no pre-parsed object) that the guard read whole is parsed and walked
       { url: "/api/notes", method: "POST", body: '{"name":"<script>x</script>"}' }],
@@ -188,21 +189,27 @@ export const FIXTURES                                               = {
       { url: "/api/order", method: "POST", body: { gratuity: -5 } }, { url: "/api/cart", method: "POST", body: { seat_count: -1 } },
       // nested to any depth and inside arrays of objects (the stringified body is read whole)
       { url: "/api/order", method: "POST", body: { order: { charges: { tip: -3 } } } }, { url: "/api/bulk", method: "POST", body: { lines: [{ ok: 1 }, { quantity: -2 }] } },
-      // the query form: a bare key, an array append, a bracket path whose last segment is the name, a DOTTED path
-      // (order.tip, items[0].quantity), and the unit price (query read by parameter iteration, same name set as the body)
-      { url: "/api/order/tip?tip=-5" }, { url: "/api/seats?seats[]=-2" }, { url: "/api/order?order[tip]=-5" }, { url: "/api/cart?items[0][quantity]=-2" },
-      { url: "/api/price?unit_price=-5" }, { url: "/api/price?unitPrice=-5" }, { url: "/api/cart?items[0][unit_price]=-5" },
-      { url: "/api/order?order.tip=-5" }, { url: "/api/cart?items[0].quantity=-2" }],
+      // the query form fires only on a money QUANTITY key: a bare name, an array append (seats[]) or an array element
+      // (seats[0]). A money name UNDER another key is a sort/filter bound, not a quantity, and never fires (see safe).
+      { url: "/api/order/tip?tip=-5" }, { url: "/api/seats?seats[]=-2" }, { url: "/api/seats?seats[0]=-2" },
+      { url: "/api/price?unit_price=-5" }, { url: "/api/price?unitPrice=-5" }, { url: "/api/pay?amount[0]=-5" }],
     safe: [{ url: "/api/cart", method: "POST", body: { items: [{ sku: "A-1", quantity: 3 }], note: "-1 day" } }, { url: "/api/pay?amount=100&offset=-1" },
       // a signed-adjustment API uses its own names (delta / adjustment / change / balance), which never fire; a near
       // name is not the name (the key must be whole), in the body or the query
       { url: "/api/order", method: "POST", body: { tip_adjustment: -1, seat_delta: -2 } }, { url: "/api/wallet", method: "POST", body: { balance_change: -500, adjustment: -20 } },
       { url: "/api/order?tip_amount=-5&seat_delta=-2" }, { url: "/api/cart", method: "POST", body: { items: [{ sku: "A-1", seats: 4, tip: 3 }] } },
       { url: "/api/order?tip_adjustment=-5" }, { url: "/api/wallet?seat_delta=-2&balance_change=-500" },
-      // a filter/operator path whose last segment is not a money name never fires (price[gte] is a >= filter, not a value)
-      { url: "/api/search?price[gte]=-10" },
-      // a pathological key ('[tip' repeated to near the query cap) decides in linear time and does not fire (last
-      // segment is not a money name): the parameter-iteration query read has no backtracking
+      // a money name UNDER another key is a Mongo-style sort/filter bound (-1 = descending), NOT a quantity: it never
+      // fires. The ordinary list/shop queries the review flagged, plus the old bracket/dotted paths that are now bounds.
+      { url: "/api/products?sort[price]=-1" }, { url: "/api/products?order[price]=-1" }, { url: "/api/products?orderBy[total]=-1" },
+      { url: "/api/products?filter[total]=-5" }, { url: "/api/products?min.price=-1" }, { url: "/api/products?range[price]=-5" },
+      { url: "/api/search?price[gte]=-10" }, { url: "/api/order?order[tip]=-5" }, { url: "/api/cart?items[0][quantity]=-2" },
+      { url: "/api/order?order.tip=-5" }, { url: "/api/cart?items[0].quantity=-2" }, { url: "/api/cart?items[0][unit_price]=-5" },
+      // a NEW money name (tip, gratuity, seat count) in free text is not a quantity: the whole value must be a number
+      { url: "/api/notes", method: "POST", body: { tip: "- 1 cup flour, then stir" } }, { url: "/api/notes", method: "POST", body: { gratuity: "-2 stars, avoid" } },
+      { url: "/api/order?tip=-5%20off" },
+      // a pathological key ('[tip' repeated to near the query cap) decides in linear time and does not fire (its top
+      // segment is not a bare money name): the parameter-iteration query read has no backtracking
       { url: "/api/cart?" + "[tip".repeat(2000) + "x=-5" }],
   },
   "probe.scanner-ua": {

@@ -143,6 +143,44 @@ const EDGE = [
   { url: "/x%2F..%2Fadmin-old" }, { url: "/x%5C..%5Cadmin-old" }, { url: "/x\\..\\admin-old" }, { url: "/x/..%2Fadmin-old" }, { url: "/x/..\\admin-old" },
   { url: "/%2Fadmin-old" }, { url: "/admin-old%2F" }, { url: "/admin-old%5C" }, { url: "/admin-old\\" }, { url: "/wp-backup%2F" },
   { url: "/x/..%3B/admin-old" }, { url: "/%2561dmin-old" }, { url: "/admin-old%2e" }, { url: "/admin-old/.." }, { url: "/admin-%4Fld" },
+  // ---- FALSE-POSITIVE ACCEPTANCE SET (REVIEW-GUARD-1231) --------------------------------------------------------
+  // Every case here must be block: 200 (NOT refused) in every port. Reconstructed from the reviewer's named examples
+  // (the ~117 ordinary texts, the sort/filter/min/max/range query params, tip-with-text); the literal corpus was not
+  // kept, so this is a representative set, not the verbatim 117.
+  // (A) ordinary texts that MENTION <script> / <img onerror> in a never-markup or content field: REPORTED, never 403.
+  { url: "/api/posts", method: "POST", body: { title: "Why does <script async> block rendering?" } },
+  { url: "/api/posts", method: "POST", body: { title: "When to use <script defer> vs <script async>" } },
+  { url: "/api/questions", method: "POST", body: { title: "How do I escape <script> tags in Markdown?" } },
+  { url: "/api/products", method: "POST", body: { name: "Mug: I <3 <script> humour" } },
+  { url: "/api/products", method: "POST", body: { name: "The <img onerror> Gotchas (a book)" } },
+  { url: "/api/users", method: "POST", body: { username: "scripts_and_<script>_fan" } },
+  { url: "/api/users", method: "POST", body: { full_name: "Ana <script> O'Brien" } },
+  { url: "/api/books", method: "POST", body: { author: "A. <script> Writer" } },
+  { url: "/api/contacts", method: "POST", body: { address: "12 <script> Lane, Testville" } },
+  { url: "/api/pages", method: "POST", body: { page_title: "Security 101: never trust <script> in input" } },
+  { url: "/api/pages", method: "POST", body: { page_title: "<img src=x onerror=...> explained" } },
+  { url: "/api/email", method: "POST", body: { email_subject: "Re: your <script> question" } },
+  { url: "/api/phone", method: "POST", body: { phone_label: "work <script>" } },
+  // TipTap / ProseMirror node attrs: a title attribute mentioning a tag
+  { url: "/api/docs", method: "POST", body: { doc: { type: "doc", content: [{ type: "codeBlock", attrs: { title: "example: <script>alert(1)</script>" } }] } } },
+  // GraphQL operation: a variables.title carrying the text
+  { url: "/graphql", method: "POST", body: { operationName: "CreatePost", variables: { title: "Debugging <script> load order" }, query: "mutation CreatePost($title:String!){createPost(title:$title){id}}" } },
+  // content fields (blog body, rich text, html) legitimately carry the markup: reported, never refused
+  { url: "/api/posts", method: "POST", body: { body_html: "<p>See <code>&lt;script&gt;</code></p><script>init()</script>" } },
+  { url: "/api/posts", method: "POST", body: { content: "Paste this: <img src=x onerror=alert(1)> to test your filter" } },
+  // (B) Mongo-style list / shop queries: a money name UNDER sort/order/filter/min/max/range with -1 / -5 is a bound,
+  //     NOT a quantity. None may fire (observe: false, block: 200).
+  { url: "/api/products?sort[price]=-1" }, { url: "/api/products?order[price]=-1" }, { url: "/api/products?orderBy[total]=-1" },
+  { url: "/api/products?sort[price]=-1&limit=20" }, { url: "/api/products?filter[total]=-5" }, { url: "/api/products?filter[subtotal]=-5" },
+  { url: "/api/products?min.price=-1" }, { url: "/api/products?max.price=-1" }, { url: "/api/products?range[price]=-5" },
+  { url: "/api/products?sort.price=-1" }, { url: "/api/products?order[amount]=-1" }, { url: "/api/search?price[gte]=-10" },
+  { url: "/api/search?price[lte]=-1&price[gte]=-100" }, { url: "/api/cart?items[0][quantity]=-2" }, { url: "/api/order?order[tip]=-5" },
+  // (C) a NEW money name (tip, gratuity, seat count) carrying ordinary prose, not a number: never fires.
+  { url: "/api/recipes", method: "POST", body: { tip: "- 1 cup flour, then stir" } },
+  { url: "/api/recipes", method: "POST", body: { tip: "-10 degrees is fine for storage" } },
+  { url: "/api/reviews", method: "POST", body: { gratuity: "-2 stars, would not tip" } },
+  { url: "/api/venue", method: "POST", body: { seats: "-3 left after the rush" } },
+  { url: "/api/order?tip=-5%20off%20today" }, { url: "/api/order?gratuity=-free" },
 ];
 
 function infoOf(r, i) { return { method: r.method ?? "GET", url: r.url, headers: r.headers ?? {}, body: r.body, ip: r.ip ?? `198.51.100.${(i % 250) + 1}` }; }
@@ -205,6 +243,13 @@ const SEQUENCES = [
   { id: "no-ip", note: "a request with no usable IP is never held or blocked by source",
     options: { mode: "block", rateLimit: { matches: 2, perSeconds: 60, holdSeconds: 60 } },
     steps: [[0, "/.env", null], [1, "/.env", null], [2, "/", null], [3, "/", "not-an-ip"]] },
+  // REVIEW-GUARD-1231 acceptance: a false-positive input never COUNTS toward the repeat-source limit. One visitor
+  // repeats ordinary list/shop queries (a money name under sort/filter, a negative "descending" bound, tip-with-text)
+  // far past the match limit (3) and is NEVER held or 429'd — because none of them matches a rule at all. A port that
+  // still refused or counted any of them would answer 429 on a later step and diverge here.
+  { id: "fp-never-counts", note: "ordinary list/shop queries never match, so repeating them never holds or 429s the source",
+    options: { mode: "block", rateLimit: { matches: 3, perSeconds: 60, holdSeconds: 60 } },
+    steps: [[0, "/api/products?sort[price]=-1", "198.51.100.200"], [1, "/api/products?order[price]=-1", "198.51.100.200"], [2, "/api/products?filter[total]=-5", "198.51.100.200"], [3, "/api/products?min.price=-1", "198.51.100.200"], [4, "/api/search?price[gte]=-10", "198.51.100.200"], [5, "/api/order?tip=-5%20off", "198.51.100.200"], [6, "/", "198.51.100.200"], [7, "/api/products?range[price]=-5", "198.51.100.200"], [8, "/", "198.51.100.200"]] },
 ];
 
 async function sequenceCases() {

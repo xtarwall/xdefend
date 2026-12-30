@@ -1,0 +1,92 @@
+// FALSE-POSITIVE ACCEPTANCE GATE (REVIEW-GUARD-1231). The reviewer's NO-GO was: the money-query and stored-script rules
+// REFUSED ordinary visitors in block mode, and those refusals counted toward the repeat-source limit (429 for the whole
+// site). This proves, for the JS reference, that none of the reviewer's example inputs is refused AND that repeating them
+// never holds or 429s the source. The conformance file (conformance/cases.json fp set + the "fp-never-counts" sequence)
+// proves the same across every port; this file adds the BODY cases a GET-only conformance sequence cannot carry.
+// The corpus is reconstructed from the review's named examples (the literal ~117 texts were not kept).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+// @ts-ignore: plain JS
+import { createLiveGuard } from "../guard.js";
+
+// (A) ordinary texts that MENTION <script> / <img onerror> in a never-markup or content field — reported, never 403.
+const SAFE_BODIES = [
+  { title: "Why does <script async> block rendering?" },
+  { title: "When to use <script defer> vs <script async>" },
+  { title: "How do I escape <script> tags in Markdown?" },
+  { name: "Mug: I <3 <script> humour" },
+  { name: "The <img onerror> Gotchas (a book)" },
+  { username: "scripts_and_<script>_fan" },
+  { full_name: "Ana <script> O'Brien" },
+  { author: "A. <script> Writer" },
+  { address: "12 <script> Lane, Testville" },
+  { page_title: "Security 101: never trust <script> in input" },
+  { page_title: "<img src=x onerror=...> explained" },
+  { email_subject: "Re: your <script> question" },
+  { phone_label: "work <script>" },
+  // TipTap / ProseMirror node attrs; GraphQL variables.title
+  { doc: { type: "doc", content: [{ type: "codeBlock", attrs: { title: "example: <script>alert(1)</script>" } }] } },
+  { operationName: "CreatePost", variables: { title: "Debugging <script> load order" }, query: "mutation($title:String!){createPost(title:$title){id}}" },
+  // content fields legitimately carry markup
+  { body_html: "<p>See <code>&lt;script&gt;</code></p><script>init()</script>" },
+  { content: "Paste this: <img src=x onerror=alert(1)> to test your filter" },
+  // (C) a NEW money name carrying prose, not a number
+  { tip: "- 1 cup flour, then stir" },
+  { tip: "-10 degrees is fine for storage" },
+  { gratuity: "-2 stars, would not tip" },
+  { seats: "-3 left after the rush" },
+];
+// (B) Mongo-style list/shop queries: a money name under sort/order/filter/min/max/range, a negative bound.
+const SAFE_QUERIES = [
+  "/api/products?sort[price]=-1", "/api/products?order[price]=-1", "/api/products?orderBy[total]=-1",
+  "/api/products?filter[total]=-5", "/api/products?min.price=-1", "/api/products?max.price=-1",
+  "/api/products?range[price]=-5", "/api/products?sort.price=-1", "/api/search?price[gte]=-10",
+  "/api/search?price[lte]=-1&price[gte]=-100", "/api/cart?items[0][quantity]=-2", "/api/order?order[tip]=-5",
+  "/api/order?tip=-5%20off%20today", "/api/order?gratuity=-free",
+];
+
+test("FP=0: no reviewer safe input is REFUSED in block mode (bodies + queries)", async () => {
+  for (const body of SAFE_BODIES) {
+    const g = createLiveGuard({ mode: "block", hints: false });
+    const d = await g.decide({ method: "POST", url: "/api/x", headers: {}, ip: "203.0.113.9", body });
+    assert.equal(d.respond, null, `body not refused: ${JSON.stringify(body)}`);
+  }
+  for (const url of SAFE_QUERIES) {
+    const g = createLiveGuard({ mode: "block", hints: false });
+    const d = await g.decide({ method: "GET", url, headers: { host: "h.test" }, ip: "203.0.113.9" });
+    assert.equal(d.respond, null, `query not refused: ${url}`);
+    assert.equal(d.rule, null, `query matches no rule: ${url}`);
+  }
+});
+
+test("a stored-script hit in a never-markup field is still REPORTED (telemetry kept, just not a 403)", async () => {
+  const events = [];
+  const g = createLiveGuard({ mode: "block", hints: false, onEvent: (e) => events.push(e) });
+  await g.decide({ method: "POST", url: "/api/users", headers: {}, ip: "203.0.113.9", body: { title: "Why does <script async> block rendering?" } });
+  const ev = events.find((e) => e.ruleId === "xss.stored-script");
+  assert.ok(ev && ev.action === "observed", "the hit is reported as observed, never blocked");
+});
+
+test("0 counted toward the rate limit: repeating the whole safe set never HOLDS or 429s the source", async () => {
+  // one guard, one IP, block mode, a low match limit. Every safe input is sent many times over (far past matches:3).
+  // None matches a hard rule, so none is counted; an ordinary request interleaved is always 200. A pre-fix guard would
+  // have 403'd many of these and, after 3, held the source -> 429 on every request including the ordinary one.
+  const g = createLiveGuard({ mode: "block", hints: false, rateLimit: { matches: 3, perSeconds: 60, holdSeconds: 60 } });
+  const ip = "203.0.113.77";
+  let ordinary = 0;
+  for (let round = 0; round < 3; round++) {
+    for (const body of SAFE_BODIES) {
+      const d = await g.decide({ method: "POST", url: "/api/x", headers: {}, ip, body });
+      assert.equal(d.respond, null, `safe body never refused/held (round ${round}): ${JSON.stringify(body)}`);
+    }
+    for (const url of SAFE_QUERIES) {
+      const d = await g.decide({ method: "GET", url, headers: { host: "h.test" }, ip });
+      assert.equal(d.respond, null, `safe query never refused/held (round ${round}): ${url}`);
+    }
+    // an ordinary request from the SAME source is never 429 (the safe set never counted toward the hold)
+    const plain = await g.decide({ method: "GET", url: "/", headers: { host: "h.test" }, ip });
+    assert.equal(plain.respond, null, `ordinary request never 429 (round ${round})`);
+    ordinary++;
+  }
+  assert.equal(ordinary, 3);
+});

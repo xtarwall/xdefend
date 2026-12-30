@@ -29,11 +29,17 @@ test("DET-48: a stored <script in a content field is REPORTED in block mode, nev
   assert.equal(obs.d.rule, "xss.stored-script");
 });
 
-test("a never-markup field (name/title/email/phone) carrying a <script or onerror image is REFUSED in block mode", async () => {
-  for (const body of [{ name: "<script>x</script>" }, { title: "<script>x</script>" }, { email: "<img src=x onerror=1>" }, { phone: "<script>x</script>" }, { contacts: [{ full_name: "<script>x</script>" }] }]) {
-    const { d } = await run({ mode: "block" }, POST(body));
-    assert.deepEqual(d.respond, { status: 403, text: "Forbidden" }, `refuse ${JSON.stringify(body)}`);
+test("finding 2: a never-markup field (name/title/author/address/page_title) with a <script is REPORT-ONLY by default, refused only on an opted-in route", async () => {
+  for (const body of [{ name: "<script>x</script>" }, { title: "Why does <script async> block rendering?" }, { email: "<img src=x onerror=1>" }, { phone: "<script>x</script>" }, { author: "<script>x</script>" }, { page_title: "<script>" }, { contacts: [{ full_name: "<script>x</script>" }] }]) {
+    // default: reported, never a 403 (a title / name may legitimately mention <script>)
+    const { d, events } = await run({ mode: "block" }, POST(body));
+    assert.equal(d.respond, null, `report-only by default ${JSON.stringify(body)}`);
     assert.equal(d.rule, "xss.stored-script");
+    assert.equal(events.find((e) => e.ruleId === "xss.stored-script")?.action, "observed", `reported, not blocked ${JSON.stringify(body)}`);
+    // an opted-in route (never takes HTML) refuses the same hit
+    const on = await run({ mode: "block", xssStoredRefuseRoutes: ["/api/notes"] }, POST(body));
+    assert.deepEqual(on.d.respond, { status: 403, text: "Forbidden" }, `opted-in route refuses ${JSON.stringify(body)}`);
+    assert.equal(on.d.rule, "xss.stored-script");
     // observe mode never blocks
     const o = await run({ mode: "observe" }, POST(body));
     assert.equal(o.d.respond, null);
@@ -56,10 +62,14 @@ test("shadowing: a content-field hit yields to any later rule (scanner UA / nega
   assert.equal(money.d.rule, "money.negative-amount");
 });
 
-test("a refuse verdict (never-markup key) in the same body as a content hit still refuses", async () => {
-  const { d } = await run({ mode: "block" }, POST({ bio_html: "<script>ok</script>", name: "<script>x</script>" }));
-  assert.deepEqual(d.respond, { status: 403, text: "Forbidden" });
-  assert.equal(d.rule, "xss.stored-script");
+test("a body with both a content field and a never-markup field is report-only by default, refused on an opted-in route", async () => {
+  const body = { bio_html: "<script>ok</script>", name: "<script>x</script>" };
+  const def = await run({ mode: "block" }, POST(body));
+  assert.equal(def.d.respond, null, "report-only by default (no key forces a 403 any more)");
+  assert.equal(def.d.rule, "xss.stored-script");
+  const on = await run({ mode: "block", xssStoredRefuseRoutes: ["/api/notes"] }, POST(body));
+  assert.deepEqual(on.d.respond, { status: 403, text: "Forbidden" });
+  assert.equal(on.d.rule, "xss.stored-script");
 });
 
 test("per-route opt-in: a route that never takes HTML may refuse a content-field hit too", async () => {

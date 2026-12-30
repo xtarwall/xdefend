@@ -1690,18 +1690,25 @@ export function createLiveGuard(opts = {}) {
         ? (bodyCut || (unscannedHit && (blocking || forcedBody)))
         : (!blocking && !forced && ((forcedBody && unscannedHit) || bodyCut));
       const action = (blocking || forced) && !reportOnly ? "blocked" : "observed";
-      if (local && hints && !hinted) hintOnce(r.id, action);
-      emitEvent(() => ({ type: "rule_match", action, ruleId: r.id, ref: null, method: ctx.method, path, ip: info.ip, asn: info.asn, country: info.country, userAgent: ctx.header("user-agent").slice(0, 512), timestamp: now() }), tasks, info);
-      if (reporter) {
-        const q = fire(() => reporter.event(r.id, action, { ip: info.ip, asn: info.asn, country: info.country, userAgent: ctx.header("user-agent").slice(0, 512), method: ctx.method, path: rpath() }));
-        if (q) tasks.push(q);
-      }
-      // RISING tags (W13U-x5): one more event per rising rule that lists the matched rule, ruleId = the rising id
-      for (const tag of risingTags(r.id)) {
-        emitEvent(() => ({ type: "rule_match", action, ruleId: tag, ref: null, method: ctx.method, path, ip: info.ip, asn: info.asn, country: info.country, userAgent: ctx.header("user-agent").slice(0, 512), timestamp: now() }), tasks, info);
+      // front/shared.js decideViews replays every charset VIEW of a body through a full decide, to catch a hard rule a
+      // different decoding exposes. Once a report-only hit has been reported for one view it passes softAlreadyReported,
+      // so the SAME content report is not emitted once per view (a two-view body used to report the content hit twice).
+      // Only the duplicate report-only emit is skipped; a refusal (bodyRefused) and every hard-rule emit still fire.
+      const suppressReport = reportOnly && !bodyRefused && !!(bodyOpt && bodyOpt.softAlreadyReported === true);
+      if (!suppressReport) {
+        if (local && hints && !hinted) hintOnce(r.id, action);
+        emitEvent(() => ({ type: "rule_match", action, ruleId: r.id, ref: null, method: ctx.method, path, ip: info.ip, asn: info.asn, country: info.country, userAgent: ctx.header("user-agent").slice(0, 512), timestamp: now() }), tasks, info);
         if (reporter) {
-          const q = fire(() => reporter.event(tag, action, { ip: info.ip, asn: info.asn, country: info.country, userAgent: ctx.header("user-agent").slice(0, 512), method: ctx.method, path: rpath() }));
+          const q = fire(() => reporter.event(r.id, action, { ip: info.ip, asn: info.asn, country: info.country, userAgent: ctx.header("user-agent").slice(0, 512), method: ctx.method, path: rpath() }));
           if (q) tasks.push(q);
+        }
+        // RISING tags (W13U-x5): one more event per rising rule that lists the matched rule, ruleId = the rising id
+        for (const tag of risingTags(r.id)) {
+          emitEvent(() => ({ type: "rule_match", action, ruleId: tag, ref: null, method: ctx.method, path, ip: info.ip, asn: info.asn, country: info.country, userAgent: ctx.header("user-agent").slice(0, 512), timestamp: now() }), tasks, info);
+          if (reporter) {
+            const q = fire(() => reporter.event(tag, action, { ip: info.ip, asn: info.asn, country: info.country, userAgent: ctx.header("user-agent").slice(0, 512), method: ctx.method, path: rpath() }));
+            if (q) tasks.push(q);
+          }
         }
       }
       if (bodyRefused) return { respond: respond(R.blocked), tasks, rule: r.id };

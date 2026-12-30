@@ -150,9 +150,10 @@ export interface LiveGuardBaseOptions {
   disable?: string[];
   /** replace the shipped rule list */
   rules?: Rule[];
-  /** xss.stored-script per-route opt-in (default none): the exact request paths (ctx.path) where a stored <script in a
-   *  CONTENT field (body, html, ...) is REFUSED too — "this route never takes HTML". Without it a content field is only
-   *  reported and a never-markup field (name, title, email, ...) is refused. Each path must start with "/". */
+  /** xss.stored-script per-route opt-in (default none): the exact request paths (ctx.path) that never take any HTML, so
+   *  a stored <script in ANY field (a content field OR a name / title / email / ...) is REFUSED (403 in block mode).
+   *  By default a stored <script is only REPORTED, for every key; this opt-in is the only way it refuses. Each path
+   *  must start with "/". */
   xssStoredRefuseRoutes?: string[];
   /** a decoy guard (createDecoyGuard) whose touchers are blocked too */
   decoys?: Pick<DecoyGuard, "inspect" | "report"> & Partial<Pick<DecoyGuard, "recordOf">>;
