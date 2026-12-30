@@ -178,7 +178,7 @@ Every request is checked locally against the rules in `rules.js`. No request bod
 | `xss.script-tag` | injection | a script tag, an inline event handler or a script-protocol link in the query |
 | `authz.jwt-alg-none` | authz | a bearer token whose header says it is unsigned |
 | `encoding.overlong` | injection | an overlong UTF-8 or legacy %u percent-encoding in the URL (no browser produces one) |
-| `money.negative-amount` | business-logic | a negative amount, price, quantity or total (disable it if your API takes signed adjustments) |
+| `money.negative-amount` | business-logic | a negative amount, price, quantity, total, tip or seat count (disable it if your API takes signed adjustments) |
 | `probe.scanner-ua` | data-exposure | the user agent of a well-known automated vulnerability scanner |
 
 Every rule keys on something an ordinary user of a web app never sends, and every rule has must-fire and

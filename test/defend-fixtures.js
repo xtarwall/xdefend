@@ -155,8 +155,19 @@ export const FIXTURES                                               = {
     safe: [{ url: "/search?q=100%" }, { url: "/promo?d=50%off" }, { url: "/search?q=caf%E9" }, { url: "/search?q=%u20AC+price" }, { url: "/search?q=caf%C3%A9" }],
   },
   "money.negative-amount": {
-    fire: [{ url: "/api/cart", method: "POST", body: { items: [{ sku: "A-1", quantity: -3 }] } }, { url: "/api/pay?amount=-100" }],
-    safe: [{ url: "/api/cart", method: "POST", body: { items: [{ sku: "A-1", quantity: 3 }], note: "-1 day" } }, { url: "/api/pay?amount=100&offset=-1" }],
+    fire: [{ url: "/api/cart", method: "POST", body: { items: [{ sku: "A-1", quantity: -3 }] } }, { url: "/api/pay?amount=-100" },
+      // the field name set a web app only ever sends non-negative: a tip, a seat count, gratuity, a subtotal
+      { url: "/api/order/tip", method: "POST", body: { base: 100, tip: -60 } }, { url: "/api/seats", method: "POST", body: { seats: -2, unit: 50 } },
+      { url: "/api/order", method: "POST", body: { gratuity: -5 } }, { url: "/api/cart", method: "POST", body: { seat_count: -1 } },
+      // nested to any depth and inside arrays of objects (the stringified body is read whole)
+      { url: "/api/order", method: "POST", body: { order: { charges: { tip: -3 } } } }, { url: "/api/bulk", method: "POST", body: { lines: [{ ok: 1 }, { quantity: -2 }] } },
+      // the query form: a bare key, an array append, a bracket path whose last segment is the name
+      { url: "/api/order/tip?tip=-5" }, { url: "/api/seats?seats[]=-2" }, { url: "/api/order?order[tip]=-5" }, { url: "/api/cart?items[0][quantity]=-2" }],
+    safe: [{ url: "/api/cart", method: "POST", body: { items: [{ sku: "A-1", quantity: 3 }], note: "-1 day" } }, { url: "/api/pay?amount=100&offset=-1" },
+      // a signed-adjustment API uses its own names (delta / adjustment / change / balance), which never fire; a near
+      // name is not the name (the key must be whole)
+      { url: "/api/order", method: "POST", body: { tip_adjustment: -1, seat_delta: -2 } }, { url: "/api/wallet", method: "POST", body: { balance_change: -500, adjustment: -20 } },
+      { url: "/api/order?tip_amount=-5&seat_delta=-2" }, { url: "/api/cart", method: "POST", body: { items: [{ sku: "A-1", seats: 4, tip: 3 }] } }],
   },
   "probe.scanner-ua": {
     fire: [{ url: "/", headers: { "user-agent": "sqlmap/1.7.2#stable (https://sqlmap.org)" } }, { url: "/", headers: { "user-agent": "Mozilla/5.00 (Nikto/2.5.0)" } }],
