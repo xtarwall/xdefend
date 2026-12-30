@@ -47,7 +47,7 @@ func TestMultiViewSoftOnlyStillReportsNeverRefuses(t *testing.T) {
 	}
 }
 
-// No shared state leaks across concurrent requests: a never-markup refusal (name field) and a content report
+// No shared state leaks across concurrent requests: a hard refusal (SSRF) and a content report
 // (body field) fired in parallel must each keep their own verdict. Run with -race.
 func TestMultiViewConcurrentNoStateLeak(t *testing.T) {
 	g := New(Options{Mode: Block})
@@ -57,12 +57,12 @@ func TestMultiViewConcurrentNoStateLeak(t *testing.T) {
 	for i := 0; i < n; i++ {
 		i := i
 		wg.Add(2)
-		// never-markup refusal: a <script> under "name" is refused (hard), expect 403 xss.stored-script
+		// hard refusal: an SSRF to the metadata host is refused (hard), expect 403 ssrf.metadata-host
 		go func() {
 			defer wg.Done()
 			ip := fmt.Sprintf("198.%d.100.1", i%200+1)
-			d := g.Decide(viewsInfo(ip, jsObject{{"name", "<script>x</script>"}}))
-			if d.Respond == nil || d.Respond.Status != 403 || d.Rule != "xss.stored-script" {
+			d := g.Decide(viewsInfo(ip, jsObject{{"u", metaURL}}))
+			if d.Respond == nil || d.Respond.Status != 403 || d.Rule != "ssrf.metadata-host" {
 				errs <- fmt.Sprintf("refusal leaked: rule=%q respond=%v", d.Rule, d.Respond)
 			}
 		}()

@@ -1065,8 +1065,9 @@ def _stored_script_scan(c):
 
 
 def _stored_script_soft(c):
-    fired, refuse_key = _stored_script_scan(c)
-    return fired and not refuse_key and getattr(c, "xss_refuse_route", False) is not True
+    # report-only by DEFAULT for every key (a title/name may mention <script>); refusing is the per-route opt-in only.
+    fired, _refuse_key = _stored_script_scan(c)
+    return fired and getattr(c, "xss_refuse_route", False) is not True
 
 
 def _jwt_alg_none(c):
@@ -1102,9 +1103,17 @@ def _pq(c):
 # the field names a web app only ever sends non-negative (money and counts); read whole and ASCII-lower. BOTH the body
 # and the query detection use it, so they cannot drift.
 _MONEY_FIELDS = frozenset(C["moneyFields"])
+_NEW_MONEY = frozenset(C["newMoneyFields"])  # names whose WHOLE value must be a number (tip, gratuity, seat counts)
+_MONEY_BOUND_PARENTS = frozenset(C["moneyBoundParents"])  # sort/filter/range parents: a money leaf here is a bound
+_MONEY_ORDER_SORTABLE = frozenset(C["moneyOrderSortable"])  # 'order' is a bound only for these leaves (price/amount/total)
 _MONEY_SEG = re.compile(r"[\[\].]")
-_NEG_VALUE = re.compile(r"^-\s*[0-9]")
 _ALL_DIGITS = re.compile(r"[0-9]+\Z")  # ASCII digits only (array index), like the JS /^[0-9]+$/
+# the portable whitespace class (scripts/export-rules.mjs JS_WS): matches JS \s EXACTLY, so the value tests catch a
+# no-break space between the minus and the digit in every port (F6), never Python's extra \s members (e.g. U+0085).
+_MWS = "[\t\n\x0b\x0c\r \xa0  -     　﻿]"
+_MONEY_NEG_PREFIX = re.compile(r"^-" + _MWS + r"*[0-9]")                                     # ORIGINAL: begins negative
+_MONEY_NEG_WHOLE = re.compile(r"^-" + _MWS + r"*[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?" + _MWS + r"*\Z")  # NEW: whole number
+_MONEY_NEG_ONE = re.compile(r"^-" + _MWS + r"*0*1(?:\.0+)?" + _MWS + r"*\Z")                 # exactly -1 (a bound)
 
 
 def _ascii_lower(s):
@@ -1113,19 +1122,45 @@ def _ascii_lower(s):
 
 
 def _money_neg_query(c):
-    """the negative-money QUERY detection by parameter iteration (no regex over the key, so no backtracking and no
-    separator blind spot): for each query param whose value is a negative number, split the key on '[' ']' '.', take
-    the last non-empty non-numeric segment (array indices like items[0] are numeric, skipped), and fire when that whole
-    segment (ASCII-lower) is a money field. Fires if ANY param qualifies."""
+    """the negative-money QUERY detection by parameter iteration (no backtracking, no separator blind spot). The LEAF is
+    the last non-empty non-numeric key segment; the PARENT is the next named segment before it (array indices skipped).
+    Fire when the leaf (ASCII-lower) is a money field AND its value passes that name's test (NEW: the whole value is a
+    negative number; ORIGINAL: it begins with one) — UNLESS the leaf sits directly under a sort/filter/range parent
+    (MONEY_BOUND_PARENTS), where a negative is a list bound, not a quantity (for 'order' only when the value is -1)."""
     for k, v in c.params:
-        if v is None or not _NEG_VALUE.match(v):
+        if v is None:
             continue
-        for s in reversed(_MONEY_SEG.split(k)):
+        segs = _MONEY_SEG.split(k)
+        leaf = None
+        leaf_idx = -1
+        for i in range(len(segs) - 1, -1, -1):
+            s = segs[i]
             if s == "" or _ALL_DIGITS.match(s):
                 continue
-            if _ascii_lower(s) in _MONEY_FIELDS:
-                return True
+            leaf = s
+            leaf_idx = i
             break
+        if leaf is None:
+            continue
+        name = _ascii_lower(leaf)
+        if name not in _MONEY_FIELDS:
+            continue
+        test = _MONEY_NEG_WHOLE if name in _NEW_MONEY else _MONEY_NEG_PREFIX
+        if not test.match(v):
+            continue
+        parent = None  # the nearest NON-EMPTY segment before the leaf (a numeric index counts: not a bound)
+        for i in range(leaf_idx - 1, -1, -1):
+            if segs[i] != "":
+                parent = segs[i]
+                break
+        if parent is not None and not _ALL_DIGITS.match(parent):
+            p = _ascii_lower(parent)
+            if p in _MONEY_BOUND_PARENTS:
+                if p != "order":
+                    continue  # a sort/filter/range bound
+                if name in _MONEY_ORDER_SORTABLE and _MONEY_NEG_ONE.match(v):
+                    continue  # order[price]=-1 is a sort direction
+        return True
     return False
 
 
@@ -1141,7 +1176,7 @@ _TESTS = {
     "xss.stored-script": lambda c: _stored_script_scan(c)[0],
     "authz.jwt-alg-none": _jwt_alg_none,
     "encoding.overlong": lambda c: c.malformed,
-    "money.negative-amount": lambda c: bool(P["moneyNegativeBody"].search(c.body)) or _money_neg_query(c),
+    "money.negative-amount": lambda c: bool(P["moneyNegativeBody"].search(c.body)) or bool(P["moneyNegativeBodyStrict"].search(c.body)) or _money_neg_query(c),
     "probe.scanner-ua": lambda c: bool(P["scannerUa"].search(c.header("user-agent"))),
 }
 

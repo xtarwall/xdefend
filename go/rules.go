@@ -53,22 +53,25 @@ var spec struct {
 	Rules          []ruleSpec
 	Patterns       map[string]patternSpec
 	Constants      struct {
-		JwtHeaderMax   int
-		URLParseMax    int
-		SlashlessMax   int
-		MaxBodyDefault int
-		MaxBodyCap     int
-		PathMax        int
-		QueryMax       int
-		MetadataNames  []string
-		MetadataV4     []string
-		LinkLocalV4    string
-		MetadataV6     string
-		MetadataV6Net  string
-		DotSegmentOk   []string
-		MoneyFields    []string
-		ConsoleToggles []string
-		HostIgnored    [][2]rune
+		JwtHeaderMax       int
+		URLParseMax        int
+		SlashlessMax       int
+		MaxBodyDefault     int
+		MaxBodyCap         int
+		PathMax            int
+		QueryMax           int
+		MetadataNames      []string
+		MetadataV4         []string
+		LinkLocalV4        string
+		MetadataV6         string
+		MetadataV6Net      string
+		DotSegmentOk       []string
+		MoneyFields        []string
+		NewMoneyFields     []string
+		MoneyBoundParents  []string
+		MoneyOrderSortable []string
+		ConsoleToggles     []string
+		HostIgnored        [][2]rune
 	}
 	Guard struct {
 		NetCap       int
@@ -95,7 +98,7 @@ var spec struct {
 var pat struct {
 	sqliTautology, sqliUnionSelect, sqliStackedQuery, sqliTimeDelay, xssScriptOrJsUrl, bearerPrefix, jwtAlgNone,
 	storedScript, xssContentKey, xssNeverMarkupKey,
-	moneyNegativeBody, scannerUa, traversal, overlong, metadataNameText, metadataLiteral,
+	moneyNegativeBody, moneyNegativeBodyStrict, scannerUa, traversal, overlong, metadataNameText, metadataLiteral,
 	urlStart, authorityEnd, slashlessEnd, hostParseHint, nonASCII, portTail, wsRun, jsonEscape, ipToken, keyFile,
 	handler, backstop, decOctet *regexp.Regexp
 }
@@ -135,6 +138,9 @@ var dotSegmentOk map[string]bool
 // the field names a web app only ever sends non-negative (money and counts); read whole and ASCII-lower. BOTH the
 // body and the query detection use it, so they cannot drift.
 var moneyFields map[string]bool
+var newMoneyFields map[string]bool     // names whose WHOLE query value must be a number (tip, gratuity, seat counts)
+var moneyBoundParents map[string]bool  // sort/filter/range parents: a money leaf directly under one is a bound
+var moneyOrderSortable map[string]bool // 'order' is a bound only for these leaves (price/amount/total)
 
 // asciiLower lower-cases A-Z only, so no Unicode fold can reach a money name (same ASCII-fold invariant as the patterns).
 func asciiLower(s string) string {
@@ -147,28 +153,66 @@ func asciiLower(s string) string {
 	return string(b)
 }
 
-var negValue = regexp.MustCompile(`^-\s*[0-9]`)
+// the portable whitespace class (scripts/export-rules.mjs JS_WS): matches JS \s EXACTLY, so the value tests catch a
+// no-break space between the minus and the digit (Go's own \s is ASCII only and would miss it — F6).
+const moneyWS = `[\t\n\x0b\f\r \x{00a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}\x{feff}]`
 
-// moneyNegativeQueryHit is the negative-money QUERY detection by parameter iteration (no regex over the key, so no
-// backtracking and no separator blind spot): for each parsed query param whose value is a negative number, split the
-// key on '[' ']' '.', take the last non-empty non-numeric segment (array indices like items[0] are numeric, skipped),
-// and fire when that whole segment (ASCII-lower) is a money field. Fires if ANY param qualifies.
+var moneyNegPrefix = regexp.MustCompile(`^-` + moneyWS + `*[0-9]`)                                            // ORIGINAL
+var moneyNegWhole = regexp.MustCompile(`^-` + moneyWS + `*[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?` + moneyWS + `*$`) // NEW: whole
+var moneyNegOne = regexp.MustCompile(`^-` + moneyWS + `*0*1(?:\.0+)?` + moneyWS + `*$`)                       // exactly -1
+
+// moneyNegativeQueryHit is the negative-money QUERY detection by parameter iteration (no backtracking, no separator
+// blind spot). The LEAF is the last non-numeric key segment; the DIRECT parent is the segment immediately before it.
+// Fire when the leaf (ASCII-lower) is a money field AND its value passes that name's test (NEW: the whole value is a
+// negative number; ORIGINAL: it begins with one) — UNLESS the leaf sits directly under a NAMED sort/filter/range bound
+// parent (for 'order' only a sortable leaf at value -1). A numeric index before the leaf (items[0][quantity]=-5,
+// order[0][quantity]=-1) is a real quantity and FIRES. (strings.FieldsFunc already drops the empty [] segments.)
 func moneyNegativeQueryHit(c *requestContext) bool {
 	for _, p := range c.params {
-		if !p.hasV || !negValue.MatchString(p.v) {
+		if !p.hasV {
 			continue
 		}
 		segs := strings.FieldsFunc(p.k, func(r rune) bool { return r == '[' || r == ']' || r == '.' })
+		leafIdx := -1
+		var leaf string
 		for i := len(segs) - 1; i >= 0; i-- {
-			s := segs[i]
-			if isAllDigits(s) {
+			if isAllDigits(segs[i]) {
 				continue
 			}
-			if moneyFields[asciiLower(s)] {
-				return true
-			}
+			leaf, leafIdx = segs[i], i
 			break
 		}
+		if leafIdx < 0 {
+			continue
+		}
+		name := asciiLower(leaf)
+		if !moneyFields[name] {
+			continue
+		}
+		var ok bool
+		if newMoneyFields[name] {
+			ok = moneyNegWhole.MatchString(p.v)
+		} else {
+			ok = moneyNegPrefix.MatchString(p.v)
+		}
+		if !ok {
+			continue
+		}
+		if leafIdx > 0 {
+			parent := segs[leafIdx-1] // the nearest non-empty segment (empties are already dropped)
+			if !isAllDigits(parent) {
+				pp := asciiLower(parent)
+				if moneyBoundParents[pp] {
+					if pp != "order" {
+						continue // a sort/filter/range bound
+					}
+					if moneyOrderSortable[name] && moneyNegOne.MatchString(p.v) {
+						continue // order[price]=-1 is a sort direction
+					}
+				}
+			}
+		}
+		return true
 	}
 	return false
 }
@@ -241,8 +285,9 @@ func storedScriptScan(c *requestContext) storedScan {
 // storedScriptSoft: the hit is REPORT-only (a content field, not a never-markup key, and not an opted-in route), so it
 // yields to any later hard rule and is never refused.
 func storedScriptSoft(c *requestContext) bool {
+	// report-only by DEFAULT for every key (a title/name may mention <script>); refusing is the per-route opt-in only.
 	s := storedScriptScan(c)
-	return s.fired && !s.refuseKey && !c.xssRefuseRoute
+	return s.fired && !c.xssRefuseRoute
 }
 
 func isAllDigits(s string) bool {
@@ -275,6 +320,7 @@ func init() {
 	pat.bearerPrefix = compilePattern("bearerPrefix", false)
 	pat.jwtAlgNone = compilePattern("jwtAlgNone", false)
 	pat.moneyNegativeBody = compilePattern("moneyNegativeBody", false)
+	pat.moneyNegativeBodyStrict = compilePattern("moneyNegativeBodyStrict", false)
 	pat.scannerUa = compilePattern("scannerUa", false)
 	pat.traversal = compilePattern("traversal", false)
 	pat.overlong = compilePattern("overlong", false)
@@ -304,6 +350,18 @@ func init() {
 	moneyFields = map[string]bool{}
 	for _, s := range spec.Constants.MoneyFields {
 		moneyFields[s] = true
+	}
+	newMoneyFields = map[string]bool{}
+	for _, s := range spec.Constants.NewMoneyFields {
+		newMoneyFields[s] = true
+	}
+	moneyBoundParents = map[string]bool{}
+	for _, s := range spec.Constants.MoneyBoundParents {
+		moneyBoundParents[s] = true
+	}
+	moneyOrderSortable = map[string]bool{}
+	for _, s := range spec.Constants.MoneyOrderSortable {
+		moneyOrderSortable[s] = true
 	}
 	rs := append([]ruleSpec(nil), spec.Rules...)
 	sort.SliceStable(rs, func(a, b int) bool { return rs[a].Order < rs[b].Order })
@@ -862,7 +920,7 @@ var ruleTests = map[string]func(c *requestContext) bool{
 	"authz.jwt-alg-none": jwtAlgNone,
 	"encoding.overlong":  func(c *requestContext) bool { return c.malformed },
 	"money.negative-amount": func(c *requestContext) bool {
-		return pat.moneyNegativeBody.MatchString(c.body) || moneyNegativeQueryHit(c)
+		return pat.moneyNegativeBody.MatchString(c.body) || pat.moneyNegativeBodyStrict.MatchString(c.body) || moneyNegativeQueryHit(c)
 	},
 	"probe.scanner-ua": func(c *requestContext) bool { return pat.scannerUa.MatchString(c.header("user-agent")) },
 }
