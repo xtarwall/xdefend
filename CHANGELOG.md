@@ -2,10 +2,10 @@
 
 ## Unreleased
 
-- Console plug-in (`@xtarwall/xdefend-console`): new entry `./approvals`. Mark the dangerous actions in your app and an owner or
-  admin approves each one once in the console before it goes through. Off unless `enabled: true`, `observe` by default. Also a
-  read limit per signed-in user that shrinks on a warning sign. An approval is for one person, app, host, tenant and exact request, and
-  an address your app rewrites later is checked again. The reporters are unchanged. See the plug-in's README.
+- Console plug-in (`@xtarwall/xdefend-console`): new entry `./approvals`. Wrap the handler of a dangerous action with
+  `approvals.hold("customers.export", handler)` and an owner or admin approves each request once in the console before it runs.
+  Off unless `enabled: true`, `observe` by default. Also a read limit per signed-in user that shrinks on a warning sign. An
+  approval is for one person, app, host, tenant and exact request. The reporters are unchanged. See the plug-in's README.
 - Console plug-in: new entry `./contain`. A signed-in user caught misusing your app can be contained: their requests never reach
   your real app or data and every request is recorded, until the time ends or an owner or admin releases them. Off unless
   `enabled: true` and an `app` name are set, `observe` by default. Set `file` to keep the list across a restart. See the plug-in's README.

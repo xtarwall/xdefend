@@ -11,7 +11,7 @@ const { createApprovals } = api;
 
 const ORG = randomUUID(), TRIP = randomBytes(32), KEY = defendKey(TRIP);
 const conn = { enabled: true, app: "shop-production", consoleUrl: "https://console.test", orgId: ORG, tripKey: TRIP.toString("base64url"), identify: (r) => r.user ?? null, onStatus: () => {} };
-const dangerous = [{ action: "customers.export", path: "/api/export" }];
+const EXPORT = "customers.export";
 const req = (o = {}) => ({ method: "GET", url: "/api/export?all=1", headers: {}, httpVersionMajor: 1, user: { userId: "alice@example.com" }, ...o });
 const tick = () => new Promise((r) => setTimeout(r, 20));
 
@@ -45,7 +45,7 @@ function fakeConsole() {
   return c;
 }
 /** each call is a separate app server (its own memory). */
-const app = (c, o = {}) => createApprovals({ ...conn, mode: "block", dangerous, fetch: c.fetch, ...o });
+const app = (c, o = {}) => createApprovals({ ...conn, mode: "block", fetch: c.fetch, ...o });
 
 test("approvals.d.ts declares exactly the runtime exports", () => {
   const dts = readFileSync(new URL("../approvals.d.ts", import.meta.url), "utf8");
@@ -54,45 +54,44 @@ test("approvals.d.ts declares exactly the runtime exports", () => {
 
 test("block: held until approved, then exactly once, then held again (replay)", async () => {
   const c = fakeConsole(), a = app(c);
-  const first = await a.check(req());
+  const first = await a.check(req(), EXPORT);
   assert.deepEqual([first.held, first.status, first.reason, first.action], [true, 403, "approval_required", "customers.export"]);
   assert.equal(c.rows.length, 1);
   c.rows[0].status = "approved";
-  const ok = await app(c).check(req());
+  const ok = await app(c).check(req(), EXPORT);
   assert.deepEqual([ok.held, ok.requestId], [false, c.rows[0].id]);
   assert.equal(c.rows[0].status, "used");
-  assert.equal((await app(c).check(req())).reason, "approval_required", "the same request again needs a new approval");
+  assert.equal((await app(c).check(req(), EXPORT)).reason, "approval_required", "the same request again needs a new approval");
   assert.equal(c.rows.length, 2);
-  assert.deepEqual(await a.check(req({ url: "/api/customers" })), { held: false, action: null }, "other routes are untouched");
 });
 
 test("two servers spend the same approval at once: one goes through", async () => {
   const c = fakeConsole();
-  await app(c).check(req()); c.rows[0].status = "approved";
-  const out = await Promise.all([app(c).check(req()), app(c).check(req())]);
+  await app(c).check(req(), EXPORT); c.rows[0].status = "approved";
+  const out = await Promise.all([app(c).check(req(), EXPORT), app(c).check(req(), EXPORT)]);
   assert.deepEqual(out.map((v) => v.held).sort(), [false, true]);
   assert.equal(out.find((v) => v.held).reason, "approval_used");
 });
 
 test("an approval is for one person, one action and one exact request", async () => {
   const c = fakeConsole();
-  await app(c).check(req()); c.rows[0].status = "approved";
+  await app(c).check(req(), EXPORT); c.rows[0].status = "approved";
   for (const other of [{ user: { userId: "bob" } }, { url: "/api/export?all=2" }, { url: "/api/export/x?all=1" }, { method: "POST", body: { a: 1 } }])
-    assert.equal((await app(c).check(req(other))).held, true, JSON.stringify(other));
-  assert.equal((await app(c, { dangerous: [{ action: "customers.wipe", path: "/api/export" }] }).check(req())).held, true, "another action");
+    assert.equal((await app(c).check(req(other), EXPORT)).held, true, JSON.stringify(other));
+  assert.equal((await app(c).check(req(), "customers.wipe")).held, true, "another action");
   assert.equal(c.rows[0].status, "approved");
-  assert.equal((await app(c).check(req())).held, false);
+  assert.equal((await app(c).check(req(), EXPORT)).held, false);
 });
 
 test("a refusal is shown as one; a client header never counts as an approval", async () => {
   const c = fakeConsole();
-  await app(c).check(req({ headers: { "x-xtarwall-step-up": `xsu1.${"a".repeat(32)}.zzzzzzz.x` } })); c.rows[0].status = "refused";
-  assert.equal((await app(c).check(req())).reason, "refused");
+  await app(c).check(req({ headers: { "x-xtarwall-step-up": `xsu1.${"a".repeat(32)}.zzzzzzz.x` } }), EXPORT); c.rows[0].status = "refused";
+  assert.equal((await app(c).check(req(), EXPORT)).reason, "refused");
 });
 
 test("the console is down, unsigned, replayed or answering another call: block refuses, observe lets everything through", async () => {
   const errors = [], c = fakeConsole(), onError = (e) => errors.push(e);
-  await app(c).check(req()); c.rows[0].status = "approved";
+  await app(c).check(req(), EXPORT); c.rows[0].status = "approved";
   let old = null;
   const bad = {
     down: () => { c.down = true; },
@@ -105,26 +104,26 @@ test("the console is down, unsigned, replayed or answering another call: block r
   };
   for (const [name, set] of Object.entries(bad)) {
     c.down = false; c.tamper = null; set();
-    if (name === "an earlier answer") await app(c, { onError }).check(req({ url: "/api/export?first" }));
-    const v = await app(c, { onError }).check(req());
+    if (name === "an earlier answer") await app(c, { onError }).check(req({ url: "/api/export?first" }), EXPORT);
+    const v = await app(c, { onError }).check(req(), EXPORT);
     assert.deepEqual([v.held, v.reason], [true, "store_error"], name);
-    assert.equal((await app(c, { onError, mode: "observe" }).check(req())).held, false, `observe: ${name}`);
+    assert.equal((await app(c, { onError, mode: "observe" }).check(req(), EXPORT)).held, false, `observe: ${name}`);
   }
   await tick();
   assert.ok(errors.length >= 7);
   // the answer to the spend itself is lost: refused, never let through on a guess
   c.tamper = (r, b) => { if (b.kind === "spend") r.sig = ""; };
-  assert.equal((await app(c, { onError }).check(req())).reason, "store_error");
+  assert.equal((await app(c, { onError }).check(req(), EXPORT)).reason, "store_error");
 });
 
 test("observe: nothing is held or delayed, and the console sees what would have been", async () => {
   const c = fakeConsole(), a = app(c, { mode: "observe" });
   const slow = c.fetch; let release; const gate = new Promise((r) => { release = r; });
-  const b = createApprovals({ ...conn, dangerous, fetch: async (...x) => { await gate; return slow(...x); } });
-  assert.deepEqual(await b.check(req()), { held: false, action: "customers.export" }, "does not wait for the console");
+  const b = createApprovals({ ...conn, fetch: async (...x) => { await gate; return slow(...x); } });
+  assert.deepEqual(await b.check(req(), EXPORT), { held: false, action: "customers.export" }, "does not wait for the console");
   release(); await tick();
   assert.deepEqual(c.rows.map((r) => [r.status, r.observed]), [["observed", true]]);
-  await a.check(req()); await a.check(req()); await tick();
+  await a.check(req(), EXPORT); await a.check(req(), EXPORT); await tick();
   assert.equal(c.calls.filter((x) => x.kind === "ask").length, 2, "one ask per server for repeats");
 });
 
@@ -132,18 +131,21 @@ test("plan ended: a signed off stands aside and says so once; it comes back on i
   const c = fakeConsole(), said = []; let t = Date.now();
   c.plan = false;
   const a = app(c, { onStatus: (m) => said.push(m), now: () => t });
-  for (let i = 0; i < 3; i++) assert.equal((await a.check(req())).held, false);
-  assert.equal((await a.check(req({ user: null }))).held, false);
+  for (let i = 0; i < 3; i++) assert.equal((await a.check(req(), EXPORT)).held, false);
+  assert.equal((await a.check(req({ user: null }), EXPORT)).held, false);
   assert.deepEqual(said, ["off: this organization is not on XDefeat, so dangerous actions are not held"]);
-  assert.equal(c.calls.length, 1, "asked once a minute, not on every request");
-  c.plan = true; t += 61_000;
-  assert.equal((await a.check(req())).held, true);
+  assert.deepEqual(c.calls.map((x) => x.kind), ["status", "ask"], "asked at the start and once by the first action, not on every request");
+  c.down = true; t += 61_000;
+  for (let i = 0; i < 3; i++) { assert.equal((await a.check(req(), EXPORT)).held, false, "a console that is down does not change the last signed word"); await tick(); }
+  c.down = false; c.plan = true;
+  assert.equal((await a.check(req(), EXPORT)).held, false, "nobody waits while it looks again"); await tick();
+  assert.equal((await a.check(req(), EXPORT)).held, true);
 });
 
 test("off without a connection or without enabled (said once); half a connection or a wrong mode throws", async () => {
   for (const o of [{}, { enabled: true }, { ...conn, enabled: false }]) {
     const said = [], a = createApprovals({ ...o, onStatus: (m) => said.push(m) });
-    assert.equal(a.enabled, false); assert.deepEqual(await a.check(req()), { held: false, action: null });
+    assert.equal(a.enabled, false); assert.deepEqual(await a.check(req(), EXPORT), { held: false, action: null });
     let n = 0; for (const m of [a.middleware(), a.hold("x.y"), a.reads()]) m({}, {}, () => n++);
     assert.equal(n, 3); assert.equal(said.length, 1);
   }
@@ -159,17 +161,16 @@ test("off without a connection or without enabled (said once); half a connection
 
 test("block: nobody signed in, an unreadable path and an unreadable body are refused and never asked about", async () => {
   const c = fakeConsole(), a = app(c, { onError: () => {} });
-  assert.equal((await a.check(req({ user: null }))).reason, "no_identity");
-  assert.equal((await app(c, { identify: () => { throw new Error("x"); }, onError: () => {} }).check(req())).reason, "no_identity");
-  assert.equal((await a.check(req({ url: "/api//export" }))).reason, "unreadable_request");
-  assert.equal((await a.check(req({ method: "POST", headers: { "content-length": "9" } }))).reason, "unreadable_request", "a body nobody parsed");
+  assert.equal((await a.check(req({ user: null }), EXPORT)).reason, "no_identity");
+  assert.equal((await app(c, { identify: () => { throw new Error("x"); }, onError: () => {} }).check(req(), EXPORT)).reason, "no_identity");
+  assert.equal((await a.check(req({ method: "POST", headers: { "content-length": "9" } }), EXPORT)).reason, "unreadable_request", "a body nobody parsed");
   assert.equal(c.rows.length, 0);
 });
 
 test("only tags leave the app: no user id, query, body or header; the note is one clean line", async () => {
   const c = fakeConsole();
   await app(c, { describe: (r, action) => `Export\n‮${action} ${"x".repeat(300)}` })
-    .check(req({ method: "POST", url: "/api/export?token=S3CR3T", body: { card: "4242" }, headers: { cookie: "sid=C00KIE", "content-length": "15" } }));
+    .check(req({ method: "POST", url: "/api/export?token=S3CR3T", body: { card: "4242" }, headers: { cookie: "sid=C00KIE", "content-length": "15" } }), EXPORT);
   const wire = c.raw.join("");
   for (const secret of ["alice", "S3CR3T", "4242", "C00KIE", "card"]) assert.ok(!wire.includes(secret), secret);
   const ask = c.calls.at(-1);
@@ -179,7 +180,7 @@ test("only tags leave the app: no user id, query, body or header; the note is on
 });
 
 test("over HTTP: hold(action) on one route, the 403 body, and the read limit that halves on a warning sign", async (t) => {
-  const c = fakeConsole(), a = app(c, { dangerous: undefined, readLimit: { perHour: 12 } });
+  const c = fakeConsole(), a = app(c, { readLimit: { perHour: 12 } });
   const hold = a.hold("customers.delete"), reads = a.reads(), user = { userId: 7 };
   const server = createServer((q, r) => { q.user = user; (q.url === "/read" ? reads : hold)(q, r, () => { r.end("done"); }); });
   await new Promise((r) => server.listen(0, "127.0.0.1", r)); t.after(() => server.close());
@@ -198,17 +199,18 @@ test("over HTTP: hold(action) on one route, the 403 body, and the read limit tha
 
 test("one approval, another file, app, host or a rewritten address: held, and the approval stays unused", async () => {
   const c = fakeConsole(), post = (o = {}) => req({ method: "POST", body: { note: "same" }, headers: { host: "a.example" }, ...o });
-  await app(c).check(post()); c.rows[0].status = "approved";
-  for (const file of [{ originalname: "a.csv" }, { originalname: "b.csv" }]) assert.equal((await app(c).check(post({ file }))).reason, "unreadable_request");
-  assert.equal((await app(c).check(post({ files: [{ originalname: "a.csv" }] }))).reason, "unreadable_request");
-  assert.equal((await app(c).check(post({ headers: { host: "a.example", "content-type": "Multipart/Form-Data; boundary=x" } }))).reason, "unreadable_request");
-  assert.equal((await app(c).check(post({ url: "http://b.example/api/export?all=1" }))).reason, "unreadable_request");
-  assert.equal((await app(c).check(post({ originalUrl: "/public?all=1" }))).reason, "unreadable_request");
+  await app(c).check(post(), EXPORT); c.rows[0].status = "approved";
+  for (const file of [{ originalname: "a.csv" }, { originalname: "b.csv" }]) assert.equal((await app(c).check(post({ file }), EXPORT)).reason, "unreadable_request");
+  assert.equal((await app(c).check(post({ files: [{ originalname: "a.csv" }] }), EXPORT)).reason, "unreadable_request");
+  assert.equal((await app(c).check(post({ headers: { host: "a.example", "content-type": "Multipart/Form-Data; boundary=x" } }), EXPORT)).reason, "unreadable_request");
+  assert.equal((await app(c).check(post({ url: "http://b.example/api/export?all=1" }), EXPORT)).reason, "unreadable_request");
   assert.equal(c.rows.length, 1, "none of these was asked about");
-  assert.equal((await app(c, { app: "shop-staging" }).check(post())).reason, "approval_required");
-  assert.equal((await app(c).check(post({ headers: { host: "b.example" } }))).reason, "approval_required");
-  assert.equal(c.rows[0].status, "approved"); assert.equal((await app(c).check(post())).held, false);
-  assert.equal((await app(c, { mode: "observe" }).check(post({ file: {  originalname: "a" } }))).held, false, "observe holds nothing");
+  assert.equal((await app(c).check(post({ originalUrl: "/public?all=1" }), EXPORT)).reason, "approval_required");
+  assert.deepEqual([c.calls.at(-1).path, c.calls.at(-1).note], ["/api/export", "Asked for as /public."]);
+  assert.equal((await app(c, { app: "shop-staging" }).check(post(), EXPORT)).reason, "approval_required");
+  assert.equal((await app(c).check(post({ headers: { host: "b.example" } }), EXPORT)).reason, "approval_required");
+  assert.equal(c.rows[0].status, "approved"); assert.equal((await app(c).check(post(), EXPORT)).held, false);
+  assert.equal((await app(c, { mode: "observe" }).check(post({ file: {  originalname: "a" } }), EXPORT)).held, false, "observe holds nothing");
 });
 
 test("the read limit counts while the plan is not known yet; only a signed off skips it", async () => {
@@ -244,56 +246,112 @@ function router(...layers) {
     next();
   };
 }
-async function serve(t, a, ...layers) {
-  const reached = [], end = (name) => (_q, r) => { reached.push(name); r.setHeader("x-app", "1"); r.end(name); }, mw = a.middleware();
-  const handle = router(["", null, mw], ...layers.map(([m, p, f]) => [m, p, typeof f === "string" ? end(f) : f]), ["", null, end("404")]);
-  const server = createServer((q, r) => { q.user = { userId: 7 }; handle(q, r); });
+/** an app: ["", null, handler] runs on every path, [null, "/x", handler] is a route, ["/x", null, router] a mounted router. */
+async function serve(t, ...layers) {
+  const handle = router(...layers, ["", null, (_q, r) => { r.statusCode = 404; r.end("404"); }]);
+  const server = createServer((q, r) => { q.user = { userId: 7 }; q.originalUrl = q.url; q.handle = handle; handle(q, r); });
   await new Promise((r) => server.listen(0, "127.0.0.1", r)); t.after(() => { server.closeAllConnections(); server.close(); });
-  return { reached, get: async (p, init) => { reached.length = 0; const r = await fetch(`http://127.0.0.1:${server.address().port}${p}`, init), text = await r.text(); return [r.status, r.status === 403 ? JSON.parse(text).reason : text]; } };
+  return async (p, init) => { const r = await fetch(`http://127.0.0.1:${server.address().port}${p}`, init), text = await r.text(); return [r.status, r.status === 403 ? JSON.parse(text).reason : text]; };
 }
 const to = (from, into) => ["", null, (q, _r, n) => { if (q.url.startsWith(from)) q.url = into + q.url.slice(from.length); n(); }];
 
-test("mounted before a rewrite: the final address is checked again, so the dangerous route is never reached unheld", async (t) => {
-  const c = fakeConsole(), said = [], a = app(c, { onStatus: (m) => said.push(m), dangerous: [...dangerous, { action: "items.delete", path: "/items", methods: ["DELETE"] }] });
-  const late = ["", null, async (q, _r, n) => { if (q.url.startsWith("/late")) { await tick(); q.url = q.url.slice(5); } n(); }], method = ["", null, (q, _r, n) => { q.method = q.headers["x-http-method-override"] ?? q.method; n(); }];
-  const ran = [], end = (name) => (_q, r) => { ran.push(name); r.end(name); }, inner = router([null, "/export", end("EXPORT")], [null, "/users", end("users")]), v1 = router([null, "/api/export", end("v1")]);
-  const s = await serve(t, a, to("/go/", "/api/"), to("/pre/", "/"), late, method, [null, "/alias", (q, _r, n) => { q.url = "/api/export"; n(); }], ["/v1", null, v1], ["/api", null, inner], [null, "/items", "items"]);
-  for (const p of ["/go/export", "/pre/api/export", "/late/api/export", "/alias", "/go/export?all=1"]) { assert.deepEqual(await s.get(p), [403, "rewritten"], p); assert.deepEqual(ran, [], p); }
-  assert.deepEqual(await s.get("/items", { method: "POST", headers: { "x-http-method-override": "DELETE" } }), [403, "rewritten"]);
-  assert.equal(said.length, 1); assert.match(said[0], /Mount approvals after whatever rewrites/);
-  assert.equal((await s.get("/api/export"))[1], "approval_required"); c.rows.at(-1).status = "approved"; await new Promise((r) => setTimeout(r, 2_050));
-  assert.deepEqual(await s.get("/api/export"), [200, "EXPORT"], "asked for by its real address it can be approved");
-  // nothing else changes: a router's own mount path is no rewrite, nor is a rewrite to an ordinary address
-  for (const [p, want] of [["/v1/api/export", "v1"], ["/go/users", "users"], ["/items", "items"], ["/nothing", "404"]]) assert.deepEqual(await s.get(p), [200, want], p);
-});
 
-test("a later rewrite in observe mode, or when the console said the plan is off, changes nothing", async (t) => {
-  for (const plan of [true, false]) {
-    const c = fakeConsole(), said = []; c.plan = plan;
-    const a = app(c, { mode: plan ? "observe" : "block", onStatus: (m) => said.push(m) }), s = await serve(t, a, to("/go/", "/api/"), to("/pre/", "/"), [null, "/api/export", "EXPORT"]);
-    if (!plan) await s.get("/api/export");   // the first signed word
-    for (const p of ["/go/export", "/pre/api/export"]) assert.deepEqual(await s.get(p), [200, "EXPORT"], p);
-    assert.match(said[0], plan ? /would be refused in block mode/ : /not on XDefeat/);
-  }
-});
 
 test("tenant: an approval for one customer is not one for another; without a tenant the action is refused, ordinary requests are not", async () => {
   const c = fakeConsole(), errors = [], o = { tenant: (r) => r.headers["x-tenant-id"], onError: (e) => errors.push(e) }, at = (t, more = {}) => req({ headers: { host: "shop.example", ...(t ? { "x-tenant-id": t } : {}) }, ...more });
-  assert.equal((await app(c, o).check(at("A"))).reason, "approval_required");
+  assert.equal((await app(c, o).check(at("A"), EXPORT)).reason, "approval_required");
   assert.deepEqual([c.calls.at(-1).tenant, c.calls.at(-1).host], ["A", "shop.example"], "the approver sees both");
   c.rows[0].status = "approved";
-  assert.equal((await app(c, o).check(at("B"))).reason, "approval_required"); assert.equal(c.rows[0].status, "approved");
-  const asked = c.calls.length;
-  for (const tenant of [() => undefined, () => "", () => "x".repeat(101), () => "a\nb", () => { throw new Error("db"); }, async () => "A"]) assert.equal((await app(c, { ...o, tenant }).check(at("A"))).reason, "no_tenant");
-  assert.equal((await app(c, o).check(at(null))).reason, "no_tenant"); assert.equal(c.calls.filter((x) => x.kind === "ask").length, asked, "never asked about");
-  assert.equal((await app(c, o).check(at(null, { url: "/api/customers" }))).held, false); assert.equal((await app(c, { ...o, mode: "observe" }).check(at(null))).held, false);
-  assert.equal((await app(c, o).check(at("A"))).held, false); assert.equal(errors.length, 1);
+  assert.equal((await app(c, o).check(at("B"), EXPORT)).reason, "approval_required"); assert.equal(c.rows[0].status, "approved");
+  const asked = c.rows.length;
+  for (const tenant of [() => undefined, () => "", () => "x".repeat(101), () => "a\nb", () => { throw new Error("db"); }, async () => "A"]) assert.equal((await app(c, { ...o, tenant }).check(at("A"), EXPORT)).reason, "no_tenant");
+  assert.equal((await app(c, o).check(at(null), EXPORT)).reason, "no_tenant"); assert.equal(c.rows.length, asked, "never asked about");
+  assert.equal((await app(c, { ...o, mode: "observe" }).check(at(null), EXPORT)).held, false);
+  assert.equal((await app(c, o).check(at("A"), EXPORT)).held, false); assert.equal(errors.length, 1);
   assert.throws(() => app(c, { tenant: "A" }), /tenant must be a function/);
 });
 
 test("one person's many open asks do not take the places of others", async () => {
   const c = fakeConsole(); let release; const gate = new Promise((r) => { release = r; }), slow = c.fetch;
-  const a = app(c, { fetch: async (...x) => { await gate; return slow(...x); } }), flood = Array.from({ length: 64 }, (_, i) => a.check(req({ url: `/api/export?n=${i}` })));
-  const other = a.check(req({ user: { userId: "bob" } })); release();
+  const a = app(c, { fetch: async (...x) => { await gate; return slow(...x); } }), flood = Array.from({ length: 64 }, (_, i) => a.check(req({ url: `/api/export?n=${i}` }), EXPORT));
+  const other = a.check(req({ user: { userId: "bob" } }), EXPORT); release();
   assert.equal((await other).reason, "approval_required"); assert.equal((await Promise.all(flood)).filter((v) => v.reason === "too_many_requests").length, 56);
+});
+
+test("hold(action, handler): whatever address led there, the check runs right before the code; approved, it runs once", async (t) => {
+  const c = fakeConsole(), a = app(c), ran = [], run = a.hold(EXPORT, (_q, r) => { ran.push(EXPORT); r.end("EXPORT"); }), ordinary = (_q, r) => { ran.push("post"); r.end("post"); };
+  const late = ["", null, async (q, _r, n) => { if (q.url.startsWith("/late")) { await tick(); q.url = q.url.slice(5); } n(); }], method = ["", null, (q, _r, n) => { q.method = q.headers["x-http-method-override"] ?? q.method; n(); }];
+  const byMethod = (q, r, n) => (q.method === "DELETE" ? run : ordinary)(q, r, n);
+  const get = await serve(t, to("/go/", "/api/"), late, method,
+    [null, "/direct", (q, r, n) => { q.url = "/api/export"; return run(q, r, n); }], [null, "/loop", (q, r) => { q.url = "/api/export"; q.handle(q, r); }], [null, "/items", byMethod],
+    ["", null, (q, _r, n) => { if (q.url.startsWith("/base/")) { q.url = q.url.slice(5); q.baseUrl = "/base"; } n(); }],
+    ["/api", null, router([null, "/export", run], [null, "/users", ordinary])], ["/v1", null, router(["/api", null, router([null, "/export", run])])]);
+  const ways = [["/api/export"], ["/go/export"], ["/late/api/export"], ["/direct"], ["/loop"], ["/base/api/export"], ["/v1/api/export"], ["/items", { method: "POST", headers: { "x-http-method-override": "DELETE" } }]];
+  for (const [p, init] of ways) assert.deepEqual(await get(p, init), [403, "approval_required"], p);
+  assert.deepEqual(ran, []); assert.equal(c.rows.length, ways.length, "each asked for on its own");
+  for (const r of c.rows) r.status = "approved"; await new Promise((r) => setTimeout(r, 2_050));
+  for (const [p, init] of ways) assert.deepEqual(await get(p, init), [200, "EXPORT"], p);
+  assert.equal(ran.length, ways.length);
+  assert.deepEqual([await get("/items", { method: "POST" }), await get("/api/users"), await get("/none")], [[200, "post"], [200, "post"], [404, "404"]]);
+});
+
+test("the redirect that once ended the app: 1,000 signed-out requests, one answer each, and the app keeps serving", async (t) => {
+  const c = fakeConsole(); let ran = 0;
+  const a = app(c, { identify: () => null, dangerous: [{ action: EXPORT, path: "/api/export" }] });
+  const get = await serve(t, ["", null, a.middleware()], [null, "/go", (q, r) => { q.url = "/api/export"; q.handle(q, r); }], [null, "/api/export", a.hold(EXPORT, () => { ran++; })], [null, "/ok", (_q, r) => r.end("ok")]);
+  for (let i = 0; i < 20; i++) assert.ok((await Promise.all(Array.from({ length: 50 }, () => get("/go")))).every(([s, why]) => s === 403 && why === "no_identity"));
+  assert.equal(ran, 0); assert.deepEqual(await get("/ok"), [200, "ok"]);
+});
+
+test("the request object is left alone: no new, changed, wrapped or frozen property", async () => {
+  const c = fakeConsole(), shape = (o) => JSON.stringify(Object.entries(Object.getOwnPropertyDescriptors(o)).map(([k, d]) => [k, d.writable, d.configurable, "value" in d])), a = app(c, { dangerous: [{ action: EXPORT, path: "/api/export" }] });
+  const q = req(), before = shape(q), url = q.url, res = () => ({ headersSent: false, statusCode: 200, setHeader() {}, once() {}, end() { this.headersSent = true; } });
+  a.middleware()(q, res(), () => {}); await a.hold(EXPORT, () => {})(q, res(), () => {});
+  assert.equal(shape(q), before); assert.ok(Object.isExtensible(q)); q.url = "/other"; assert.equal(q.url, "/other"); assert.notEqual(q.url, url);
+  assert.equal(c.rows.length, 1); await a.hold(EXPORT, () => {})(Object.freeze(req()), res(), () => {}); assert.equal(c.rows.length, 1, "a frozen one works the same");
+});
+
+test("two holds on one route: the same action is one approval, two actions need both", async (t) => {
+  const c = fakeConsole(), a = app(c), end = (_q, r) => r.end("done"), both = (x, y) => (q, r, n) => x(q, r, () => y(q, r, n));
+  const get = await serve(t, [null, "/same", both(a.hold(EXPORT), a.hold(EXPORT, end))], [null, "/two", both(a.hold("a.one"), a.hold("a.two", end))]);
+  const approve = async () => { for (const r of c.rows) if (r.status === "waiting") r.status = "approved"; await new Promise((r) => setTimeout(r, 2_050)); };
+  assert.equal((await get("/same"))[0], 403); await approve(); assert.deepEqual(await get("/same"), [200, "done"]); assert.equal(c.rows.length, 1);
+  assert.equal((await get("/two"))[0], 403); await approve();
+  assert.equal((await get("/two"))[0], 403, "the second action was not approved"); await approve();
+  assert.equal((await get("/two"))[0], 403, "the first approval was used by the request that was held"); await approve();
+  assert.deepEqual(await get("/two"), [200, "done"]);
+});
+
+test("address rules only list: nothing is refused, the forgotten hold is said once and shown in the console", async (t) => {
+  const c = fakeConsole(), said = [], a = app(c, { onStatus: (m) => said.push(m), dangerous: [{ action: EXPORT, path: "/api/export" }, { action: "items.delete", path: "/items", methods: ["DELETE"] }] }), end = (_q, r) => r.end("ran");
+  const get = await serve(t, ["", null, a.middleware()], to("/go/", "/api/"), [null, "/api/export", end], [null, "/api/export/held", a.hold("other.name", end)], [null, "/items", end], [null, "/api/export/moved", (_q, r) => { r.statusCode = 302; r.end(); }]);
+  for (const p of ["/api/export", "/go/export", "/api/export?again"]) assert.deepEqual(await get(p), [200, "ran"], p);
+  assert.deepEqual(await get("/items"), [200, "ran"]); assert.equal((await get("/api/export/none"))[0], 404); await tick();
+  assert.equal(said.length, 2); assert.match(said[0], /^Addresses in dangerous are only watched\. No approvals\.hold\(\) for: customers\.export, items\.delete$/); assert.match(said[1], /"customers\.export" was reached without a hold/);
+  assert.deepEqual(c.rows.map((r) => [r.path, r.status, r.observed, r.noHold]), [["/api/export", "observed", true, true], ["/api/export", "observed", true, true], ["/api/export", "observed", true, true]]);
+  assert.equal((await get("/api/export/held"))[0], 403); await tick(); assert.equal(c.rows.at(-1).noHold, false);
+  const alone = []; app(fakeConsole(), { onStatus: (m) => alone.push(m), dangerous: [{ action: EXPORT, path: "/x" }] }).middleware()(req(), { once() {} }, () => {});
+  assert.match(alone[0], /^mode is block but nothing is blocked\. .*No approvals\.hold\(\) for: customers\.export$/);
+  for (const bad of [{ action: "Not OK", path: "/x" }, { action: EXPORT, path: "x" }, { action: EXPORT, path: "/x?y" }]) assert.throws(() => app(c, { dangerous: [bad] }), /action must match|must be a plain one/);
+});
+
+test("without the plan, in observe mode and when off, the handler runs as if nothing were there, from the first request on", async () => {
+  const boom = new Error("mine"), res = { headersSent: false, setHeader() {}, end() { this.said = this.statusCode; } };
+  for (const [name, set, o] of [["no plan", (c) => { c.plan = false; }, {}], ["observe", () => {}, { mode: "observe" }], ["observe, console down", (c) => { c.down = true; }, { mode: "observe" }], ["off", () => {}, { enabled: false }]]) {
+    const c = fakeConsole(); set(c); let ran = 0; const errors = [], a = app(c, { ...o, onError: () => {} });
+    for (const user of [null, { userId: 1 }]) await a.hold(EXPORT, () => { ran++; })(req({ user, headers: { "content-type": "multipart/form-data" } }), res, () => {});
+    assert.deepEqual([ran, res.said], [2, undefined], name);
+    const held = (f) => (async () => a.hold(EXPORT, f)(req(), res, (e) => errors.push(e)))().catch((e) => errors.push(e));
+    await held(() => { throw boom; }); await held(async () => { throw boom; });
+    assert.deepEqual(errors, [boom, boom], `${name}: the handler's own error reaches the app once`);
+  }
+});
+
+test("a console that never answers: one refusal inside the time limit; a late answer or an answer already sent runs nothing", async () => {
+  let ran = 0; const errors = [], sent = [], res = (o = {}) => ({ headersSent: false, writableEnded: false, setHeader() { if (this.headersSent) throw new Error("ERR_HTTP_HEADERS_SENT"); }, end(x) { this.headersSent = this.writableEnded = true; sent.push([this.statusCode, x && JSON.parse(x).reason]); }, ...o });
+  const a = app(fakeConsole(), { fetch: () => new Promise(() => {}), timeoutMs: 200, onError: (e) => errors.push(e) }), t0 = Date.now();
+  await a.hold(EXPORT, () => { ran++; })(req(), res(), () => {});
+  assert.ok(Date.now() - t0 < 2_000); assert.deepEqual([ran, sent, errors.length], [0, [[403, "store_error"]], 1]);
+  const c = fakeConsole(); await app(c).hold(EXPORT, () => { ran++; })(req(), res({ headersSent: true, writableEnded: true }), () => {});
+  assert.deepEqual([ran, sent.length], [0, 1], "nothing is written into a finished answer");
 });

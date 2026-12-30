@@ -55,7 +55,6 @@
     "approvals.js",
     "approvals.d.ts",
     "stepup.js",
-    "rewrite-watch.js",
     "contain.js",
     "contain.d.ts",
     "contained-file.js",

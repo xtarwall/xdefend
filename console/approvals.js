@@ -1,22 +1,26 @@
 // @xtarwall/xdefend-console/approvals: a dangerous action waits for one yes from an owner or admin of your organization.
 // Node 20+ (node:crypto). Not loaded by index.js.
 //
-// You say which actions are dangerous and who is signed in. When one is asked for, this asks your Xtarwall console whether an
-// owner or admin approved exactly this request by exactly this person. If not, the request waits there and (in block mode)
-// your app answers 403. Once approved, the person repeats the same request and it goes through once.
+// You wrap the handler that does it: approvals.hold("customers.export", exportCustomers). The check runs right before your own
+// code, whichever address, alias or rewrite led there. It asks your Xtarwall console whether an owner or admin approved exactly
+// this request by exactly this person. If not, the request waits there and (in block mode) your app answers 403 and the handler
+// does not run. Once approved, the person repeats the same request and it goes through once.
+//
+// Nothing here changes, wraps or freezes the request. A request that reaches no hold is never refused, delayed or answered.
 //
 // What leaves your server, signed with the key derived from your trip key: a keyed tag of the user id and of the request, the
-// app name you set, the action name, the method, the host, the path without its query, whether there was a query or a body, the
-// tenant your own tenant() returns and the note your own describe() returns. Never the user id, the session, the query, the body, a header or the IP.
+// app name you set, the action name, the method, the host, the path without its query (both paths when your app rewrote it),
+// whether there was a query or a body, the tenant your own tenant() returns and the note your own describe() returns. Never the
+// user id, the session, the query, the body, a header or the IP.
 //
 // Off unless enabled: true. Off (and says so once) without a console connection, or when the console says, in a signed
-// answer, that the organization is not on XDefeat. An unreachable or unsigned console never switches it off: in block mode
-// a dangerous action is then refused (fail closed); in observe mode nothing is ever refused or delayed.
+// answer, that the organization is not on XDefeat: every handler then runs as if this were not there. An unreachable or
+// unsigned console never changes the last signed word: in block mode a held action is then refused (fail closed); in observe
+// mode nothing is ever refused or delayed.
 import { createHmac } from "node:crypto";
-import { APP_RE, createDriftCap, createStepUpGate, STEPUP_HEADER, STEPUP_VERSION, tenantName, UNREADABLE_ACTION } from "./stepup.js";
+import { APP_RE, askedTargetOf, createDriftCap, createStepUpGate, rawTargetOf, shownPath, STEPUP_HEADER, STEPUP_VERSION, tenantName, validAction } from "./stepup.js";
 import { DEFEND_KEY_CONTEXT, requireSecureUrl } from "./console.js";
 import { createSignedCall, readConnection } from "./signed-call.js";
-import { sealResponse, watchRequest } from "./rewrite-watch.js";
 export { createDriftCap, createMemoryGrantStore, createStepUpGate } from "./stepup.js";
 
 const PLAN_MS = 60_000, REPEAT_MS = 2_000, WATCH_REPEAT_MS = 300_000, MAX_REMEMBERED = 2_000, MAX_ASKS = 64, MAX_ASKS_EACH = 8;
@@ -29,7 +33,6 @@ const WORDS = {
   no_identity: "Sign in to do this.",
   no_tenant: "This request does not say which customer it is for, so it cannot be approved.",
   unreadable_request: "This request cannot be checked for approval.",
-  rewritten: "This action needs approval and cannot be asked for at this address.",
   read_limit: "Read limit reached. Try again later.",
 };
 
@@ -54,11 +57,28 @@ function viewOf(req) {
   return { method: req.method, url: req.url, originalUrl: req.originalUrl, baseUrl: req.baseUrl, path: req.path, body: req.body, file: req.file, files: req.files, httpVersionMajor: req.httpVersionMajor,
     stream: req.stream ? { endAfterHeaders: req.stream.endAfterHeaders } : undefined, headers: { host: get("host"), ":authority": typeof h?.get === "function" ? undefined : h?.[":authority"], "content-type": get("content-type"), "content-length": get("content-length"), "transfer-encoding": get("transfer-encoding") } };
 }
+/** the one answer a held request gets. Somebody else may have answered already (a timeout): then nothing is written twice. */
 function answer(res, status, reason, extra) {
+  if (res.headersSent) { if (!res.writableEnded) res.end(); return; }
   res.statusCode = status;
   res.setHeader("content-type", "application/json; charset=utf-8");
   res.setHeader("cache-control", "no-store");
   res.end(JSON.stringify({ error: WORDS[reason] ?? "This action could not be checked for approval. Try again.", reason, ...extra }));
+}
+/** your list of dangerous addresses, only to notice one that no hold covers: (address, method) => action or null. */
+function readAddressRules(list, caseSensitive) {
+  const plain = (a) => { let p = shownPath(a) ?? ""; try { p = decodeURIComponent(p); } catch { /* read as written */ } p = p.replace(/\/{2,}/g, "/").replace(/(.)\/$/, "$1"); return caseSensitive ? p : p.toLowerCase(); };
+  const rules = list.map((r) => {
+    validAction(r?.action);
+    if (typeof r.path !== "string" || !/^\/[^?#]*$/.test(r.path)) throw new Error('approvals: the path of a dangerous address must be a plain one, such as "/api/export"');
+    const path = plain(r.path);
+    return { action: r.action, path, below: path.endsWith("/") ? path : `${path}/`, methods: r.methods?.map((m) => String(m).toUpperCase()) };
+  });
+  const match = (address, method) => {
+    const p = plain(address), m = method === "HEAD" ? "GET" : method;
+    return rules.find((r) => (!r.methods || r.methods.includes(method) || r.methods.includes(m)) && (p === r.path || p.startsWith(r.below)))?.action ?? null;
+  };
+  return { actions: [...new Set(rules.map((r) => r.action))], match };
 }
 
 export function createApprovals(o = {}) {
@@ -69,7 +89,7 @@ export function createApprovals(o = {}) {
   const off = (why) => {
     say(why);
     const through = () => (_req, _res, next) => next();
-    return Object.freeze({ enabled: false, check: async () => ({ held: false, action: null }), middleware: through, hold: through, reads: through, drift: () => {}, tag: () => null });
+    return Object.freeze({ enabled: false, check: async () => ({ held: false, action: null }), middleware: through, hold: (_action, handler) => handler ?? through(), reads: through, drift: () => {}, tag: () => null });
   };
   if (o.enabled !== true) return off("off: enabled is not true");
   if (![o.consoleUrl, o.orgId, o.tripKey].some(Boolean)) return off("off: no console connection (consoleUrl, orgId and tripKey are not set)");
@@ -94,10 +114,12 @@ export function createApprovals(o = {}) {
   // the last SIGNED word on the plan; an unreachable console never changes it
   let plan = { state: "unknown", at: 0 }, planCall = null;
   const planFresh = () => plan.state !== "unknown" && now() - plan.at < PLAN_MS;
-  const planOff = () => plan.state === "off" && planFresh();
-  async function planNow() {
-    if (!planFresh()) await (planCall ??= call("status", {}).catch(onError).finally(() => { planCall = null; }));
-    return planOff();
+  const planNow = () => (planCall ??= call("status", {}).catch(onError).finally(() => { planCall = null; }));
+  /** the last signed word is "not on XDefeat": stand aside at once and look again behind the request, at most once a minute. */
+  function planOff() {
+    if (plan.state !== "off") return false;
+    if (!planFresh()) void planNow();
+    return true;
   }
 
   const ids = new WeakMap(), grants = new Map();
@@ -108,8 +130,8 @@ export function createApprovals(o = {}) {
     if (a.state !== "spent" && a.state !== "not_spent") throw new Error("approvals: the approval could not be used");
     return a.state === "spent";
   } };
-  const gateFor = (rules) => createStepUpGate({ enabled: true, app: o.app, mode, secret, rules, store, storeTimeoutMs: timeoutMs + 500, identify: (v) => ids.get(v), tenant: o.tenant && ((v) => v.tenant), caseSensitive: o.caseSensitive === true, onEvidence: o.onEvidence, onError, now });
-  const paths = gateFor(o.dangerous ?? []);
+  const gate = createStepUpGate({ enabled: true, app: o.app, mode, secret, store, storeTimeoutMs: timeoutMs + 500, identify: (v) => ids.get(v), tenant: o.tenant && ((v) => v.tenant), onEvidence: o.onEvidence, onError, now });
+  const listed = readAddressRules(o.dangerous ?? [], o.caseSensitive === true);
   const cap = createDriftCap({ enabled: !!o.readLimit, secret, base: o.readLimit?.perHour, onEvidence: o.onEvidence, onError, now });
 
   // the last answer for one person + action + request, for a moment: a client in a retry loop is not a call each time
@@ -117,56 +139,89 @@ export function createApprovals(o = {}) {
   const remember = (k, a, ms) => { if (recent.size >= MAX_REMEMBERED) recent.delete(recent.keys().next().value); recent.delete(k); recent.set(k, { a, until: now() + ms }); };
   const remembered = (k) => { const r = recent.get(k); return r && r.until > now() ? r.a : null; };
   const pending = new Map(), asking = new Map();   // asking: how many of the pending ones are one person's
-  /** the console's word on one request; the same request asked twice at once is one call. */
-  function ask(gate, view, who, action, scope, req) {
-    const identityTag = tagOf(who), scopeTag = hmac(secret, `${STEPUP_VERSION}|scope|${scope}`).digest("hex"), k = `${identityTag}|${action}|${scopeTag}`;
+  /** the console's word on one request; the same request asked twice at once is one call. observed: it is only listed there.
+   *  noHold: a listed address that no hold covers. */
+  function ask(view, who, action, scope, req, observed, noHold = false) {
+    const identityTag = tagOf(who), scopeTag = hmac(secret, `${STEPUP_VERSION}|scope|${scope}`).digest("hex"), k = `${observed}|${identityTag}|${action}|${scopeTag}`, person = `${observed}|${identityTag}`;
     const known = remembered(k) ?? pending.get(k);
     if (known) return known;
-    const mine = asking.get(identityTag) ?? 0;
-    if (pending.size >= MAX_ASKS || mine >= MAX_ASKS_EACH) return { state: "busy" };
-    const d = gate.describeScope(view);
+    const mine = asking.get(person) ?? 0;
+    // what is only listed never takes the last places of what is held
+    if (pending.size >= (observed ? MAX_ASKS / 2 : MAX_ASKS) || mine >= MAX_ASKS_EACH) return { state: "busy" };
+    const d = gate.describeScope(view), cut = (p, n) => (p.length > n ? `${p.slice(0, n - 3)}...` : p);
     let note = null;
-    try { note = noteOf(o.describe?.(req, action)); } catch (e) { onError(e); }
-    asking.set(identityTag, mine + 1);
+    try { note = o.describe?.(req, action); } catch (e) { onError(e); }
+    note = noteOf([d.askedPath && `Asked for as ${cut(d.askedPath, 90)}.`, typeof note === "string" ? note : ""].filter(Boolean).join(" "));
+    asking.set(person, mine + 1);
     const p = (async () => {
-      const a = { ...(await call("ask", { app: o.app, host: d.host || null, tenant: d.tenant || null, identityTag, action, scopeTag, method: d.method, path: d.path.length > 512 ? `${d.path.slice(0, 509)}...` : d.path, note, hasQuery: d.query !== "", hasBody: d.bodyDigest !== "-", observed: !block })), scopeTag };
-      if (a.state !== "approved" && a.state !== "off") remember(k, a, block ? REPEAT_MS : WATCH_REPEAT_MS);
+      const a = { ...(await call("ask", { app: o.app, host: d.host || null, tenant: d.tenant || null, identityTag, action, scopeTag, method: d.method, path: cut(d.path, 512), note, hasQuery: d.hasQuery, hasBody: d.bodyDigest !== "-", observed, noHold })), scopeTag };
+      if (a.state !== "approved" && a.state !== "off") remember(k, a, observed ? WATCH_REPEAT_MS : REPEAT_MS);
       return a;
-    })().finally(() => { pending.delete(k); const n = asking.get(identityTag) - 1; if (n > 0) asking.set(identityTag, n); else asking.delete(identityTag); });
+    })().finally(() => { pending.delete(k); const n = asking.get(person) - 1; if (n > 0) asking.set(person, n); else asking.delete(person); });
     pending.set(k, p);
     return p;
   }
 
-  async function run(gate, req, view = viewOf(req)) {
-    const rule = gate.ruleFor(view);
-    if (!rule || planOff()) return { held: false, action: null };
-    if (o.tenant) view.tenant = tenantFor(req);
-    const action = rule.action, who = signedIn(req), free = { held: false, action };
+  /** who, for which customer and exactly what: read once, before anything waits. */
+  function read(req) {
+    const view = viewOf(req), who = signedIn(req);
     if (who) ids.set(view, who.startsWith("u:") ? { userId: who.slice(2) } : { sessionId: who.slice(2) });
-    const scope = who && action !== UNREADABLE_ACTION ? gate.scopeOf(view) : null;
-    if (!block) {
-      // never awaited: observe mode adds no delay and refuses nothing
-      void (async () => { if (scope ? (await ask(gate, view, who, action, scope, req)).state !== "off" : !(await planNow())) await gate.check(view); })().catch(onError);
-      return free;
-    }
+    if (o.tenant) view.tenant = tenantFor(req);
+    return { view, who, scope: who ? gate.scopeOf(view) : null };
+  }
+  /** never awaited and never throws: the console lists what happened, nothing is refused or delayed. */
+  function watch(req, action, noHold = false) {
+    try {
+      const { view, who, scope } = read(req);
+      void (async () => {
+        if (scope && (await ask(view, who, action, scope, req, true, noHold)).state === "off") return;
+        if (!noHold) await gate.check(view, action);
+      })().catch(onError);
+    } catch (e) { onError(e); }
+  }
+  // two holds of the same action on one route are one approval: what this very request already passed
+  const reached = new WeakSet(), passed = new WeakMap();
+  /** block mode: is this action approved for this request? */
+  async function decide(req, action) {
+    const { view, who, scope } = read(req), free = { held: false, action };
     const held = (reason, a) => ({ held: true, status: 403, action, reason, requestId: a?.requestId ?? null });
     if (!scope) {
-      if (await planNow()) return free;
-      const v = await gate.check(view);
-      return held(v.reason === "no_identity" || v.reason === "no_tenant" ? v.reason : "unreadable_request");
+      if (!planFresh()) await planNow();
+      return plan.state === "off" ? free : held((await gate.check(view, action)).reason);
     }
-    let a;
-    try { a = await ask(gate, view, who, action, scope, req); } catch (e) { onError(e); return held("store_error"); }
+    const done = passed.get(req) ?? new Set(), key = `${action}|${scope}`;
+    if (done.has(key)) return free;
+    const a = await ask(view, who, action, scope, req, false);
     if (a.state === "off") return free;
     if (a.state !== "approved") {
-      await gate.check(view);  // no approval on it: refused, with its evidence
+      await gate.check(view, action);  // no approval on it: refused, with its evidence
       return held(a.state === "refused" ? "refused" : a.state === "busy" ? "too_many_requests" : "approval_required", a);
     }
     // approved in the console: mint the one-use token here and let the gate check and spend it like any other
     const t = gate.issue({ identity: who, action, scope }), withToken = { ...view, headers: { ...view.headers, [STEPUP_HEADER]: t.token } };
     ids.set(withToken, ids.get(view));
     grants.set(t.grantId, a);
-    try { const v = await gate.check(withToken); return v.ok ? { ...free, requestId: a.requestId } : held(v.reason, a); } finally { grants.delete(t.grantId); }
+    try {
+      const v = await gate.check(withToken, action);
+      if (!v.ok) return held(v.reason, a);
+      passed.set(req, done.add(key));
+      return { ...free, requestId: a.requestId };
+    } finally { grants.delete(t.grantId); }
+  }
+  /** decide, with an answer in any case: an error or no answer in time is a refusal, except when the last signed word is off. */
+  async function decideInTime(req, action) {
+    let timer;
+    const late = new Promise((_, no) => { timer = setTimeout(no, 2 * timeoutMs + 500, new Error("approvals: the console did not answer in time")); });
+    try { return await Promise.race([decide(req, action), late]); }
+    catch (e) { onError(e); return plan.state === "off" ? { held: false, action } : { held: true, status: 403, action, reason: "store_error", requestId: null }; }
+    finally { clearTimeout(timer); }
+  }
+  /** true = the action goes on now: nothing to wait for. */
+  function goesOn(req, action) {
+    reached.add(req);
+    if (planOff()) return true;
+    if (!block) watch(req, action);
+    return !block;
   }
   function signedIn(req) { try { return identityOf(o.identify(req)); } catch (e) { onError(e); return null; } }
   /** null = the request does not name one; in block mode a dangerous action is then refused. */
@@ -176,29 +231,57 @@ export function createApprovals(o = {}) {
     if (typeof t?.then === "function") { t.then(undefined, () => {}); say("tenant returned a promise: it must return the customer or workspace directly"); return null; }
     return tenantName(t);
   }
-  /** the rest of the app may still change the address or the method: a dangerous one is refused at that moment. */
-  function follow(gate, req, res, view) {
-    let answered = false;
-    watchRequest(req, (to) => gate.movedTo(view, to), () => {
-      if (!planFresh()) void planNow();
-      if (plan.state === "off") return false;   // the console's last signed word
-      say(`a request ${block ? "was refused" : "would be refused in block mode"}: its address or method was changed to a dangerous one after approvals had checked it. Mount approvals after whatever rewrites addresses or methods, or put approvals.hold(action) on the route`);
-      if (!answered && !res.headersSent && block) { answer(res, 403, "rewritten", { action: null, requestId: null }); sealResponse(res); }
-      if (!answered) { answered = true; try { o.onEvidence?.({ action: block ? "defend.stepup.refused" : "defend.stepup.would_refuse", payload: { v: 1, action: UNREADABLE_ACTION, reason: "rewritten", identityTag: null, at: new Date(now()).toISOString() } }); } catch (e) { onError(e); } }
-      return block;
-    });
+  const holds = new Set();
+  const named = (action) => { holds.add(validAction(action)); return action; };
+  function hold(action, handler) {
+    named(action);
+    if (handler !== undefined && typeof handler !== "function") throw new Error("approvals: hold(action, handler): handler must be a function");
+    return (req, res, next) => {
+      const go = () => (handler ? handler(req, res, next) : next());
+      if (goesOn(req, action)) return go();
+      return decideInTime(req, action).then((v) => {
+        if (v.held) return answer(res, v.status, v.reason, { action: v.action, requestId: v.requestId });
+        // your handler's own error goes where your framework takes errors, as it would without the wait
+        return handler && typeof next === "function" ? Promise.resolve().then(go).catch((e) => next(e ?? new Error("the held handler failed"))) : go();
+      });
+    };
   }
-  const mount = (gate, watch) => (req, res, next) => {
-    const view = viewOf(req);
-    run(gate, req, view).then((v) => { if (watch && !v.held && plan.state !== "off") follow(gate, req, res, view); return v; }).catch((e) => { onError(e); return block ? { held: true, status: 403, action: null, reason: "store_error", requestId: null } : { held: false }; })
-      .then((v) => (v.held ? answer(res, v.status, v.reason, { action: v.action, requestId: v.requestId }) : next()));
-  };
+
+  /** a listed address was answered and no hold ran: say so and list it. It has been answered already, so nothing is refused. */
+  function unheld(req, res, arrived) {
+    try {
+      if (reached.has(req) || !res.headersSent || res.statusCode >= 300 || planOff()) return;
+      const action = arrived ?? listed.match(rawTargetOf(req) ?? "", req.method);   // a rewrite after this middleware
+      if (!action) return;
+      say(`"${action}" was reached without a hold, so nothing can stop it. Wrap its handler: approvals.hold("${action}", handler)`);
+      watch(req, action, true);
+    } catch (e) { onError(e); }
+  }
+  // said once, when the routes are there: at the first request, or a second after the start
+  let started = !block || !listed.actions.length;
+  function start() {
+    if (started) return;
+    started = true;
+    const missing = listed.actions.filter((a) => !holds.has(a));
+    if (missing.length) say(`${holds.size ? "" : "mode is block but nothing is blocked. "}Addresses in dangerous are only watched. No approvals.hold() for: ${missing.join(", ")}`);
+  }
+  if (!started) setTimeout(start, 1_000).unref?.();
+  if (block) void planNow();   // so an organization without the plan does not wait at its first held action
+
   return Object.freeze({
     enabled: true,
-    check: (req) => run(paths, req),
-    middleware: () => mount(paths, (o.dangerous ?? []).length > 0),
-    // "/" covers every path: the route it is mounted on is the rule
-    hold: (action) => mount(gateFor([{ action, path: "/" }])),
+    hold,
+    check: async (req, action) => (goesOn(req, named(action)) ? { held: false, action } : decideInTime(req, action)),
+    middleware: () => (req, res, next) => {
+      if (listed.actions.length) {
+        try {
+          start();
+          const arrived = listed.match(askedTargetOf(req) ?? "", req.method);
+          res.once("close", () => unheld(req, res, arrived));
+        } catch (e) { onError(e); }
+      }
+      next();
+    },
     reads: () => (req, res, next) => {
       if (cap.enabled && !planFresh()) void planNow();
       // counted unless the console's last signed word is that the plan is off: not knowing yet is no reason to skip the limit

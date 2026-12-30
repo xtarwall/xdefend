@@ -133,17 +133,20 @@ const approvals = createApprovals({
   consoleUrl: process.env.XTARWALL_CONSOLE_URL,
   orgId: process.env.XTARWALL_ORG_ID,
   tripKey: process.env.XTARWALL_TRIP_KEY,
-  dangerous: [{ action: "customers.export", path: "/api/export" }],   // this path and everything below it
   identify: (req) => ({ userId: req.user?.id }),    // a user your app has VERIFIED, never a raw header
   tenant: (req) => req.user?.companyId,             // only if one app serves several customers; the approver sees it
   describe: (req, action) => "Export the customer list",   // optional note for the approver; no personal data
   readLimit: { perHour: 300 },                      // optional
+  dangerous: [{ action: "customers.export", path: "/api/export" }],   // optional: addresses to watch for a forgotten hold
 });
 
 app.use(express.json());
 app.use(yourSignIn);
-app.use(approvals.middleware());                    // after sign-in, the body parser and any rewrite, before your routes
-app.post("/customers/:id/delete", approvals.hold("customers.delete"), deleteCustomer);   // or mark one route
+app.use(approvals.middleware());                    // optional: watches the addresses in "dangerous", never refuses
+
+// the hold goes around the code that does it, after sign-in and the body parser
+app.get("/api/export", approvals.hold("customers.export", exportCustomers));
+app.post("/customers/:id/delete", approvals.hold("customers.delete", deleteCustomer));
 app.get("/customers/:id", approvals.reads(), showCustomer);                              // counts against readLimit
 ```
 
@@ -152,41 +155,58 @@ console: it is listed as "Watched, not held". Set `mode: "block"` and do it agai
 `{ reason: "approval_required", requestId }` and the request waits in the console. Choose **Approve once** and repeat the
 request. A runnable version is in [`examples/approvals`](https://github.com/xtarwall/xdefend/tree/main/examples/approvals).
 
-What an approval covers: one person, one action and one exact request (app, host, tenant, method, path, query and body). It works once,
-on whichever of your servers gets the request. It lapses 15 minutes after it was given. A request nobody answers lapses after
-an hour. `app` is required: with one name for staging and production an approval given in one would count in the other. A request whose body changes every time (a timestamp, a one-time form token) never matches its approval.
+**The hold is on the action, not on an address.** The check runs right before your handler, so an alias, a redirect inside the app,
+a mounted router, a rewritten path or `method-override` all end at the same check. Hold every handler that does the action. If you
+cannot wrap the handler, put `approvals.hold("customers.export")` directly before it on the route. The request object is only
+read, never changed. A request that reaches no hold is never refused, delayed or answered.
+
+What an approval covers: one person, one action and one exact request (app, host, tenant, method, address, query and body). If your
+app rewrote the address, both the one asked for and the one it became count. It works once, on whichever of your servers gets the request. It
+lapses 15 minutes after it was given. A request nobody answers lapses after an hour. `app` is required: with one name for
+staging and production an approval given in one would count in the other. A request whose body changes every time (a timestamp,
+a one-time form token) never matches its approval. Use one hold per route: two holds with different actions need an approval
+each and the first one is used up while the second still waits.
 
 **Several customers in one app.** If your app works out the customer from a header, the session or a proxy's forwarded host,
 set `tenant`: a function that returns the customer's id or name for a request (at most 100 characters). The approver sees it
 and an approval for one customer never counts for another. With `tenant` set, `block` mode refuses a dangerous action that has
 none (`no_tenant`). Without it an approval says nothing about the customer. Anything else that changes what the action does and
-is not in the address or the body belongs in `tenant` too.
+is not in the address, the method or the body (a header, a cookie, a value your own code puts on the request) belongs in `tenant` too.
 
 What the approver sees: your app name, the host, the tenant, a private tag of the user (print the tag of any user with
-`approvals.tag(userId)`), your action name, the method and path, your note and whether there was a query or a body. The query and
+`approvals.tag(userId)`), your action name, the method and path (both paths if your app rewrote it), your note and whether there was a query or a body. The query and
 the body themselves are never sent. If they matter to the decision, say so in `describe`.
 
 What happens when something is wrong:
 
 | | `observe` | `block` |
 |---|---|---|
-| Console unreachable, slow, not serving approvals or its answer is not signed | goes through | refused (`store_error`) |
-| A dangerous action with nobody signed in, or with a body that cannot be read (a file upload, `multipart/form-data`, a body nobody parsed) | goes through | refused |
-| An address that cannot be read safely (`//`, `..`, bad percent-encoding) and could lead to a dangerous one | goes through | refused |
-| The address was rewritten before the middleware ran and either address is a dangerous one. Or the host is named twice and the two differ (`Host`, HTTP/2 `:authority`, a full address) | goes through | refused |
-| Your app changes the address or the method to a dangerous one after the middleware ran | goes through, said once | refused (`rewritten`), said once |
+| Console unreachable, slow, not serving approvals or its answer is not signed | runs | refused (`store_error`) |
+| Nobody signed in | runs | refused (`no_identity`) |
+| A body that cannot be read: a file upload, `multipart/form-data`, a body nobody parsed, an empty `{}` sent without a length. Or the host is named twice and the two differ (`Host`, HTTP/2 `:authority`, a full address) | runs | refused (`unreadable_request`) |
+| An address in `dangerous` was reached and no hold ran | runs, said once and listed in the console | the same: it runs |
 | `consoleUrl`, `orgId` and `tripKey` not set | off, said once | off, said once |
 | The console says, signed, that the organization is not on XDefeat | off, said once | off, said once |
 
-So in `block` mode check at start-up that `approvals.enabled` is `true`. An address or a body that none of your rules marks as
-dangerous is never refused. An approval cannot say which file it is for, so a dangerous action must not take an upload: upload
-first, then ask for the action by the file's id.
+The table is about the held handler. In `block` mode it waits for at most two console calls (`timeoutMs` each, 3 seconds by
+default). A refused request gets one `403` and its handler never runs. When approvals are off the handler runs as if the hold were not there.
+In `block` mode check at start-up that `approvals.enabled` is `true`.
 
-**Rewrites and aliases.** Mount approvals after whatever rewrites addresses or methods (an alias, a prefix that is taken off,
-`method-override`). If a rewrite runs later the middleware checks the new address too and refuses a dangerous one, because an
-approval is for one address. Ask for the action by its real address, or put `approvals.hold(action)` on the route. A handler that
-runs the action itself under another address without changing `req.url` needs its own rule or `hold`. With `approvals.check(req)`
-nothing is watched afterwards: call it once the address and the method are final.
+The app asks for your plan when it starts. Until the console has answered once, the app cannot know whether you are on XDefeat, so in
+`block` mode a held action is refused while the console cannot be reached. After a signed "not on XDefeat" nothing waits and an outage
+changes nothing. The app looks again at the next held action a minute later, so restart it after you move to XDefeat.
+
+An approval cannot say which file it is for, so a held action must not take an upload: upload first, then ask for the action by
+the file's id.
+
+**Addresses you know are dangerous.** List them in `dangerous` and mount `approvals.middleware()` before your routes. When one of
+them is answered and no hold ran, the app says so once and the console lists it as "No hold in your app". This only
+watches: in either mode the request has gone through. With `block` and an address that has no hold, the app names the missing holds when it starts.
+
+**What is not covered.** Only the handlers you hold. Code that does the action somewhere else is not stopped: a scheduled job, a queue
+worker, a script, another service, a second handler without a hold or a direct database connection. Work a middleware does before
+the hold has already happened. If one held handler does several things, one approval covers all of them, and it covers the whole
+request it was given for.
 
 One person can open 10 new requests an hour and an organization 200. Past that the action is refused with `too_many_requests`,
 the Approvals page says who was turned away and your owners get one email an hour. One person's limit does not touch the others.
@@ -198,7 +218,8 @@ user's limit, down to 5, and it grows back only after 24 hours with no new sign.
 console cannot be reached. Only a signed answer that the organization is not on XDefeat switches it off. Counts live in each process: several servers each keep
 their own and a restart clears them.
 
-`approvals.check(req)` gives the decision without a response, for other frameworks. `createStepUpGate`, `createMemoryGrantStore`
+`approvals.check(req, action)` gives the same decision without a response, for other frameworks: call it right before the action and do
+not run the action when `held` is `true`. `createStepUpGate`, `createMemoryGrantStore`
 and `createDriftCap` are the parts underneath, for an approval flow of your own.
 
 ## Contained: keep a caught user away from your app and data

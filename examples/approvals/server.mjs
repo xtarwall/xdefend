@@ -11,18 +11,19 @@ const approvals = createApprovals({
   consoleUrl: process.env.XTARWALL_CONSOLE_URL,
   orgId: process.env.XTARWALL_ORG_ID,
   tripKey: process.env.XTARWALL_TRIP_KEY,
-  dangerous: [{ action: "customers.export", path: "/export" }],
   identify: (req) => req.user,
   describe: () => "Export the customer list",
   onError: (e) => console.error("approvals:", e.message),
 });
-const hold = approvals.middleware();
+// the hold is around the code that does it, so it does not matter which address leads here
+const exportCustomers = approvals.hold("customers.export", (req, res) => {
+  res.setHeader("content-type", "text/plain");
+  res.end("id,name\n1,Ada\n");
+});
 
 createServer((req, res) => {
   // DEMO ONLY: a real app reads the user from a session it has verified, never from a header
   req.user = req.headers["x-demo-user"] ? { userId: req.headers["x-demo-user"] } : null;
-  hold(req, res, () => {
-    res.setHeader("content-type", "text/plain");
-    res.end(req.url.startsWith("/export") ? "id,name\n1,Ada\n" : "hello\n");
-  });
+  if (req.url === "/export" || req.url === "/old-export") return exportCustomers(req, res);
+  res.end("hello\n");
 }).listen(Number(process.env.PORT ?? 3000), "127.0.0.1", function () { console.log(`http://127.0.0.1:${this.address().port}`); });

@@ -1,6 +1,7 @@
 # Hold a dangerous action until someone approves it
 
-A small app where `GET /export` counts as dangerous. It needs an organization on XDefeat and a console with Approvals
+A small app where exporting the customer list needs an approval. The hold is around the handler, so both of its addresses
+(`/export` and `/old-export`) are covered. It needs an organization on XDefeat and a console with Approvals
 switched on.
 
 1. `npm install @xtarwall/xdefend-console`
