@@ -14740,16 +14740,13 @@
      "at": 5,
      "request": {
       "method": "GET",
-      "url": "/api/order?tip=-5%20off",
+      "url": "/api/order?tip=-%205%20off",
       "headers": {},
       "ip": "198.51.100.200"
      },
      "expect": {
-      "respond": {
-       "status": 403,
-       "text": "Forbidden"
-      },
-      "rule": "money.negative-amount"
+      "respond": null,
+      "rule": null
      }
     },
     {

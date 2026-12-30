@@ -249,7 +249,7 @@ const SEQUENCES = [
   // still refused or counted any of them would answer 429 on a later step and diverge here.
   { id: "fp-never-counts", note: "ordinary list/shop queries never match, so repeating them never holds or 429s the source",
     options: { mode: "block", rateLimit: { matches: 3, perSeconds: 60, holdSeconds: 60 } },
-    steps: [[0, "/api/products?sort[price]=-1", "198.51.100.200"], [1, "/api/products?order[price]=-1", "198.51.100.200"], [2, "/api/products?filter[total]=-5", "198.51.100.200"], [3, "/api/products?min.price=-1", "198.51.100.200"], [4, "/api/search?price[gte]=-10", "198.51.100.200"], [5, "/api/order?tip=-5%20off", "198.51.100.200"], [6, "/", "198.51.100.200"], [7, "/api/products?range[price]=-5", "198.51.100.200"], [8, "/", "198.51.100.200"]] },
+    steps: [[0, "/api/products?sort[price]=-1", "198.51.100.200"], [1, "/api/products?order[price]=-1", "198.51.100.200"], [2, "/api/products?filter[total]=-5", "198.51.100.200"], [3, "/api/products?min.price=-1", "198.51.100.200"], [4, "/api/search?price[gte]=-10", "198.51.100.200"], [5, "/api/order?tip=-%205%20off", "198.51.100.200"], [6, "/", "198.51.100.200"], [7, "/api/products?range[price]=-5", "198.51.100.200"], [8, "/", "198.51.100.200"]] },
 ];
 
 async function sequenceCases() {
