@@ -198,7 +198,7 @@ export function createConsoleReporter(opts) {
     if (!ok) return null;
     let j; try { j = JSON.parse(text); } catch { return null; }
     if (!j || typeof j !== "object" || j.orgId !== o.orgId) return null;
-    // W13U-x5: a verified PULL answer without `rising` (an older console) = no rising rules (an event answer never carries it)
+    // a verified PULL answer without `rising` (an older console) = no rising rules (an event answer never carries it)
     if (pull && !Object.prototype.hasOwnProperty.call(j, "rising")) j = { ...j, rising: [] };
     // the async checks above can finish out of order, so the compares, the records and the apply run here in one
     // synchronous step (no await between them); the same signed second re-applies (a re-sent answer is idempotent)
@@ -225,7 +225,7 @@ export function createConsoleReporter(opts) {
     try {
       const mac = hex(await crypto.subtle.sign("HMAC", await key(), enc.encode(`${t}.${body}`)));
       const signal = typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined;
-      // W13U-x6M: redirect "manual": a 3xx is never followed (the signed body and headers never go to another host)
+      // redirect "manual": a 3xx is never followed (the signed body and headers never go to another host)
       const res = await doFetch(url, { method: "POST", headers: { "content-type": "application/json", [DEFEND_SIGNATURE_HEADER]: `t=${t},v1=${mac}` }, body, signal, redirect: "manual" });
       if (res.status === 200) { try { const a = await applyAnswer(res, held, obj.kind === "pull"); if (a && onAnswer) onAnswer(a); } catch (e) { onError(e); } }
       return res.status;
@@ -583,7 +583,7 @@ export function createConsoleReporter(opts) {
     },
     /** optional; the guard calls it only when present (older guards never do). Slam events only. */
     trap,
-    /** W13U-x6: send one TripBuffer release (the engine TripBuffer's `send`); off unless tripRelease: true. Resolves
+    /** send one TripBuffer release (the engine TripBuffer's `send`); off unless tripRelease: true. Resolves
      *  { releaseId, dropped } once the console recorded it (dropped = malformed rows left out); rejects on every other outcome (so the buffer keeps its rows). */
     tripRelease: makeTripRelease({ on: o.tripRelease === true, url: tripReleaseUrl, orgId: o.orgId.toLowerCase(), now, doFetch, key,
       dropKey: () => { keyP = null; }, sleep: typeof o.sleep === "function" ? o.sleep : later, timeoutMs: Math.max(timeoutMs, 15_000),
@@ -591,7 +591,7 @@ export function createConsoleReporter(opts) {
   });
 }
 
-// ---- W13U-x6: TripBuffer releases ------------------------------------------------------------------------------------
+// ---- TripBuffer releases ------------------------------------------------------------------------------------
 /** the org header the console reads before the body (it must equal body.orgId, lower-case). */
 const DEFEND_ORG_HEADER = "x-xtarwall-defend-org";
 /** below the console's release body cap (3.8 MB answers 413). */
@@ -599,7 +599,7 @@ const TRIP_RELEASE_MAX_BYTES = 3_700_000;
 const TRIP_RELEASE_ACTIONS = new Set(["defend.incident_opened", "decoy.tripped"]);
 const TRIP_RELEASE_RETRIES = 3;
 const isObj = (x) => !!x && typeof x === "object" && !Array.isArray(x);
-/** W13U-x6F/x6G (AUTO-SEC W13UX6 3-5): one buffered row, mapped through an explicit allow-list (anything else is dropped).
+/** one buffered row, mapped through an explicit allow-list (anything else is dropped).
  *  The attacker-controlled strings (method, path, userAgent, user) are cut to their caps by code point, never refused; the
  *  path first gets touchPath's req.path handling (everything from its first ';' cut, then pathOnly), since a buffered path
  *  may already be decoded and an encoded '/' inside a parameter cannot be told from a boundary. A row still malformed after
@@ -611,13 +611,13 @@ const TRIP_PROVENANCE = new Set(["trip_buffer", "customer_logs"]);
 const cpLen = (s) => { let n = 0; for (const _ of s) n++; return n; };
 /** s cut to at most n code points (stops at n: the input may be megabytes). */
 const cpCut = (s, n) => { let i = 0, k = 0; for (const ch of s) { if (k === n) return s.slice(0, i); i += ch.length; k++; } return s; };
-/** W13U-x6H (AUTO-SEC W13UX6 8): [path, cut] for a buffered row's path, the same whatever form it came in (a raw
+/** [path, cut] for a buffered row's path, the same whatever form it came in (a raw
  *  request target or an already-decoded path, as the guard matched it): absolute form resolved, query and fragment cut,
  *  decoded ONCE, then cut from its first ';' (or a still-encoded %3B, %253B ...: a nested parameter never leaves the
  *  server), printable ASCII only. cut = the cut dropped later segments (counted as pathCut).
- *  W13U-x6J (AUTO-SEC W13UX6 9): the cut after decoding also takes the first '?' or '#' and their still-encoded or
+ *  the cut after decoding also takes the first '?' or '#' and their still-encoded or
  *  nested forms (%3F, %253F, %23 ...): '/a%3Ftoken=S3CR3T' decodes to a query that would otherwise be kept.
- *  W13U-x6L (AUTO-SEC W13UX6 11): order fixed: right after the one decode every character outside '!'..'~' is stripped,
+ *  order fixed: right after the one decode every character outside '!'..'~' is stripped,
  *  THEN the path is cut at its first ';', '?' or '#', and at the first '%' still left (a still-encoded character after one
  *  decode is never needed in a reported path, and '%' + a hidden byte + '3B' can no longer turn into a '%3B' the cut
  *  missed). Nothing is removed after the cut, so the cut sees exactly what is sent. */
@@ -668,23 +668,23 @@ function tripReleaseBody(r, orgId) {
   if (!Array.isArray(r.rows)) bad("rows must be an array");
   if (r.rows.length > TRIP_ROW_MAX) bad(`at most ${TRIP_ROW_MAX} rows per release`);
   const rows = [];
-  let dropped = 0;  // W13U-x6G: malformed rows, dropped alone
-  let pathCut = 0;  // W13U-x6H: kept rows whose path cut dropped later segments
+  let dropped = 0;  // malformed rows, dropped alone
+  let pathCut = 0;  // kept rows whose path cut dropped later segments
   for (const x of r.rows) { const row = tripRow(x); if (row) { rows.push(row); if (typeof x.path === "string" && tripRowPath(x.path)[1]) pathCut++; } else dropped++; }
   return { body: { v: 1, orgId, kind: "trip_release", bufferId: r.bufferId, trip: { seq: t.seq, action: t.action, sourceKeySha256: t.sourceKeySha256, source: { ip: s.ip, asn, country } }, rows }, dropped, pathCut };
 }
-/** W13U-x6F (AUTO-SEC W13UX6 2): releases outstanding (queued or in flight) per reporter, by count and by body bytes;
+/** releases outstanding (queued or in flight) per reporter, by count and by body bytes;
  *  past either a release is rejected at once (the TripBuffer keeps its rows). */
 const TRIP_RELEASE_MAX_OUTSTANDING = 8;
 const TRIP_RELEASE_MAX_OUTSTANDING_BYTES = 8_000_000;
-/** W13U-x6J (AUTO-SEC W13UX6 10): a hold still unsettled this long after the release's deadline plus its transport
+/** a hold still unsettled this long after the release's deadline plus its transport
  *  timeout is reclaimed (a transport that never settles cannot keep its slot forever). */
 const TRIP_RELEASE_HOLD_GRACE_MS = 5000;
 class TripDeadline extends Error {}
 function makeTripRelease(c) {
   let chain = Promise.resolve();  // one release in flight per reporter (the console takes 2 bodies per address at once)
   let outstanding = 0, outstandingBytes = 0;
-  const holds = new Set();  // W13U-x6J: live holds { bytes, reclaimAt (reporter clock), freed }
+  const holds = new Set();  // live holds { bytes, reclaimAt (reporter clock), freed }
   /** gives the slot back, once per hold: a late settlement after a reclaim frees nothing twice. */
   const free = (h) => { if (h.freed) return; h.freed = true; holds.delete(h); outstanding--; outstandingBytes -= h.bytes; };
   /** p, or a rejection once the wall-clock deadline passes. The timer is NOT unref'd: a caller is always awaiting it, and an
@@ -724,7 +724,7 @@ function makeTripRelease(c) {
       const signal = typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(left) : undefined;
       let res;
       try {
-        // W13U-x6M: redirect "manual": a 307/308 never re-sends the signed release (visitor IPs, user, user agent,
+        // redirect "manual": a 307/308 never re-sends the signed release (visitor IPs, user, user agent,
         // sessionSha) or the org and signature headers to another host; any 3xx = not recorded (as Go, Python, Rust)
         res = await by(deadline, track(c.doFetch(c.url, { method: "POST", headers: { "content-type": "application/json", [DEFEND_ORG_HEADER]: c.orgId, [DEFEND_SIGNATURE_HEADER]: `t=${t},v1=${mac}` }, body: bytes, signal, redirect: "manual" })));
       } catch (e) {
@@ -733,7 +733,7 @@ function makeTripRelease(c) {
       }
       if (res.status === 200) {
         const j = await verified(res, deadline, track);
-        // W13U-x6F (AUTO-SEC W13UX6 1): the signed answer must name the buffer we sent and a release id
+        // the signed answer must name the buffer we sent and a release id
         if (!j || j.status !== "recorded" || j.bufferId !== bufferId || typeof j.releaseId !== "string" || j.releaseId === "") throw new Error("console reporter: trip release answer did not verify (not counted as recorded)");
         return { releaseId: j.releaseId };
       }
@@ -752,7 +752,7 @@ function makeTripRelease(c) {
   }
   return async function tripRelease(release) {
     if (!c.on) throw new Error("console reporter: trip release is off (set tripRelease: true to send TripBuffer releases)");
-    // W13U-x6J (AUTO-SEC W13UX6 10): reclaim holds past their bound, lazily here (no timer to depend on), before the caps
+    // reclaim holds past their bound, lazily here (no timer to depend on), before the caps
     const nowMs = c.now();
     for (const h of holds) if (nowMs >= h.reclaimAt) free(h);
     const { body, dropped, pathCut } = tripReleaseBody(release, c.orgId);
@@ -762,7 +762,7 @@ function makeTripRelease(c) {
       throw new Error(`console reporter: trip release not sent: too many releases outstanding (at most ${TRIP_RELEASE_MAX_OUTSTANDING} and ${TRIP_RELEASE_MAX_OUTSTANDING_BYTES} bytes)`);
     }
     outstanding++; outstandingBytes += bytes.length;
-    // W13U-x6H (AUTO-SEC W13UX6 7): the slot is held by the call AND by every transport promise it started (the post and
+    // the slot is held by the call AND by every transport promise it started (the post and
     // each body read); a caller that gives up at the deadline leaves the abandoned post holding it until that settles,
     // so late posts can never pile up past the caps. W13U-x6J (10): bounded: reclaimed at the next call once the
     // deadline + the transport timeout (it never runs past the deadline) + a grace have passed; each holder lets go once.
