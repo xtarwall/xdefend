@@ -133,6 +133,33 @@ export const FIXTURES                                               = {
       // reading each raw part whole never joins two parts: a '<' in one key never reaches the next part's text
       { url: `/search?${E("<b")}&note=${E("x onclick=1")}` }, { url: `/search?${E("a<b")}=1&${E("c onboard")}=2` }],
   },
+  "xss.stored-script": {
+    // every fire case FIRES the rule (test true). Whether it then REFUSES or only REPORTS is by the key name and is
+    // proved in the guard tests / conformance file, not here. REPORT-only (content key): the self-check "miss" that is
+    // the honest result — a stored <script in a body:/html:/etc. field is reported, never a 403.
+    fire: [{ url: "/api/notes", method: "POST", body: { body: "<script>alert(1)</script>" } },
+      { url: "/api/posts", method: "POST", body: { body_html: "<p>hi</p><script>steal()</script>" } },
+      { url: "/api/articles", method: "POST", body: { content: "<img src=x onerror=alert(1)>" } },
+      { url: "/api/docs", method: "POST", body: { title_html: "<script>x</script>" } },  // content wins over a never-markup token
+      // REFUSE (never-markup key): a <script or an onerror image in a field that never carries markup is an attack
+      { url: "/api/users", method: "POST", body: { name: "<script>alert(1)</script>" } },
+      { url: "/api/users", method: "POST", body: { title: "<script>x</script>" } },
+      { url: "/api/contacts", method: "POST", body: { email: "<img src=x onerror=alert(1)>" } },
+      { url: "/api/contacts", method: "POST", body: { phone: "<script>x</script>" } },
+      { url: "/api/profiles", method: "POST", body: { display_name: "<script>x</script>" } },
+      // a never-markup hit nested in an array / object still fires (and refuses)
+      { url: "/api/users", method: "POST", body: { contacts: [{ full_name: "<script>x</script>" }] } },
+      // a whole JSON text body (no pre-parsed object) that the guard read whole is parsed and walked
+      { url: "/api/notes", method: "POST", body: '{"name":"<script>x</script>"}' }],
+    // must-not-fire: no rule matches. A stored <script under a CONTENT key DOES fire (it is in `fire`, reported); these
+    // are only the bodies with no <script and no handler at all.
+    safe: [{ url: "/api/notes", method: "POST", body: { body: "I like <b>bold</b> ideas" } },
+      { url: "/api/notes", method: "POST", body: { title: "JavaScript: The Good Parts" } },
+      { url: "/api/snippets", method: "POST", body: { code: "function add(a, b) { return a + b; }" } },
+      { url: "/api/notes", method: "POST", body: { name: "Ana O'Brien" } },
+      // a cut CMS body (past maxBody, no longer parses) never fires — no false alarm on a truncated draft
+      { url: "/api/notes", method: "POST", body: cut(String.raw`{"body":"<script>alert(1)</script>`) }],
+  },
   "authz.jwt-alg-none": {
     fire: [{ url: "/api/me", headers: { authorization: "Bearer eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0." } },
       // a padding field before "alg" (header segment past the old 2048 cap), and an over-long header segment

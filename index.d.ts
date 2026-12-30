@@ -46,6 +46,9 @@ export interface Rule {
   family: string;
   title: string;
   test: (c: RequestContext) => boolean;
+  /** optional: when the rule matches, true means a REPORT-only hit that yields to any later rule and, if still the
+   *  decision, is never refused (reported in both modes). Only xss.stored-script sets it (a content-field hit). */
+  soft?: (c: RequestContext) => boolean;
 }
 
 export declare const RULES: Rule[];
@@ -147,6 +150,10 @@ export interface LiveGuardBaseOptions {
   disable?: string[];
   /** replace the shipped rule list */
   rules?: Rule[];
+  /** xss.stored-script per-route opt-in (default none): the exact request paths (ctx.path) where a stored <script in a
+   *  CONTENT field (body, html, ...) is REFUSED too — "this route never takes HTML". Without it a content field is only
+   *  reported and a never-markup field (name, title, email, ...) is refused. Each path must start with "/". */
+  xssStoredRefuseRoutes?: string[];
   /** a decoy guard (createDecoyGuard) whose touchers are blocked too */
   decoys?: Pick<DecoyGuard, "inspect" | "report"> & Partial<Pick<DecoyGuard, "recordOf">>;
   /** how long a decoy toucher or a pulled source is blocked (default 600, max 86,400) */

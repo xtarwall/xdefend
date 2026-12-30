@@ -176,6 +176,7 @@ Every request is checked locally against the rules in `rules.js`. No request bod
 | `traversal.parent-dir` | injection | path traversal: two or more parent-directory steps in a row, or a system file name, in the URL |
 | `ssrf.metadata-host` | injection | a cloud metadata or link-local address in the URL or body, in any IPv4 or IPv6 spelling (the usual first step of server-side request forgery) |
 | `xss.script-tag` | injection | a script tag, an inline event handler or a script-protocol link in the query |
+| `xss.stored-script` | injection | a stored script tag or inline event handler in a request body: reported for a content field (body, html, ...), refused for a never-markup field (name, title, email, ...) |
 | `authz.jwt-alg-none` | authz | a bearer token whose header says it is unsigned |
 | `encoding.overlong` | injection | an overlong UTF-8 or legacy %u percent-encoding in the URL (no browser produces one) |
 | `money.negative-amount` | business-logic | a negative amount, price, quantity, total, tip or seat count (disable it if your API takes signed adjustments) |

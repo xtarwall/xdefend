@@ -15,7 +15,10 @@
 //   bodyObj the parsed body object itself, when the app parsed one (walked whole by the SSRF rule, never cut)
 
 /** @typedef {{ method: string, path: string, query: string, params: [string, string | null][], malformed: boolean, header: (n: string) => string, body: string, bodyObj?: unknown }} RequestContext */
-/** @typedef {{ id: string, family: string, title: string, test: (c: RequestContext) => boolean }} Rule */
+/** @typedef {{ id: string, family: string, title: string, test: (c: RequestContext) => boolean, soft?: (c: RequestContext) => boolean }} Rule */
+// `soft` (optional): when the rule matches, true means this is a REPORT-only hit that must yield to any LATER rule
+// (matchRules keeps scanning) and, if it is still the decision, is never refused — reported in both observe and block
+// mode (guard.js honours it). Only xss.stored-script uses it (a content-field hit).
 
 /** @type {Rule[]} */
 export const RULES = [
@@ -30,7 +33,9 @@ export const RULES = [
     test: (c) => secretPath(c.path),
   },
   // ---- injection (money and data): checked in the path and query only, never in bodies (a code-sharing or support
-  //      app legitimately carries code in bodies; a URL never needs these shapes)
+  //      app legitimately carries code in bodies; a URL never needs these shapes). The ONE exception is
+  //      xss.stored-script below, which reads bodies but, by the value's key name, only REPORTS a content field
+  //      (body, html, ...) and REFUSES a never-markup field (name, title, email, ...); it never refuses a content field.
   {
     id: "sqli.tautology", family: "injection",
     title: "a quoted always-true comparison (' OR 1=1) in the URL",
@@ -82,6 +87,27 @@ export const RULES = [
     // and each raw '&' part decoded whole (k=v together), so a payload split at its first '=' is seen; a part
     // never runs into the next one, so a '<' in one parameter never pairs with a handler in another
     test: (c) => P.xssScriptOrJsUrl.test(c.query) || (c.parts ?? []).some(xssUnit) || c.params.some(([k, v]) => xssUnit(k) || (v !== null && xssUnit(v))),
+  },
+  {
+    // stored XSS: a <script tag (or an inline event handler) inside a request BODY, which an app may store and later
+    // render. The refuse-vs-report decision is BY the value's immediate KEY NAME, never by the benchmark:
+    //   - a CONTENT field (body, content, text, description, message, html / *_html / rich_text / richtext / wysiwyg /
+    //     editor*): REPORTED only, NEVER refused, even in block mode. These legitimately carry HTML and code (blogs,
+    //     CMS, docs, forums), so refusing them is a false alarm.
+    //   - a NEVER-MARKUP field (name, title, email, phone, address, author, ...): REFUSED (403 in block mode). These
+    //     never carry markup, so a <script in them is an attack.
+    //   - an unknown key, a keyless value or a top-level string: REPORTED only (content wins when both key classes
+    //     match: title_html observes). A per-route opt-in (xssStoredRefuseRoutes: "this route never takes HTML") lets
+    //     the guard refuse a content hit on that route too (applied in guard.js, not here).
+    // The body-object walk keeps the KEY of each string (the shared SSRF walk loses keys): see storedScriptScan. A
+    // non-object body is JSON.parsed only when the guard read it whole (not truncated); a cut or non-JSON body never
+    // fires (no false alarm on a cut CMS body). Default ON: the default self-check REPORTS a stored <script, and
+    // "not blocked by default" is satisfied by the content-field REPORT, not a default-off switch. Switch off with
+    // disable: ["xss.stored-script"]. Reports (test true) whenever it fires; `soft` is true only for a REPORT-only hit.
+    id: "xss.stored-script", family: "injection",
+    title: "a stored script tag or inline event handler in a request body (reported for content fields, refused for never-markup fields such as name, title or email)",
+    test: (c) => storedScriptScan(c).fired,
+    soft: (c) => { const s = storedScriptScan(c); return s.fired && !s.refuseKey && c.xssRefuseRoute !== true; },
   },
   // ---- authz (money and data)
   {
@@ -489,6 +515,53 @@ function handlerBackstop(s) {
   return false;
 }
 const xssUnit = (s) => s.indexOf("<") >= 0 && (hasEventHandler(s) || handlerBackstop(s));
+
+// ---- the stored-XSS rule's key-aware body walk -------------------------------------------------------------------
+// The body-string signature: a <script tag (P.storedScript) OR an inline event handler (the shared xssUnit tokenizer /
+// backstop). NO javascript: branch — free text like "JavaScript: The Good Parts" would false-fire. Reused per port.
+const storedScriptSig = (s) => P.storedScript.test(s) || xssUnit(s);
+/** a content field (REPORT only, never refuse): it legitimately carries HTML / code. Checked FIRST, so it wins when a
+ *  key matches both classes (title_html is content, not a never-markup title). */
+const storedContentKey = (k) => P.xssContentKey.test(k);
+/** a never-markup field (REFUSE): a bare or prefixed name / title / email / phone / address / author / username. Only
+ *  when the key is NOT a content field. A <script in one of these is an attack, never ordinary content. */
+const storedNeverMarkupKey = (k) => !storedContentKey(k) && P.xssNeverMarkupKey.test(k);
+/** walk a parsed body, keeping each string's IMMEDIATE object key (an array element inherits the nearest object key;
+ *  a keyless / top-level string has key null). Returns { fired, refuseKey }: fired = any value has the signature;
+ *  refuseKey = at least one firing value sits under a never-markup key. Iterative (deep bodies cannot overflow),
+ *  cycles skipped, a throwing getter skips only its own value. */
+function storedScriptWalk(root) {
+  let fired = false, refuseKey = false;
+  const seen = new WeakSet(), stack = [[root, null]];
+  while (stack.length) {
+    const [v, key] = stack.pop();
+    if (typeof v === "string") {
+      if (storedScriptSig(v)) { fired = true; if (key !== null && storedNeverMarkupKey(key)) refuseKey = true; }
+    } else if (v && typeof v === "object" && !seen.has(v)) {
+      seen.add(v);
+      if (Array.isArray(v)) { for (let i = v.length - 1; i >= 0; i--) stack.push([v[i], key]); }  // inherit the nearest key
+      else {
+        let ks; try { ks = Object.keys(v); } catch { continue; }
+        for (const k of ks) { let x; try { x = v[k]; } catch { continue; } stack.push([x, k]); }
+      }
+    }
+  }
+  return { fired, refuseKey };
+}
+/** the stored-XSS verdict for a request, memoised on the context. A body the app parsed into an object (bodyObj) is
+ *  walked whole; otherwise the body TEXT is JSON.parsed ONLY when it was read whole (not truncated) — a cut or
+ *  non-JSON body never fires (no false alarm on a cut CMS body). route-opt-in (c.xssRefuseRoute) is applied by the
+ *  guard, not here, so the memo is stable. */
+function storedScriptScan(c) {
+  if (c && c.__storedScan !== undefined) return c.__storedScan;
+  let res = { fired: false, refuseKey: false };
+  let root;
+  if (c.bodyObj !== undefined && c.bodyObj !== null && typeof c.bodyObj === "object") root = c.bodyObj;
+  else if (c.body && c.truncated !== true) { try { root = JSON.parse(c.body); } catch { root = undefined; } }
+  if (root !== undefined) res = storedScriptWalk(root);
+  try { if (c) c.__storedScan = res; } catch { /* a frozen context: just recompute */ }
+  return res;
+}
 /** the traversal rule's view: decoded once more (double encoding), backslash as slash, '', '.' segments dropped. */
 function travelView(v) {
   const segs = lenientDecode(v).replace(/\\/g, "/").split("/");
@@ -537,6 +610,11 @@ const P = {
   sqliStackedQuery: /;\s*(?:drop|truncate|alter)\s+table\b/i,
   sqliTimeDelay: /\b(?:pg_)?sleep\s*\(\s*\d+(?:\.\d+)?\s*\)|\bwaitfor\s+delay\s+'/i,
   xssScriptOrJsUrl: /<\s*script\b|(?:^|[=&])\s*javascript:/i,
+  // stored-XSS body signature (a <script tag; the handler check reuses the xssUnit tokenizer) and the two key
+  // classifiers (full-key, ASCII-case-insensitive). No javascript: branch: "JavaScript: The Good Parts" must not fire.
+  storedScript: /<\s*script\b/i,
+  xssContentKey: /^(?:body|content|text|description|message|html|.*_html|rich_?text|wysiwyg|editor.*)$/i,
+  xssNeverMarkupKey: /^(?:username|fullname|(?:[a-z0-9]+_)?(?:name|title|e?mail|phone|tel|address|author))$/i,
   bearerPrefix: /^bearer\s+/i,
   jwtAlgNone: /"alg"\s*:\s*"none"/i,
   // the value, or any element of a flat array value (a repeated form key: Django's QueryDict and Starlette's FormData
@@ -649,8 +727,16 @@ export function requestContext(info, opts = {}) {
   };
 }
 
-/** the first enabled rule the request matches, or null. */
+/** the first enabled rule the request matches, or null. A `soft` match (a REPORT-only xss.stored-script content hit)
+ *  is remembered but YIELDS to any later hard match, so a request carrying a stored <script AND, say, a scanner UA or
+ *  a negative amount is still refused by the later rule (and reported under its id). The soft match is the decision
+ *  only when nothing after it matches. */
 export function matchRules(ctx, rules = RULES) {
-  for (const r of rules) if (r.test(ctx)) return r;
-  return null;
+  let soft = null;
+  for (const r of rules) {
+    if (!r.test(ctx)) continue;
+    if (soft === null && typeof r.soft === "function" && r.soft(ctx)) { soft = r; continue; }
+    return r;
+  }
+  return soft;
 }
