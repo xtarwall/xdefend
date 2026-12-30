@@ -1033,6 +1033,36 @@ def _pq(c):
     return c.path + " " + c.query
 
 
+# the field names a web app only ever sends non-negative (money and counts); read whole and ASCII-lower. BOTH the body
+# and the query detection use it, so they cannot drift.
+_MONEY_FIELDS = frozenset(C["moneyFields"])
+_MONEY_SEG = re.compile(r"[\[\].]")
+_NEG_VALUE = re.compile(r"^-\s*[0-9]")
+_ALL_DIGITS = re.compile(r"[0-9]+\Z")  # ASCII digits only (array index), like the JS /^[0-9]+$/
+
+
+def _ascii_lower(s):
+    """lower-case A-Z only, so no Unicode fold (ſ, K, …) can reach a money name."""
+    return "".join(chr(ord(ch) + 32) if "A" <= ch <= "Z" else ch for ch in s)
+
+
+def _money_neg_query(c):
+    """the negative-money QUERY detection by parameter iteration (no regex over the key, so no backtracking and no
+    separator blind spot): for each query param whose value is a negative number, split the key on '[' ']' '.', take
+    the last non-empty non-numeric segment (array indices like items[0] are numeric, skipped), and fire when that whole
+    segment (ASCII-lower) is a money field. Fires if ANY param qualifies."""
+    for k, v in c.params:
+        if v is None or not _NEG_VALUE.match(v):
+            continue
+        for s in reversed(_MONEY_SEG.split(k)):
+            if s == "" or _ALL_DIGITS.match(s):
+                continue
+            if _ascii_lower(s) in _MONEY_FIELDS:
+                return True
+            break
+    return False
+
+
 _TESTS = {
     "probe.secret-file": lambda c: _secret_path(c.path),
     "sqli.tautology": lambda c: bool(P["sqliTautology"].search(_pq(c))),
@@ -1044,7 +1074,7 @@ _TESTS = {
     "xss.script-tag": lambda c: bool(P["xssScriptOrJsUrl"].search(c.query)) or any(_xss_unit(x) for x in c.parts) or any(_xss_unit(k) or (v is not None and _xss_unit(v)) for k, v in c.params),
     "authz.jwt-alg-none": _jwt_alg_none,
     "encoding.overlong": lambda c: c.malformed,
-    "money.negative-amount": lambda c: bool(P["moneyNegativeBody"].search(c.body)) or bool(P["moneyNegativeQuery"].search(c.query)),
+    "money.negative-amount": lambda c: bool(P["moneyNegativeBody"].search(c.body)) or _money_neg_query(c),
     "probe.scanner-ua": lambda c: bool(P["scannerUa"].search(c.header("user-agent"))),
 }
 

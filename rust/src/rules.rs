@@ -33,7 +33,7 @@ fn rule_test(id: &str) -> Option<fn(&Ctx) -> bool> {
         "xss.script-tag" => |c| pat().xss_script_or_js_url.is_match(&c.query) || c.parts.iter().any(|x| xss_unit(x)) || c.params.iter().any(|p| xss_unit(&p.k) || p.v.as_deref().is_some_and(xss_unit)),
         "authz.jwt-alg-none" => jwt_alg_none,
         "encoding.overlong" => |c| c.malformed,
-        "money.negative-amount" => |c| pat().money_negative_body.is_match(&c.body) || pat().money_negative_query.is_match(&c.query),
+        "money.negative-amount" => |c| pat().money_negative_body.is_match(&c.body) || money_neg_query(c),
         "probe.scanner-ua" => |c| pat().scanner_ua.is_match(c.header("user-agent")),
         _ => return None,
     };
@@ -61,6 +61,52 @@ pub(crate) fn all_rules() -> &'static [Rule] {
 
 fn is_word_byte(c: u8) -> bool {
     c == b'_' || c.is_ascii_alphanumeric()
+}
+
+/// The money field names (constants.moneyFields), as a set for O(1) whole-key lookup. BOTH the body and the query
+/// detection read it, so they cannot drift.
+fn money_field_set() -> &'static std::collections::HashSet<String> {
+    static S: std::sync::OnceLock<std::collections::HashSet<String>> = std::sync::OnceLock::new();
+    S.get_or_init(|| spec().money_fields.iter().cloned().collect())
+}
+
+/// whether a query value is a negative number: '-', then ASCII whitespace, then an ASCII digit (the JS `^-\s*[0-9]`).
+fn is_neg_value(v: &str) -> bool {
+    let mut it = v.chars();
+    if it.next() != Some('-') {
+        return false;
+    }
+    for ch in it {
+        if ch.is_whitespace() {
+            continue;
+        }
+        return ch.is_ascii_digit();
+    }
+    false
+}
+
+/// The negative-money QUERY detection by parameter iteration (no regex over the key, so no backtracking and no
+/// separator blind spot): for each query param whose value is a negative number, split the key on '[' ']' '.', take
+/// the last non-empty non-numeric segment (array indices like items[0] are numeric, skipped), and fire when that whole
+/// segment (ASCII-lower) is a money field. Fires if ANY param qualifies.
+fn money_neg_query(c: &Ctx) -> bool {
+    let fields = money_field_set();
+    for p in &c.params {
+        match &p.v {
+            Some(v) if is_neg_value(v) => {}
+            _ => continue,
+        }
+        for s in p.k.rsplit(|ch| ch == '[' || ch == ']' || ch == '.') {
+            if s.is_empty() || s.bytes().all(|b| b.is_ascii_digit()) {
+                continue; // empty or an array index: not the field name
+            }
+            if fields.contains(&s.to_ascii_lowercase()) {
+                return true;
+            }
+            break; // this param's last named segment is not a money field; try the next param
+        }
+    }
+    false
 }
 
 /// sqliTautology through its RE2 route: the re2Portable form anchored at EVERY ' of the text; a hit when group 1 ==

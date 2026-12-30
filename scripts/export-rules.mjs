@@ -145,7 +145,7 @@ const PROCEDURE = {
   "xss.script-tag": "xssScriptOrJsUrl on query || xssUnit(each part) || xssUnit(each param key, and value when not null)",
   "authz.jwt-alg-none": "the authorization header: bearerPrefix, jwtSegment, length cap, forgiving base64 (atob) to a latin-1 string, jwtAlgNone or JSON alg == none",
   "encoding.overlong": "context.malformed (overlong on the raw path or raw query)",
-  "money.negative-amount": "moneyNegativeBody on body || moneyNegativeQuery on query",
+  "money.negative-amount": "moneyNegativeBody on body || any query param whose value is negative (^-\\s*[0-9]) and whose key's last non-empty non-numeric segment (split on '[' ']' '.') is a moneyFields name (ASCII-lower, whole)",
   "probe.scanner-ua": "scannerUa on the user-agent header",
 };
 

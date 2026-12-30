@@ -1092,6 +1092,34 @@ final class Rules
         return function_exists('mb_strtolower') ? mb_strtolower($s, 'UTF-8') : Js::lower($s);
     }
 
+    /**
+     * The negative-money QUERY detection by parameter iteration (no regex over the key, so no backtracking and no
+     * separator blind spot): for each query param whose value is a negative number, split the key on '[' ']' '.', take
+     * the last non-empty non-numeric segment (array indices like items[0] are numeric, skipped), and fire when that
+     * whole segment (ASCII-lower; PHP strtolower folds A-Z only) is a money field (constants.moneyFields). Fires if ANY
+     * param qualifies. BOTH this and moneyNegativeBody read the same name set, so they cannot drift.
+     */
+    private static function moneyNegativeQueryHit($c): bool
+    {
+        foreach ($c->params as [$k, $v]) {
+            if ($v === null || !preg_match('/^-\s*[0-9]/', $v)) {
+                continue;
+            }
+            $segs = preg_split('/[\[\].]/', $k);
+            for ($i = count($segs) - 1; $i >= 0; $i--) {
+                $s = $segs[$i];
+                if ($s === '' || ctype_digit($s)) {
+                    continue;
+                }
+                if (in_array(strtolower($s), self::$C['moneyFields'], true)) {
+                    return true;
+                }
+                break;
+            }
+        }
+        return false;
+    }
+
     private static function secretPath(string $p): bool
     {
         $twice = Js::lenientDecode($p);
@@ -1360,7 +1388,7 @@ final class Rules
             case 'encoding.overlong':
                 return $c->malformed;
             case 'money.negative-amount':
-                return self::test('moneyNegativeBody', $c->body) || self::test('moneyNegativeQuery', $c->query);
+                return self::test('moneyNegativeBody', $c->body) || self::moneyNegativeQueryHit($c);
             case 'probe.scanner-ua':
                 return self::test('scannerUa', $c->header('user-agent'));
         }

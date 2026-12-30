@@ -217,7 +217,7 @@ internal static class Rules
     internal sealed class Pats
     {
         internal Re sqliTautology, sqliUnionSelect, sqliStackedQuery, sqliTimeDelay, xssScriptOrJsUrl, bearerPrefix, jwtAlgNone,
-                moneyNegativeBody, moneyNegativeQuery, scannerUa, traversal, overlong, metadataNameText, metadataLiteral,
+                moneyNegativeBody, scannerUa, traversal, overlong, metadataNameText, metadataLiteral,
                 urlStart, authorityEnd, slashlessEnd, hostParseHint, nonAscii, portTail, wsRun, jsonEscape, ipToken, keyFile,
                 handler, backstop;
     }
@@ -250,6 +250,9 @@ internal static class Rules
 
     internal static readonly IReadOnlyList<Rule> ALL;
     internal static readonly HashSet<string> DOT_SEGMENT_OK = new HashSet<string>(StringComparer.Ordinal);
+    // the field names a web app only ever sends non-negative (money and counts); read whole and ASCII-lower. BOTH the
+    // body and the query detection use it, so they cannot drift.
+    internal static readonly HashSet<string> MONEY_FIELDS = new HashSet<string>(StringComparer.Ordinal);
     internal static readonly int JWT_HEADER_MAX, URL_PARSE_MAX, SLASHLESS_MAX, MAX_BODY_DEFAULT, MAX_BODY_CAP, PATH_MAX, QUERY_MAX;
 
     static Rules()
@@ -263,7 +266,6 @@ internal static class Rules
         pat.bearerPrefix = compile("bearerPrefix", false);
         pat.jwtAlgNone = compile("jwtAlgNone", false);
         pat.moneyNegativeBody = compile("moneyNegativeBody", false);
-        pat.moneyNegativeQuery = compile("moneyNegativeQuery", false);
         pat.scannerUa = compile("scannerUa", false);
         pat.traversal = compile("traversal", false);
         pat.overlong = compile("overlong", false);
@@ -292,6 +294,7 @@ internal static class Rules
         QUERY_MAX = Spec.constant("queryMax");
         Hosts.init(Spec.at("constants"));
         foreach (string s in Spec.strings(Spec.at("constants").get("dotSegmentOk"))) DOT_SEGMENT_OK.Add(s);
+        foreach (string s in Spec.strings(Spec.at("constants").get("moneyFields"))) MONEY_FIELDS.Add(s);
         Dictionary<string, Predicate<Ctx>> tests = Rules.tests();
         var rs = new List<Js.JsObject>();
         foreach (object o in Spec.list(Spec.ROOT.get("rules"))) rs.Add(Spec.obj(o));
@@ -781,9 +784,59 @@ internal static class Rules
         };
         t["authz.jwt-alg-none"] = jwtAlgNone;
         t["encoding.overlong"] = c => c.malformed;
-        t["money.negative-amount"] = c => find(pat.moneyNegativeBody, c.body) || find(pat.moneyNegativeQuery, c.query);
+        t["money.negative-amount"] = c => find(pat.moneyNegativeBody, c.body) || moneyNegativeQueryHit(c);
         t["probe.scanner-ua"] = c => find(pat.scannerUa, c.header("user-agent"));
         return t;
+    }
+
+    /// <summary>
+    /// The negative-money QUERY detection by parameter iteration (no regex over the key, so no backtracking and no
+    /// separator blind spot): for each query param whose value is a negative number, split the key on '[' ']' '.', take
+    /// the last non-empty non-numeric segment (array indices like items[0] are numeric, skipped), and fire when that
+    /// whole segment (ASCII-lower) is a money field. Fires if ANY param qualifies. BOTH this and moneyNegativeBody read
+    /// the same name set, so they cannot drift.
+    /// </summary>
+    internal static bool moneyNegativeQueryHit(Ctx c)
+    {
+        foreach (string[] p in c.@params)
+        {
+            string v = p[1];
+            if (v == null || !negValue(v)) continue;
+            string[] segs = p[0].Split('[', ']', '.');
+            for (int i = segs.Length - 1; i >= 0; i--)
+            {
+                string s = segs[i];
+                if (s.Length == 0 || allAsciiDigits(s)) continue;
+                if (MONEY_FIELDS.Contains(asciiLower(s))) return true;
+                break; // this param's last named segment is not a money field; try the next param
+            }
+        }
+        return false;
+    }
+
+    /// <summary>a negative number: '-', then whitespace, then an ASCII digit (the JS <c>^-\s*[0-9]</c>).</summary>
+    private static bool negValue(string v)
+    {
+        int n = v.Length;
+        if (n == 0 || v[0] != '-') return false;
+        int i = 1;
+        while (i < n && char.IsWhiteSpace(v[i])) i++;
+        return i < n && v[i] >= '0' && v[i] <= '9';
+    }
+
+    private static bool allAsciiDigits(string s)
+    {
+        if (s.Length == 0) return false;
+        foreach (char ch in s) if (ch < '0' || ch > '9') return false;
+        return true;
+    }
+
+    /// <summary>lower-case A-Z only, so no Unicode fold can reach a money name (the ASCII-fold invariant).</summary>
+    private static string asciiLower(string s)
+    {
+        char[] a = s.ToCharArray();
+        for (int i = 0; i < a.Length; i++) if (a[i] >= 'A' && a[i] <= 'Z') a[i] = (char)(a[i] + 32);
+        return new string(a);
     }
 
     // ---- the request context -----------------------------------------------------------------------------------------

@@ -119,7 +119,7 @@ export const RULES = [
     id: "money.negative-amount", family: "business-logic",
     title: "a negative amount, price, quantity, total, tip or seat count (disable it if your API takes signed adjustments)",
     test: (c) => P.moneyNegativeBody.test(c.body)
-      || P.moneyNegativeQuery.test(c.query),
+      || moneyNegativeQueryHit(c.params),
   },
   // ---- common probes
   {
@@ -498,6 +498,39 @@ function travelView(v) {
 // ---- the data every port shares (scripts/export-rules.mjs writes it to rules/rules.json; rules/README.md documents it).
 // The patterns above, by name, and the numbers and sets the rule procedures use. Behaviour lives in the code above;
 // these objects only name what it already uses, so the JSON can never say something the JS does not do.
+
+// The one list of field names a web app only ever sends non-negative (money and counts). BOTH the body detection and
+// the query detection are built from it, so they can never drift: a name added here is read in the body and the query
+// at once. The two spellings a web app sends for the compound names are listed outright (unit_price / unitprice,
+// seat_count / seatcount), so no separator normalisation is needed and the whole-key match stays exact — "tip" never
+// matches "tip_adjustment", "seats" never matches "seat_delta". A signed-adjustment API uses its own names (delta,
+// adjustment, change, balance, and the like), which are NOT listed, so it never fires. Lower-case ASCII; compared
+// whole and case-insensitively (ASCII fold only, like every other name set here).
+const MONEY_FIELDS = Object.freeze([
+  "amount", "price", "unit_price", "unitprice", "quantity", "qty", "total", "subtotal",
+  "tip", "gratuity", "seats", "seat_count", "seatcount",
+]);
+const MONEY_FIELD_SET = new Set(MONEY_FIELDS);
+/** ASCII-only lower-casing (A–Z → a–z), so no Unicode fold (ſ, K, …) can reach a money name. */
+const asciiLower = (s) => s.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
+/** The negative-money QUERY detection, by parameter iteration (no regex, so no backtracking and no separator blind
+ *  spot): for each parsed query param whose value is a negative number, split the key on '[' ']' '.', take the last
+ *  non-empty non-numeric segment (the field name; array indices like items[0] are numeric and skipped), and fire when
+ *  that whole segment (ASCII-lower) is a money field. Fires if ANY param qualifies, as the old query regex did. */
+function moneyNegativeQueryHit(params) {
+  for (const [k, v] of params) {
+    if (v === null || !/^-\s*[0-9]/.test(v)) continue;
+    const segs = k.split(/[[\].]/);
+    for (let i = segs.length - 1; i >= 0; i--) {
+      const s = segs[i];
+      if (s === "" || /^[0-9]+$/.test(s)) continue;
+      if (MONEY_FIELD_SET.has(asciiLower(s))) return true;
+      break; // the last named segment decides; a non-money name is not a money field
+    }
+  }
+  return false;
+}
+
 const P = {
   sqliTautology: /'\s*(?:or|and)\s+(['"]?)(\w{1,12})\1\s*=\s*(['"]?)\2(?!\w)/i,
   sqliUnionSelect: /\bunion\s+(?:all\s+)?select\s+(?:null\b|\d+\s*(?:,|--|#|$)|@@|\*|[\w.]+\s*,)/i,
@@ -514,12 +547,13 @@ const P = {
   // and the like, which are NOT listed, so they never fire). The name must be the whole JSON key (the closing '"'
   // follows it), so "tip_adjustment" or "seat_delta" never matches "tip" or "seats". A key in the text runs over a body
   // nested to any depth and over arrays of objects (the body is one stringified JSON text), so order[tip] and
-  // items[].quantity are read where they sit.
-  moneyNegativeBody: /"(?:amount|price|unit_?price|unitPrice|quantity|qty|total|subtotal|tip|gratuity|seats|seat_?count)"\s*:\s*(?:\[\s*(?:(?:"(?:[^"\\]|\\[\s\S])*"|[^"\[\]{},\s]+)\s*,\s*)*)?"?-\s*\d/i,
-  // the query form reads the same names, as a bare key (tip=-5), an array append (seats[]=-2) or a bracket path whose
-  // LAST segment is the name (order[tip]=-5, items[0][quantity]=-2): an optional container prefix ending in '[', the
-  // name, an optional ']' and any further [..] index/append segments, then the negative value.
-  moneyNegativeQuery: /(?:^|&)(?:[^&=]*\[)?(?:amount|price|quantity|qty|total|subtotal|tip|gratuity|seats|seat_?count)\]?(?:\[[^&=\]]*\])*=-\s*\d/i,
+  // items[].quantity are read where they sit. The name alternation is built from MONEY_FIELDS so it cannot drift from
+  // the query half; the structure (array-value prefix, the negative value) is unchanged.
+  moneyNegativeBody: new RegExp(`"(?:${MONEY_FIELDS.join("|")})"\\s*:\\s*(?:\\[\\s*(?:(?:"(?:[^"\\\\]|\\\\[\\s\\S])*"|[^"\\[\\]{},\\s]+)\\s*,\\s*)*)?"?-\\s*\\d`, "i"),
+  // the query form reads the same names by parameter iteration (moneyNegativeQueryHit), not a regex: a bare key
+  // (tip=-5), an array append (seats[]=-2), a bracket path (order[tip]=-5, items[0][quantity]=-2) or a dotted path
+  // (order.tip=-5, items[0].quantity=-2) whose last named segment is the field. No backtracking, no separator blind
+  // spot. See moneyNegativeQueryHit above.
   scannerUa: /\b(?:sqlmap|nikto|nuclei|masscan|zgrab|wpscan|gobuster|dirbuster|ffuf)\b|nmap scripting engine/i,
 };
 export const PATTERNS = Object.freeze({
@@ -534,6 +568,7 @@ export const CONSTANTS = Object.freeze({
   maxBodyDefault: 16_384, maxBodyCap: 65_536, pathMax: 4096, queryMax: 8192,
   metadataNames: Object.freeze([...METADATA_NAMES]), metadataV4: METADATA_V4_ADDRS, linkLocalV4: LINK_LOCAL_V4_NET,
   metadataV6: METADATA_V6_ADDR, metadataV6Net: METADATA_V6_NET, dotSegmentOk: Object.freeze([...DOT_SEGMENT_OK]),
+  moneyFields: Object.freeze([...MONEY_FIELDS]),
   consoleToggles: CONSOLE_TOGGLES,
 });
 
