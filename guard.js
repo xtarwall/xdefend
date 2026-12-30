@@ -1139,6 +1139,10 @@ export function createLiveGuard(opts = {}) {
   const tp = o.trap && typeof o.trap === "object" ? Object.assign(Object.create(null), o.trap) : null;
   const slamOn = !!(tp && tp.slam === true);
   const slamCase = !!(tp && tp.caseSensitivePaths === true);  // default: routes match in any case (Express's default)
+  // xss.stored-script per-route opt-in, canonicalised with the SAME helper and case fold the slam gate uses, so a
+  // trailing slash, duplicate slashes, dot segments, ';params' and (default) case never let a request slip the opt-in
+  // (both the configured routes AND ctx.path are canonicalised before the compare; opt in when the canonical forms match).
+  const xssRefuseRoutesCanon = xssRefuseRoutes === null ? null : new Set([...xssRefuseRoutes].map((p) => canonPath(p, slamCase)));
   // CONTAIN: hooks and tarpit live under `trap`; they act only with contain: true AND the app's OWN mode "block" (a
   // console answer can never arm them) AND blocking allowed. A hook given that is not a function is a config error.
   for (const h of CONTAIN_HOOKS) if (tp && tp[h] !== undefined && tp[h] !== null && typeof tp[h] !== "function") throw new Error(`live guard: trap.${h} must be a function`);
@@ -1594,8 +1598,8 @@ export function createLiveGuard(opts = {}) {
       }
       const ctx = requestContext(info, bodyOpt);
       const path = (ctx.path.startsWith("/") ? ctx.path : "/").replace(/[^!-~]/g, "").slice(0, 512) || "/";
-      // xss.stored-script per-route opt-in: on an exact-matched opted-in path the rule may refuse a content-field hit
-      ctx.xssRefuseRoute = xssRefuseRoutes !== null && xssRefuseRoutes.has(ctx.path);
+      // xss.stored-script per-route opt-in: on a canonically-matched opted-in path the rule may refuse a content-field hit
+      ctx.xssRefuseRoute = xssRefuseRoutesCanon !== null && xssRefuseRoutesCanon.has(canonPath(ctx.path, slamCase));
       // SLAM: a path Xtarwall proved for your org is denied (any mode); a slammed rule blocks even in observe mode
       const sl = activeSlams();
       let sf = null;
@@ -1634,18 +1638,30 @@ export function createLiveGuard(opts = {}) {
       const bodyCut = slamBody && (ctx.truncated === true || info.bodyTruncated === true ||
         (failClosedUnknownLength && !!(bodyOpt && bodyOpt.inspectBody) && unknownLength((n) => ctx.header(n), info.body)));
       const unscannedHit = !!(strictUploads && info.unscanned);
-      let r = null, forced = false;
-      if (!blocking && sr.size) { r = matchRules(ctx, rules.filter((x) => sr.has(x.id))); forced = !!r; }
+      let r = null, forced = false, soft = null;
+      // a REPORT-only (xss.stored-script content-field) match is PROVISIONAL and NON-SUPPRESSING: it is remembered but
+      // never ends a pass, so a later slammed / rising / full rule that would REFUSE still wins (and is reported under
+      // its own id). The remembered soft match is the decision only when NO hard rule matches in any pass. The first
+      // soft match seen is kept.
+      const takePass = (m, isForced) => {
+        if (!m) return;
+        if (typeof m.soft === "function" && m.soft(ctx)) { if (soft === null) soft = m; return; }
+        r = m; forced = isForced;
+      };
+      if (!blocking && sr.size) takePass(matchRules(ctx, rules.filter((x) => sr.has(x.id))), true);
       // front/shared.js decideViews, after an observe-only match of an earlier body view: only the slammed rules are
-      // tried on this view (nothing else is matched or reported again)
+      // tried on this view (nothing else is matched or reported again). A soft match here is report-only (no refusal),
+      // so it leaves r null and this returns null — decideViews keeps scanning for a real refusal.
       if (bodyOpt && bodyOpt.slamRulesOnly === true && !r) return { respond: null, tasks, rule: null };
       // RISING block rules (W13U-x5): tried first, as a slammed rule is, so an earlier rule's observe-only match never
       // hides them; they block in observe mode too (an org's allow-block choice), never with allowBlock: false
       // a rising block rule's ids are exempt from the console's disable list in BOTH modes, as slammed rules are (W13U-x5F)
       const rbAll = risingBlockIds();
       const rb = !blocking && !r ? rbAll : null;
-      if (rb) { r = matchRules(ctx, rules.filter((x) => rb.has(x.id))); forced = !!r; }
-      if (!r) r = matchRules(ctx, consoleOff.size ? rules.filter((x) => !consoleOff.has(x.id) || sr.has(x.id) || (rbAll !== null && rbAll.has(x.id))) : rules);
+      if (rb) takePass(matchRules(ctx, rules.filter((x) => rb.has(x.id))), true);
+      if (!r) takePass(matchRules(ctx, consoleOff.size ? rules.filter((x) => !consoleOff.has(x.id) || sr.has(x.id) || (rbAll !== null && rbAll.has(x.id))) : rules), false);
+      // no hard rule matched in any pass: the remembered provisional soft (report-only) becomes the decision
+      if (!r && soft !== null) { r = soft; forced = false; }
       if (!r) {
         // strict uploads (after every rule, as the ports answer an unread body): an adapter that parsed a raw
         // multipart body (python/, go/) marks info.unscanned when a part could not be fully inspected
@@ -1662,13 +1678,17 @@ export function createLiveGuard(opts = {}) {
         }
         return { respond: null, tasks, rule: null };
       }
-      // an observe-only match of another rule never skips the body refusal a slammed body-reading rule forces: 403,
-      // the matched rule kept as the decision's rule and reported as observed (it did not block on its own)
-      const bodyRefused = !blocking && !forced && ((forcedBody && unscannedHit) || bodyCut);
       // a REPORT-only match (xss.stored-script on a content field): reported in BOTH modes, never a 403, even when a
-      // slam / rising rule would force a block (the design: never refuse a content field). Only when the matched rule
-      // itself is the soft one — a later hard rule already won in matchRules.
+      // slam / rising rule would force a block (the design: never refuse a content field). Only ever true when r is the
+      // provisional soft match (no hard rule matched); a hard match never reads as report-only.
       const reportOnly = typeof r.soft === "function" && r.soft(ctx);
+      // an observe-only match of another rule never skips the body refusal a slammed body-reading rule forces: 403, the
+      // matched rule kept as the decision's rule and reported as observed (it did not block on its own). A REPORT-only
+      // decision must NOT suppress that refusal either: a cut body is refused in any mode, and a strict-uploads unscanned
+      // body is refused in block / forced mode, even when the content-field report is the only rule that matched.
+      const bodyRefused = reportOnly
+        ? (bodyCut || (unscannedHit && (blocking || forcedBody)))
+        : (!blocking && !forced && ((forcedBody && unscannedHit) || bodyCut));
       const action = (blocking || forced) && !reportOnly ? "blocked" : "observed";
       if (local && hints && !hinted) hintOnce(r.id, action);
       emitEvent(() => ({ type: "rule_match", action, ruleId: r.id, ref: null, method: ctx.method, path, ip: info.ip, asn: info.asn, country: info.country, userAgent: ctx.header("user-agent").slice(0, 512), timestamp: now() }), tasks, info);
@@ -1685,8 +1705,16 @@ export function createLiveGuard(opts = {}) {
         }
       }
       if (bodyRefused) return { respond: respond(R.blocked), tasks, rule: r.id };
-      // report-only: the event was emitted (observed) above; never a 403, never counted toward the repeat-source limit
-      if (reportOnly) return { respond: null, tasks, rule: r.id };
+      // report-only: the event was emitted (observed) above; never a 403, never counted toward the repeat-source limit.
+      // Carry reportOnly (+ forcedBody / slamRules, as the observe return does) so front/shared.js decideViews treats it
+      // as PROVISIONAL: it keeps scanning the remaining body views for a later hard refusal and still runs info.unscanned.
+      if (reportOnly) {
+        const d = { respond: null, tasks, rule: r.id };
+        Object.defineProperty(d, "reportOnly", { value: true });
+        if (forcedBody) Object.defineProperty(d, "forcedBody", { value: true });
+        if (sr.size) Object.defineProperty(d, "slamRules", { value: true });
+        return d;
+      }
       if (!blocking && !forced) {
         const d = { respond: null, tasks, rule: r.id };
         // (not enumerable) a slammed body-reading rule covers this request: front/shared.js decideViews refuses an

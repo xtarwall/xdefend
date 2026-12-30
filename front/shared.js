@@ -179,12 +179,29 @@ export async function decideViews(guard, info, views, bodyOpt) {
   info.unscanned = false;
   const tasks = [];
   let d = null;
+  let softD = null;  // a remembered REPORT-only match (xss.stored-script content field): PROVISIONAL and non-suppressing
   for (let i = 0; i < views.length; i++) {
     info.body = views[i];
     d = await guard.decide(info, bodyOpt);
     if (d?.tasks?.length) tasks.push(...d.tasks);
     if (d?.respond) break;
     if (d?.rule) {
+      // a REPORT-only match (xss.stored-script on a content field) never ENDS the view loop: a LATER view may hit a
+      // hard rule (a different decoding that reads as SSRF or a stored <script under a never-markup key). Keep the first
+      // one, keep scanning, and if slammed body rules cover the request still try them on the remaining views.
+      if (d.reportOnly === true) {
+        if (softD === null) softD = d;
+        if (d.slamRules === true) {
+          for (const v of views.slice(i + 1)) {
+            info.body = v;
+            const s = await guard.decide(info, { ...bodyOpt, slamRulesOnly: true });
+            if (s?.tasks?.length) tasks.push(...s.tasks);
+            if (s?.respond) { if (unscanned) info.unscanned = true; return { ...s, tasks }; }
+          }
+          info.body = views[i];
+        }
+        continue;
+      }
       // an observe-only match while slammed rules cover the request: the views not read yet are still tried against
       // the slammed rules only (a slammed body-reading rule may match a later view); 403 if one does. The observe
       // match is not decided or reported again.
@@ -200,6 +217,8 @@ export async function decideViews(guard, info, views, bodyOpt) {
       break;
     }
   }
+  // no view produced a refusal or a hard match, but a report-only match was seen: it is the decision (reported once)
+  if (softD !== null && !d?.respond && !(d?.rule && d.reportOnly !== true)) d = softD;
   if (unscanned) {
     info.unscanned = true;
     if (!d?.respond && !d?.rule) {

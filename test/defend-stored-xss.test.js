@@ -75,6 +75,23 @@ test("per-route opt-in: a route that never takes HTML may refuse a content-field
   assert.throws(() => createLiveGuard({ mode: "block", xssStoredRefuseRoutes: "/api/notes" }), /array/i);
 });
 
+test("per-route opt-in is canonical: a trailing slash, duplicate slashes or case never slip the gate", async () => {
+  // the configured route and ctx.path are both canonicalised (canonPath, default case-insensitive) before the compare,
+  // so every spelling of an opted-in route refuses a content-field hit (review 22:31 finding 3)
+  const opts = { mode: "block", xssStoredRefuseRoutes: ["/api/notes"] };
+  for (const url of ["/api/notes", "/api/notes/", "/API/notes", "//api/notes", "/api/./notes", "/api/notes;v=1"]) {
+    const { d } = await run(opts, { method: "POST", url, headers: {}, body: { body: "<script>x</script>" }, ip: "203.0.113.9" });
+    assert.deepEqual(d.respond, { status: 403, text: "Forbidden" }, `opted-in route spelling ${url} refuses`);
+    assert.equal(d.rule, "xss.stored-script");
+  }
+  // a route configured case-sensitive only matches its own case
+  const cs = { mode: "block", trap: { caseSensitivePaths: true }, xssStoredRefuseRoutes: ["/api/notes"] };
+  const hit = await run(cs, { method: "POST", url: "/api/notes/", headers: {}, body: { body: "<script>x</script>" }, ip: "203.0.113.9" });
+  assert.deepEqual(hit.d.respond, { status: 403, text: "Forbidden" });
+  const miss = await run(cs, { method: "POST", url: "/API/notes", headers: {}, body: { body: "<script>x</script>" }, ip: "203.0.113.9" });
+  assert.equal(miss.d.respond, null, "case-sensitive: a different case only reports");
+});
+
 test("observe verdict beats a forced block (a slam / rising rule never refuses a content field)", async () => {
   // a rising 'block' rule listing xss.stored-script would force a block in observe mode for a normal rule; the content
   // verdict must still report-only. Simulated via a console pull that arms a rising block rule on the stored rule.
