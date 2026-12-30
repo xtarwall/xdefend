@@ -34,8 +34,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let options = Options {
         mode: Mode::Block, // default Mode::Observe: record matches, never answer them
         decoys: Some(decoys),
-        // optional: one small event per security decision, local only
-        on_event: Some(Arc::new(|e: &xdefend::Event| println!("{} {} {}", e.kind, e.action, e.path))),
+        // optional: one small event per security decision, local only. Log report_path when it is set: path is the
+        // decoded path and can hold a path parameter such as ;token=...
+        on_event: Some(Arc::new(|e: &xdefend::Event| {
+            println!("{} {} {}", e.kind, e.action, e.report_path.as_deref().unwrap_or(&e.path))
+        })),
         ..Default::default()
     };
     let app = axum::Router::new().route("/", axum::routing::get(|| async { "hello" }));

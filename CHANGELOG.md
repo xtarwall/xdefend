@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Docs: the quick start examples (JavaScript, Go, Java, Rust) log `reportPath` when it is set. They logged the decoded
+  path, which can hold a path parameter such as `;token=...`. If you copied one of them, change that line in your app too.
+- Docs: README and SECURITY.md list the official sources (registries, container image, repository). SECURITY.md says how to
+  verify a download from each one and which of them have no build provenance yet.
+
 ## 0.1.14 (30 December 2026)
 
 - Release: a front-door release. New versions on npm (`@xtarwall/xdefend`), Packagist (`xtarwall/xdefend`, no code change) and

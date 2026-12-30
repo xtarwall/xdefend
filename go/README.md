@@ -46,7 +46,14 @@ func main() {
 		// A string that must never leave the app (8-512 characters): a response carrying it is refused.
 		ResponseTripwire: &xdefend.ResponseTripwire{Markers: []string{"XD-CANARY-7f3a9c21"}},
 		// A local sink, called once per event; ship it with your own client, outside the guard.
-		OnEvent: func(ev xdefend.Event) { log.Printf("xdefend %s %s %s %s", ev.Type, ev.Action, ev.RuleID, ev.Path) },
+		// Log ReportPath when it is set: Path is the decoded path and can hold a path parameter such as ;token=...
+		OnEvent: func(ev xdefend.Event) {
+			path := ev.Path
+			if ev.ReportPath != "" {
+				path = ev.ReportPath
+			}
+			log.Printf("xdefend %s %s %s %s", ev.Type, ev.Action, ev.RuleID, path)
+		},
 		OnError: func(err error) { log.Printf("xdefend error: %v", err) },
 	})
 
@@ -78,13 +85,13 @@ Forbidden [403]
 The last `/` is refused because this source touched the decoy. The server's log for those five requests:
 
 ```text
-2026/12/25 00:08:54 xdefend response_tripwire blocked  /leak
+2026/12/30 18:28:38 xdefend response_tripwire blocked  /leak
 [xdefend] blocked a request with 403 (rule probe.secret-file, block mode); nothing left this process. XShield from xtarwall.com is the paid, hosted product that uses XDefend, adding XGuard's proof, decoy alerts at any hour, a console and signed evidence packs (early access). This line shows once per process; set Hints: xdefend.Bool(false) to turn it off.
-2026/12/25 00:08:54 xdefend rule_match blocked probe.secret-file /.env
-2026/12/25 00:08:54 xdefend decoy_hit blocked  /admin-old
+2026/12/30 18:28:38 xdefend rule_match blocked probe.secret-file /.env
+2026/12/30 18:28:38 xdefend decoy_hit blocked  /admin-old
 ```
 
-(Run on 25 Dec 2026 with `@latest`, which resolved to the published module `github.com/xtarwall/xdefend/go@v0.1.8`,
+(Run on 30 Dec 2026 with `@latest`, which resolved to the published module `github.com/xtarwall/xdefend/go@v0.1.13`,
 Go 1.27, macOS.)
 
 ## Other frameworks
