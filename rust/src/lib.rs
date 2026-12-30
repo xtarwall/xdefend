@@ -1787,3 +1787,81 @@ pub(crate) async fn contain_sleep(p: TarpitPermit) -> bool {
     drop(p);
     true
 }
+
+#[cfg(test)]
+mod guard_misses_views_tests {
+    // A report-only body view must never suppress a hard rule that matches a LATER view of the same body.
+    // Mirrors front/test/regressions.test.js "finding 2". On the pre-fix code match_body returned on the first
+    // matching view even when it was the soft xss.stored-script content hit, so rule=xss.stored-script with no 403.
+    use super::*;
+    use crate::json::json_parse;
+
+    fn doc(s: &str) -> View {
+        View::Doc(json_parse(s).unwrap())
+    }
+
+    fn block_guard() -> XDefend {
+        XDefend::new(Options { mode: Mode::Block, hints: false, ..Default::default() })
+    }
+
+    fn views_info(ip: &str, views: Vec<View>) -> Info {
+        Info {
+            method: "POST".into(),
+            url: "/x".into(),
+            ip: ip.into(),
+            body: Body::Views(BodyViews { views, uninspectable: false, unread: false }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn soft_view_does_not_suppress_later_hard() {
+        let g = block_guard();
+        let soft = doc(r#"{"body":"<script>x</script>"}"#);
+        let hard = doc(r#"{"u":"http://169.254.169.254/latest"}"#);
+        let d = g.decide(&views_info("203.0.113.9", vec![soft.clone(), hard.clone()]));
+        assert_eq!(d.rule.as_deref(), Some("ssrf.metadata-host"));
+        assert_eq!(d.respond.as_ref().map(|r| r.status), Some(403));
+        // reverse order: the hard view decides at once
+        let d = g.decide(&views_info("203.0.113.10", vec![hard, soft]));
+        assert_eq!(d.rule.as_deref(), Some("ssrf.metadata-host"));
+        assert_eq!(d.respond.map(|r| r.status), Some(403));
+    }
+
+    #[test]
+    fn soft_only_reports_never_refuses() {
+        let g = block_guard();
+        let d = g.decide(&views_info(
+            "203.0.113.11",
+            vec![doc(r#"{"body":"<script>x</script>"}"#), doc(r#"{"body":"hello"}"#)],
+        ));
+        assert!(d.respond.is_none(), "a content field is never refused in block mode");
+        assert_eq!(d.rule.as_deref(), Some("xss.stored-script"));
+    }
+
+    #[test]
+    fn concurrent_no_state_leak() {
+        use std::sync::Arc;
+        use std::thread;
+        let g = Arc::new(block_guard());
+        let mut hs = Vec::new();
+        for i in 0..40u32 {
+            let g1 = g.clone();
+            hs.push(thread::spawn(move || {
+                // never-markup refusal: a <script> under "name" is refused (hard), expect 403 xss.stored-script
+                let d = g1.decide(&views_info(&format!("198.{}.100.1", i % 200 + 1), vec![doc(r#"{"name":"<script>x</script>"}"#)]));
+                assert_eq!(d.rule.as_deref(), Some("xss.stored-script"));
+                assert_eq!(d.respond.map(|r| r.status), Some(403));
+            }));
+            let g2 = g.clone();
+            hs.push(thread::spawn(move || {
+                // content report: a <script> under "body" is reported (soft), never refused
+                let d = g2.decide(&views_info(&format!("198.{}.100.2", i % 200 + 1), vec![doc(r#"{"body":"<script>x</script>"}"#)]));
+                assert!(d.respond.is_none());
+            }));
+        }
+        for h in hs {
+            h.join().unwrap();
+        }
+    }
+}
