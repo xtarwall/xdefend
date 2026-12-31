@@ -396,7 +396,10 @@ def test_slam_body_rules_are_the_rules_that_read_the_body():
     import re
     from xdefend.guard import SLAM_BODY_RULES
     spec = json.load(open(os.path.join(REPO, "rules", "rules.json"), encoding="utf-8"))
-    assert sorted(SLAM_BODY_RULES) == sorted(r["id"] for r in spec["rules"] if re.search(r"\bbody\b", r["procedure"]))
+    # xss.stored-script reads the body but is report only: it never refuses a body for being cut or unread
+    body_rule_not_slammed = {"xss.stored-script"}
+    assert sorted(SLAM_BODY_RULES) == sorted(
+        r["id"] for r in spec["rules"] if re.search(r"\bbody\b", r["procedure"]) and r["id"] not in body_rule_not_slammed)
 
 
 def test_slam_public_state_hides_folds_and_cut_target_has_no_ref():

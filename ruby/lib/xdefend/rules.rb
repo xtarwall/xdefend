@@ -994,6 +994,46 @@ module XDefend
 
     NOT_PARSED = Object.new.freeze
 
+    # ---- the stored-XSS rule's body walk (rules.js storedScriptScan) --------------------------------------------------
+    # a <script tag OR an inline event handler (the shared xss_unit tokenizer / backstop); NO javascript: branch.
+    def self.stored_script_sig(s)
+      P["storedScript"].match?(s) || xss_unit(s)
+    end
+
+    # does any string value in a parsed body carry the signature? Iterative, object/array cycles skipped.
+    def self.stored_script_walk(root)
+      seen = {}.compare_by_identity
+      stack = [root]
+      until stack.empty?
+        v = stack.pop
+        case v
+        when String, Symbol
+          return true if stored_script_sig(to_u(v.to_s))
+        when Array, Hash
+          next if seen.key?(v)
+          seen[v] = true
+          v.is_a?(Hash) ? v.each_value { |x| stack << x } : stack.concat(v)
+        end
+      end
+      false
+    end
+
+    # a body the app parsed into a container (body_obj) is walked whole; otherwise the body TEXT is JSON-parsed ONLY when
+    # it was read whole (not truncated).
+    def self.stored_script_scan(c)
+      root = nil
+      if c.body_obj.is_a?(Hash) || c.body_obj.is_a?(Array)
+        root = c.body_obj
+      elsif !c.body.empty? && c.truncated != true
+        root = begin
+          js_json_parse(c.body)
+        rescue ArgumentError
+          nil
+        end
+      end
+      !root.nil? && stored_script_walk(root)
+    end
+
     def self.ssrf_units(c)
       units = [c.path]
       c.params.each do |k, v|
@@ -1259,6 +1299,27 @@ module XDefend
       c.path + " " + c.query
     end
 
+    # run a report-only check: a regex timeout on a very large text is no match, never a refusal (a check that refuses,
+    # strict, keeps the error, and the guard then refuses the request)
+    def self.reported(strict = false)
+      yield
+    rescue TIMEOUT_ERROR
+      raise if strict
+
+      false
+    end
+
+    # the part of money.negative-amount that refuses in block mode
+    def self.money_refused(c)
+      P["moneyNegativeBody"].match?(c.body) || P["moneyNegativeQuery"].match?(c.query)
+    end
+
+    # the report-only part (rules.js moneyReported): a tip or gratuity
+    def self.money_reported(c)
+      P["moneyReportBody"].match?(c.body) ||
+        c.params.any? { |k, v| !v.nil? && P["moneyReportValue"].match?(v) && P["moneyReportKey"].match?(k) }
+    end
+
     TESTS = {
       "probe.secret-file" => ->(c) { secret_path(c.path) },
       "sqli.tautology" => ->(c) { sqli_tautology(pq(c)) },
@@ -1273,13 +1334,20 @@ module XDefend
         P["xssScriptOrJsUrl"].match?(c.query) || c.parts.any? { |x| xss_unit(x) } ||
           c.params.any? { |k, v| xss_unit(k) || (!v.nil? && xss_unit(v)) }
       },
+      "xss.stored-script" => ->(c) { reported(c.xss_refuse_route == true) { stored_script_scan(c) } },
       "authz.jwt-alg-none" => ->(c) { jwt_alg_none(c) },
       "encoding.overlong" => ->(c) { c.malformed },
-      "money.negative-amount" => ->(c) { P["moneyNegativeBody"].match?(c.body) || P["moneyNegativeQuery"].match?(c.query) },
+      "money.negative-amount" => ->(c) { money_refused(c) || reported { money_reported(c) } },
       "probe.scanner-ua" => ->(c) { P["scannerUa"].match?(c.header("user-agent")) }
     }.freeze
 
-    Rule = Struct.new(:id, :family, :title, :test) do
+    # report-only hits (rules.js `soft`): reported in both modes, never refused, and any other matching rule wins
+    SOFTS = {
+      "xss.stored-script" => ->(c) { c.xss_refuse_route != true },
+      "money.negative-amount" => ->(c) { !money_refused(c) }
+    }.freeze
+
+    Rule = Struct.new(:id, :family, :title, :test, :soft) do
       def match?(ctx)
         test.call(ctx)
       end
@@ -1288,7 +1356,7 @@ module XDefend
     missing = SPEC["rules"].map { |r| r["id"] }.reject { |id| TESTS.key?(id) }
     raise "xdefend: rules.json names rules this version does not implement: #{missing.join(', ')}" unless missing.empty?
 
-    RULES = SPEC["rules"].sort_by { |r| r["order"] }.map { |r| Rule.new(r["id"], r["family"], r["title"], TESTS[r["id"]]).freeze }.freeze
+    RULES = SPEC["rules"].sort_by { |r| r["order"] }.map { |r| Rule.new(r["id"], r["family"], r["title"], TESTS[r["id"]], SOFTS[r["id"]]).freeze }.freeze
 
     # ---- the request context ----------------------------------------------------------------------------------------
     def self.opt(h, k)
@@ -1313,7 +1381,7 @@ module XDefend
       v.to_s
     end
 
-    Context = Struct.new(:method, :path, :query, :params, :parts, :malformed, :headers, :body, :body_obj) do
+    Context = Struct.new(:method, :path, :query, :params, :parts, :malformed, :headers, :body, :body_obj, :truncated, :xss_refuse_route) do
       def header(name)
         Rules.header_of(headers, name)
       end
@@ -1347,18 +1415,22 @@ module XDefend
       raw_query = js_slice(q ? raw[(q + 1)..-1] : "", C["queryMax"])
       body = ""
       body_obj = nil
+      truncated = false
       b = opt(info, "body")
       if inspect_body && !b.nil?
         if b.is_a?(String)
           b = to_u(b)
           body = whole ? b : js_slice(b, max_body)
+          truncated = !whole && body.length < b.length
         elsif b.is_a?(Hash) || b.is_a?(Array)
           body_obj = b
-          body = begin
-            whole ? js_stringify(b) : js_slice(js_stringify(b), max_body)
+          full = begin
+            js_stringify(b)
           rescue ArgumentError
             ""
           end
+          body = whole ? full : js_slice(full, max_body)
+          truncated = !whole && body.length < full.length
         end
       end
       dec = ->(x) { lenient_decode(x.tr("+", " ")) }
@@ -1378,13 +1450,29 @@ module XDefend
         P["overlong"].match?(raw_path) || P["overlong"].match?(raw_query),
         opt(info, "headers"),
         body,
-        body_obj
+        body_obj,
+        truncated,
+        false
       )
     end
 
     # the first rule the request matches, or nil
+    def self.soft?(rule, ctx)
+      s = rule.respond_to?(:soft) ? rule.soft : nil
+      s.respond_to?(:call) && s.call(ctx) ? true : false
+    end
+
     def self.match_rules(ctx, rules = nil)
-      (rules || RULES).find { |r| r.test.call(ctx) }
+      # a report-only (soft) match never ends the scan: the first hard match wins, and the first report-only one is the
+      # answer only when no hard rule matches
+      soft = nil
+      (rules || RULES).each do |r|
+        next unless r.test.call(ctx)
+        return r unless soft?(r, ctx)
+
+        soft ||= r
+      end
+      soft
     end
   end
 end

@@ -133,6 +133,30 @@ export const FIXTURES                                               = {
       // reading each raw part whole never joins two parts: a '<' in one key never reaches the next part's text
       { url: `/search?${E("<b")}&note=${E("x onclick=1")}` }, { url: `/search?${E("a<b")}=1&${E("c onboard")}=2` }],
   },
+  "xss.stored-script": {
+    // every case here fires the rule; it is report only, whatever the field name (the refusing opt-in: defend-stored-xss.test.js)
+    fire: [{ url: "/api/notes", method: "POST", body: { body: "<script>alert(1)</script>" } },
+      { url: "/api/posts", method: "POST", body: { body_html: "<p>hi</p><script>steal()</script>" } },
+      { url: "/api/articles", method: "POST", body: { content: "<img src=x onerror=alert(1)>" } },
+      { url: "/api/docs", method: "POST", body: { title_html: "<script>x</script>" } },
+      { url: "/api/users", method: "POST", body: { name: "<script>alert(1)</script>" } },
+      { url: "/api/users", method: "POST", body: { title: "<script>x</script>" } },
+      { url: "/api/contacts", method: "POST", body: { email: "<img src=x onerror=alert(1)>" } },
+      { url: "/api/contacts", method: "POST", body: { phone: "<script>x</script>" } },
+      { url: "/api/profiles", method: "POST", body: { display_name: "<script>x</script>" } },
+      // a hit nested in an array / object still fires
+      { url: "/api/users", method: "POST", body: { contacts: [{ full_name: "<script>x</script>" }] } },
+      // a whole JSON text body (no pre-parsed object) that the guard read whole is parsed and walked
+      { url: "/api/notes", method: "POST", body: '{"name":"<script>x</script>"}' }],
+    // must-not-fire: no rule matches. A stored <script under a CONTENT key DOES fire (it is in `fire`, reported); these
+    // are only the bodies with no <script and no handler at all.
+    safe: [{ url: "/api/notes", method: "POST", body: { body: "I like <b>bold</b> ideas" } },
+      { url: "/api/notes", method: "POST", body: { title: "JavaScript: The Good Parts" } },
+      { url: "/api/snippets", method: "POST", body: { code: "function add(a, b) { return a + b; }" } },
+      { url: "/api/notes", method: "POST", body: { name: "Ana O'Brien" } },
+      // a cut CMS body (past maxBody, no longer parses): report only, so nothing is refused
+      { url: "/api/notes", method: "POST", body: cut(String.raw`{"body":"<script>alert(1)</script>`) }],
+  },
   "authz.jwt-alg-none": {
     fire: [{ url: "/api/me", headers: { authorization: "Bearer eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0." } },
       // a padding field before "alg" (header segment past the old 2048 cap), and an over-long header segment
@@ -155,8 +179,29 @@ export const FIXTURES                                               = {
     safe: [{ url: "/search?q=100%" }, { url: "/promo?d=50%off" }, { url: "/search?q=caf%E9" }, { url: "/search?q=%u20AC+price" }, { url: "/search?q=caf%C3%A9" }],
   },
   "money.negative-amount": {
-    fire: [{ url: "/api/cart", method: "POST", body: { items: [{ sku: "A-1", quantity: -3 }] } }, { url: "/api/pay?amount=-100" }],
-    safe: [{ url: "/api/cart", method: "POST", body: { items: [{ sku: "A-1", quantity: 3 }], note: "-1 day" } }, { url: "/api/pay?amount=100&offset=-1" }],
+    fire: [{ url: "/api/cart", method: "POST", body: { items: [{ sku: "A-1", quantity: -3 }] } }, { url: "/api/pay?amount=-100" },
+      { url: "/api/bulk", method: "POST", body: { lines: [{ ok: 1 }, { quantity: -2 }] } }, { url: "/api/pay", method: "POST", body: { quantity: -1e2 } }, { url: "/api/pay?amount=-5xyz" },
+      // report only: a tip or gratuity (body and query)
+      { url: "/api/order/tip", method: "POST", body: { base: 100, tip: -60 } }, { url: "/api/order", method: "POST", body: { gratuity: -5 } },
+      { url: "/api/order", method: "POST", body: { order: { charges: { tip: -3 } } } }, { url: "/api/order", method: "POST", body: { tip: ["0", "-5"] } },
+      { url: "/api/order", method: "POST", body: { tip: "-5" } }, { url: "/api/order", method: "POST", body: { tip: "-1e2" } }, { url: "/api/order", method: "POST", body: { tip: "\t-5\n" } },
+      { url: "/api/order/tip?tip=-5" }, { url: "/api/order?x=1&Gratuity=-0.5" }],
+    safe: [{ url: "/api/cart", method: "POST", body: { items: [{ sku: "A-1", quantity: 3 }], note: "-1 day" } }, { url: "/api/pay?amount=100&offset=-1" },
+      // an API that takes signed values uses its own names; a near name is not the name (the key part must be whole)
+      { url: "/api/order", method: "POST", body: { tip_adjustment: -1, seat_delta: -2 } }, { url: "/api/wallet", method: "POST", body: { balance_change: -500, adjustment: -20 } },
+      { url: "/api/order?tip_amount=-5&seat_delta=-2" }, { url: "/api/cart", method: "POST", body: { items: [{ sku: "A-1", seats: 4, tip: 3 }] } },
+      { url: "/api/order?tip_adjustment=-5" }, { url: "/api/wallet?seat_delta=-2&balance_change=-500" }, { url: "/api/search?price[gte]=-10" },
+      // a money name nested in a query key: ordinary list and filter addresses, for every parent, depth and method
+      { url: "/api/seats?seats[]=-2" }, { url: "/api/pay?amount[0]=-5" }, { url: "/api/cart?items[0][quantity]=-5" }, { url: "/api/cart?cart[items][price]=-5" },
+      { url: "/api/products?sort[price]=-1" }, { url: "/api/products?sort.price=-1" }, { url: "/api/products?filter[total]=-5" }, { url: "/api/list?sort[tip]=-1" },
+      { url: "/api/products?sort[price]=-1", method: "OPTIONS" }, { url: "/search?sort[price]=-1", method: "POST" },
+      // a seat count of -1 (no limit, or any)
+      { url: "/api/seats", method: "POST", body: { seats: -1, unit: 50 } }, { url: "/api/cars?seats=-1" }, { url: "/api/plan", method: "POST", body: { seat_count: -1 } },
+      // ordinary text in one of the report-only names
+      { url: "/api/notes", method: "POST", body: { tip: "- 1 cup flour, then stir" } }, { url: "/api/notes", method: "POST", body: { gratuity: "- 2 stars, avoid" } },
+      { url: "/api/notes", method: "POST", body: { tip: "-10 degrees is fine for storage" } }, { url: "/api/order?tip=-10%20degrees" }, { url: "/api/order?gratuity=-free" },
+      // a long key full of brackets decides in linear time
+      { url: "/api/cart?" + "[tip".repeat(2000) + "x=-5" }],
   },
   "probe.scanner-ua": {
     fire: [{ url: "/", headers: { "user-agent": "sqlmap/1.7.2#stable (https://sqlmap.org)" } }, { url: "/", headers: { "user-agent": "Mozilla/5.00 (Nikto/2.5.0)" } }],

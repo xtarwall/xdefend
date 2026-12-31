@@ -80,7 +80,7 @@ public sealed partial class XDefend
     }
 
     internal static readonly Rules.Rule UNINSPECTABLE_RULE = new Rules.Rule(UNINSPECTABLE, "evasion",
-            "a body the guard cannot read the way the app would (a charset that reads two ways or that this port cannot decode, a multipart body the frameworks read differently)", c => false);
+            "a body the guard cannot read the way the app would (a charset that reads two ways or that this port cannot decode, a multipart body the frameworks read differently)", c => false, null);
 
     // ---- options in force --------------------------------------------------------------------------------------------
 
@@ -229,6 +229,14 @@ public sealed partial class XDefend
         // the console side (Options.Reporter, Trap.Slam): still no network code here
         slamOn = o.trap != null && o.trap.slam;
         slamCase = o.trap != null && o.trap.caseSensitivePaths;
+        // canonicalise the xss-stored-refuse routes with the SAME helper and case fold the slam gate uses
+        if (o.xssStoredRefuseRoutes.Count == 0) xssRefuseRoutesCanon = null;
+        else
+        {
+            var set = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string p in o.xssStoredRefuseRoutes) set.Add(SlamCore.canonPath(p, slamCase));
+            xssRefuseRoutesCanon = set;
+        }
         reporter = o.reporter;
         trapper = o.reporter as ITrapReporter;
         // the reporter gets the only way to apply an answer, once, here; it is never exposed on the guard
@@ -1569,6 +1577,7 @@ public sealed partial class XDefend
         // body.uninspectable disabled
         if (ins.partUnscanned || bv != null && bv.uninspectable && !uninspectOn) info.bodyUnread = true;
         ins.unread = unread;
+        info.bodyAnswered = unread.Length != 0;
         return ins;
     }
 

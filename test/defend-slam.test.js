@@ -101,11 +101,31 @@ test("XD031: a slammed body-reading rule refuses an unscanned upload in observe 
   assert.equal((await g.decide(up("/upload"))).respond, null);
 });
 
-test("XD031: SLAM_BODY_RULES is every rule whose procedure reads the body", async () => {
+test("in BLOCK mode a report-only match never suppresses a slammed-body unscanned refusal", async () => {
+  // a report-only match never replaces the body refusal of a slammed body-reading rule
+  const f = fakeReporter();
+  const g = createLiveGuard({ reporter: f.r, trap: { slam: true }, strictUploads: true, hints: false, mode: "block" });
+  f.answer({ slam: [{ id: randomUUID(), ruleId: "money.negative-amount", method: "POST", seconds: 600 }] });
+  const d = await g.decide({ method: "POST", url: "/upload", headers: { "user-agent": "t" }, ip: "203.0.113.24", body: { body: "<script>x</script>" }, unscanned: true });
+  assert.equal(d.respond?.status, 403, "the slammed-body unscanned refusal fires despite the report-only match");
+});
+
+test("cut body: in BLOCK mode a report-only match never suppresses a slammed cut-body refusal", async () => {
+  // the same for a body that was not read whole
+  const f = fakeReporter();
+  const g = createLiveGuard({ reporter: f.r, trap: { slam: true }, hints: false, mode: "block" });
+  f.answer({ slam: [{ id: randomUUID(), ruleId: "money.negative-amount", method: "POST", seconds: 600 }] });
+  const d = await g.decide({ method: "POST", url: "/upload", headers: { "user-agent": "t" }, ip: "203.0.113.25", body: { body: "<script>x</script>" }, bodyTruncated: true });
+  assert.equal(d.respond?.status, 403, "the slammed cut-body refusal fires despite the report-only match");
+});
+
+test("XD031: SLAM_BODY_RULES is every rule whose procedure reads the body (except xss.stored-script)", async () => {
   const { SLAM_BODY_RULES } = await import("../guard.js");
   const { readFileSync } = await import("node:fs");
   const spec = JSON.parse(readFileSync(new URL("../rules/rules.json", import.meta.url), "utf8"));
-  assert.deepEqual([...SLAM_BODY_RULES].sort(), spec.rules.filter((r) => /\bbody\b/.test(r.procedure)).map((r) => r.id).sort());
+  // xss.stored-script reads the body but is report only: it never refuses a body for being cut or unread
+  const BODY_RULE_NOT_SLAMMED = new Set(["xss.stored-script"]);
+  assert.deepEqual([...SLAM_BODY_RULES].sort(), spec.rules.filter((r) => /\bbody\b/.test(r.procedure) && !BODY_RULE_NOT_SLAMMED.has(r.id)).map((r) => r.id).sort());
 });
 
 test("XD031: a raw '#' or an over-long raw path is refused only while a slam is active, reported with ref null", async () => {

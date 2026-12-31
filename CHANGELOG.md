@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+## 0.1.15 (31 December 2026)
+
+Every registry: npm, JSR, PyPI, RubyGems, Packagist, Maven Central, NuGet, crates.io (`xdefend` 0.8.0, with `xdefend-console`
+0.1.1), Go and the front-door image. You can update without changing your app.
+
+- New rule `xss.stored-script`, report only: a script tag or an inline event handler in a field of a request body. You see
+  the report, the request goes on to your app, in observe and in block mode. To refuse such a body on paths that never take
+  HTML, list the paths in the new option `xssStoredRefuseRoutes` (for example `["/api/profile"]`). To switch the rule off, add
+  `xss.stored-script` to `disable`.
+- `money.negative-amount` also reports, report only: a negative `tip` or `gratuity` in the body or as a query name of its own
+  (`?tip=-5`). What this rule refuses in block mode is unchanged.
+- Nothing new is refused after this update unless you switch it on. A report-only match does not count toward the repeat limit.
+- Rust: `Options` has a new public field, so the crate goes to 0.8.0. Code that ends its options with `..Default::default()`
+  needs no change. With the console plug-in, move to `xdefend-console` 0.1.1 in the same step.
+- An own rule can be report only too: give it a function `soft` that returns true (JavaScript, Python and Ruby).
 - Docs: the quick start examples (JavaScript, Go, Java, Rust) log `reportPath` when it is set. They logged the decoded
   path, which can hold a path parameter such as `;token=...`. If you copied one of them, change that line in your app too.
 - Docs: README and SECURITY.md list the official sources (registries, container image, repository). SECURITY.md says how to

@@ -403,7 +403,7 @@ impl Inspection {
         if !views.views.is_empty() || views.uninspectable || views.unread {
             self.info.body = Body::Views(views);
         }
-        let (mut d, forced_body) = g.decide_full(&self.info);
+        let (mut d, forced_body) = g.decide_full(&self.info, !unread.is_empty());
         // body.unscanned reaches on_event only when the guard itself answered nothing earlier (no decoy, blocked or held
         // source, identity deny or rule): one request = one event
         if d.respond.is_none() && d.rule.is_none() && unread == "unscanned" {

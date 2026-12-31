@@ -159,6 +159,21 @@ class FeedsTest {
         return "--XB\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.png\"\r\nContent-Type: image/png\r\n\r\n" + PNG + "\r\n--XB--\r\n";
     }
 
+    @Test void unscannedUploadIsTheOnlyReportWhenAReportOnlyRuleMatches() {
+        for (Mode mode : new Mode[] {Mode.BLOCK, Mode.OBSERVE}) {
+            List<Event> events = new ArrayList<>();
+            Options o = new Options().mode(mode).hints(false).strictUploads(true).xssStoredRefuseRoutes((String[]) null);
+            sink(o, events);
+            XDefend g = XDefend.create(o);
+            try (XDefend.Inspection ins = g.inspect(multipart("/upload?tip=-5", opaqueUpload()))) {
+                assertEquals(mode == Mode.BLOCK, g.answer(ins) != null);
+            }
+            Event ev = one(events);
+            assertEquals("body.unscanned", ev.ruleId());
+            assertEquals(mode == Mode.BLOCK ? "blocked" : "observed", ev.action());
+        }
+    }
+
     @Test void onEventBodyUnscannedBlockMode() {
         List<Event> events = new ArrayList<>();
         Options o = new Options().mode(Mode.BLOCK).hints(false).strictUploads(true);

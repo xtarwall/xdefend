@@ -66,6 +66,8 @@ public sealed partial class XDefend
     internal readonly IReporter reporter;    // null = local-only
     internal readonly ITrapReporter trapper; // the reporter's optional trap side; null = none
     internal readonly bool slamOn, slamCase;
+    /// <summary>the xss-stored-refuse routes canonicalised with the slam case fold (null = none configured)</summary>
+    internal readonly HashSet<string> xssRefuseRoutesCanon;
     private volatile ConsoleState cstate = ConsoleState.EMPTY;
     private readonly object applyLock = new object(); // serialises answers (each one replaces the state built from the last)
     private readonly HashSet<string> slamSeen = new HashSet<string>(StringComparer.Ordinal);   // under sync
@@ -395,11 +397,33 @@ public sealed partial class XDefend
 
     /// <summary>the rules over the body as decide reads it: the adapter's views each whole and on their own (the first
     /// that matches decides), else the body handed to decide</summary>
-    private RulesT.Rule matchBody(Info info, BodyViews bv, List<RulesT.Rule> rs)
+    private bool xssRouteHit(string path) => xssRefuseRoutesCanon != null && xssRefuseRoutesCanon.Contains(SlamCore.canonPath(path, slamCase));
+
+    private RulesT.Ctx ctxFor(Info info, bool ib)
     {
-        if (bv == null) return RulesT.match(RulesT.context(info, inspectBody && !(info.body is BodyViews), maxBody), rs);
-        RulesT.Ctx c = RulesT.context(info, false, maxBody);
-        if (bv.views.Count == 0) return RulesT.match(c, rs);
+        RulesT.Ctx c = RulesT.context(info, ib, maxBody);
+        c.xssRefuseRoute = xssRouteHit(c.path);
+        return c;
+    }
+
+    // Returns the matched rule and whether it is REPORT-only (soft) in the context it matched on. The
+    // per-request context stays LOCAL (never an instance field: the guard is shared across threads; a field would race
+    // one request's verdict onto another's).
+    private static (RulesT.Rule rule, bool soft)? hit(RulesT.Rule r, RulesT.Ctx c)
+        => r == null ? ((RulesT.Rule, bool)?)null : (r, r.soft != null && r.soft(c));
+
+    private (RulesT.Rule rule, bool soft)? matchBody(Info info, BodyViews bv, List<RulesT.Rule> rs)
+    {
+        if (bv == null)
+        {
+            RulesT.Ctx c0 = ctxFor(info, inspectBody && !(info.body is BodyViews));
+            return hit(RulesT.match(c0, rs), c0);
+        }
+        RulesT.Ctx c = ctxFor(info, false);
+        if (bv.views.Count == 0) return hit(RulesT.match(c, rs), c);
+        // the first HARD match decides; a report-only one never ends the view loop: a later view (a different decoding of
+        // the same body) may match a hard rule. Judged on its own view (hit).
+        (RulesT.Rule rule, bool soft)? softM = null;
         foreach (object v in bv.views)
         {
             if (v is string sv)
@@ -412,10 +436,14 @@ public sealed partial class XDefend
                 c.body = Js.jsonStringify(v);
                 c.bodyObj = v;
             }
-            RulesT.Rule r = RulesT.match(c, rs);
-            if (r != null) return r;
+            var m = hit(RulesT.match(c, rs), c);
+            if (m != null)
+            {
+                if (!m.Value.soft) return m;
+                softM ??= m;
+            }
         }
-        return null;
+        return softM;
     }
 
     /// <summary>
@@ -476,10 +504,14 @@ public sealed partial class XDefend
         if (slamBody && inspectBody && failClosedUnknownLength && UnknownLength(info)) bodyCut = true;
         RulesT.Rule r = null;
         bool forced = false;
+        bool reportOnly = false;
+        bool uninspectableHit = isViews && bvw.uninspectable && uninspectOn;
+        // a REPORT-only match in a slam / rising (forced) pass is ignored: the full pass finds it again, and any hard rule
+        // there wins. Only a HARD forced match sets forced.
         if (!blocking && forcedRules.Count != 0)
         {
-            r = matchBody(info, bvw, forcedRules);
-            forced = r != null;
+            var m = matchBody(info, bvw, forcedRules);
+            if (m != null && !m.Value.soft) { r = m.Value.rule; forced = true; }
         }
         // RISING block rules (W13U-x5): tried first, as a slammed rule is, so an earlier rule's observe-only match never
         // hides them; they block in observe mode too (an org's allow-block choice), never with AllowBlock false
@@ -490,14 +522,16 @@ public sealed partial class XDefend
             foreach (RulesT.Rule x in rules) if (risingBlock.Contains(x.id)) rr.Add(x);
             if (rr.Count != 0)
             {
-                r = matchBody(info, bvw, rr);
-                forced = r != null;
+                var m = matchBody(info, bvw, rr);
+                if (m != null && !m.Value.soft) { r = m.Value.rule; forced = true; }
             }
         }
         if (r == null)
         {
-            r = matchBody(info, bvw, active);
-            if (r == null && isViews && bvw.uninspectable && uninspectOn)
+            var m = matchBody(info, bvw, active);
+            // a report-only match is the decision unless the body itself is answered below, or by the adapter
+            if (m != null && !(m.Value.soft && (bodyCut || uninspectableHit || info.bodyAnswered))) { r = m.Value.rule; reportOnly = m.Value.soft; }
+            else if (uninspectableHit)
             {
                 r = UNINSPECTABLE_RULE; // after every rule: a body read the wrong way
                 forced = forcedBody;    // a slammed body-reading rule refuses it in observe mode too
@@ -511,11 +545,11 @@ public sealed partial class XDefend
             return new Decision(BLOCKED, UNSCANNED, false, forcedBody);
         }
         if (r == null) return forcedBody ? new Decision(null, null, false, true) : Decision.PASS;
-        // an observe-only match of another rule never skips the body refusal a slammed body-reading rule forces
-        bool bodyRefused = !blocking && !forced && !ReferenceEquals(r, UNINSPECTABLE_RULE)
-            && (forcedBody && isViews && bvw.uninspectable && uninspectOn || bodyCut);
-        string action = blocking || forced ? "blocked" : "observed";
-        if (reporter == null && hints && System.Threading.Volatile.Read(ref HINTED) == 0) hintOnce(r.id, blocking || forced);
+        // an observe-only match of another rule never skips the body refusal a slammed body-reading rule forces (a body
+        // read the wrong way, or cut): 403, the matched rule kept and reported as observed
+        bool bodyRefused = !reportOnly && !blocking && !forced && !ReferenceEquals(r, UNINSPECTABLE_RULE) && (forcedBody && uninspectableHit || bodyCut);
+        string action = (blocking || forced) && !reportOnly ? "blocked" : "observed";
+        if (reporter == null && hints && System.Threading.Volatile.Read(ref HINTED) == 0) hintOnce(r.id, action == "blocked");
         // OnEvent: a rule match, in both modes. body.uninspectable does NOT emit (as JS/Go/Python/JVM: among the body.*
         // rules only body.unscanned reaches OnEvent). The reporter gets the same matches.
         if (!ReferenceEquals(r, UNINSPECTABLE_RULE))
@@ -531,7 +565,7 @@ public sealed partial class XDefend
             }
         }
         if (forced || bodyRefused) return new Decision(BLOCKED, r.id, false, forcedBody);
-        if (!blocking) return new Decision(null, r.id, false, forcedBody);
+        if (!blocking || reportOnly) return new Decision(null, r.id, false, forcedBody);
         lock (sync)
         {
             try

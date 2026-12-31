@@ -225,6 +225,7 @@ func (g *Guard) InfoFrom(r *http.Request) (info Info, unread string) {
 		// inspect is unread for a slammed body-reading rule
 		info.bodyUnread = true
 	}
+	info.bodyAnswered = unread != ""
 	return info, unread
 }
 

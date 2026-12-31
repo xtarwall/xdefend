@@ -10,7 +10,7 @@ import { createOriginForwarder, withXDefend as lambdaWrap, createEdgeHandler } f
 import { createOriginWorker } from "../cloudflare/worker.js";
 import { withXDefend as gcp } from "../gcp/index.js";
 import { withXDefend as azure } from "../azure/index.js";
-import { safePath, bodyText, bodyGate, bodyPolicy, steeringValue, decideViews, MAX_BODY } from "../shared.js";
+import { safePath, bodyText, bodyGate, bodyPolicy, steeringValue, decideViews, unscannedBody, MAX_BODY } from "../shared.js";
 import { createLiveGuard } from "../../guard.js";
 import { httpV2, alb, cloudfront, restV1 } from "./fixtures/aws-events.js";
 
@@ -351,6 +351,49 @@ async function viewsDecide(mode, bytes) {
   return { r, d: await decideViews(g, info, r.views, { inspectBody: true, maxBody: MAX_BODY }) };
 }
 
+test("a report-only view never hides a later view's hard refusal (decideViews)", async () => {
+  // two body views of the same request (a charset that reads two ways): the first is report only, the second refuses
+  const g = createLiveGuard({ mode: "block", hints: false });
+  const views = [{ body: "<script>x</script>" }, { u: "http://169.254.169.254/latest" }];
+  const info = { method: "POST", url: "/x", headers: {}, ip: "203.0.113.9", body: views[0] };
+  const d = await decideViews(g, info, views, { inspectBody: true, maxBody: MAX_BODY });
+  assert.equal(d.rule, "ssrf.metadata-host", "the later view's SSRF refusal wins despite the first view's content report");
+  assert.equal(d.respond?.status, 403);
+});
+
+test("per-route opt-in refusal fires across passes: a hit on an opted-in route is 403 even when it is only in a LATER view", async () => {
+  // on an opted-in route a stored-script hit is HARD (soft=false), so every view gets a full decide and the refusal is
+  // never skipped by the slam-only later-view scan. Proves the opt-in is fully wired, not only in the first/ full pass.
+  const g = createLiveGuard({ mode: "block", hints: false, xssStoredRefuseRoutes: ["/api/notes"] });
+  const views = [{ title: "ordinary" }, { name: "<script>x</script>" }]; // the hit is only in view 2
+  const info = { method: "POST", url: "/api/notes", headers: {}, ip: "203.0.113.9", body: views[0] };
+  const d = await decideViews(g, info, views, { inspectBody: true, maxBody: MAX_BODY });
+  assert.equal(d.respond?.status, 403, "the opt-in refusal fires on the later view");
+  assert.equal(d.rule, "xss.stored-script");
+  // and a non-opted route only reports (report-only default), even multi-view
+  const g2 = createLiveGuard({ mode: "block", hints: false });
+  const d2 = await decideViews(g2, { ...info, url: "/api/other", body: views[0] }, views, { inspectBody: true, maxBody: MAX_BODY });
+  assert.equal(d2.respond, null, "a non-opted route reports, never refuses");
+});
+
+test("decideViews without body options reads every view (a hard rule in a later view is found)", async () => {
+  const g = createLiveGuard({ mode: "block", hints: false });
+  const views = ['{"body":"<script>x</script>"}', '{"u":"http://169.254.169.254/latest/meta-data/"}'];
+  const d = await decideViews(g, { method: "POST", url: "/submit", headers: {}, ip: "203.0.113.9" }, views);
+  assert.deepEqual([d.respond?.status, d.rule], [403, "ssrf.metadata-host"]);
+});
+
+test("a two-view body reports the same report-only hit ONCE, not once per view", async () => {
+  const events = [];
+  const g = createLiveGuard({ mode: "block", hints: false, rateLimit: false, onEvent: (e) => events.push(e) });
+  const views = [{ body: "<script>x</script>" }, { description: "<script>x</script>" }];
+  const info = { method: "POST", url: "/api/notes", headers: {}, ip: "203.0.113.9", body: views[0] };
+  const d = await decideViews(g, info, views, { inspectBody: true, maxBody: MAX_BODY });
+  assert.equal(d.respond, null, "report-only: never a 403");
+  assert.equal(d.rule, "xss.stored-script");
+  assert.equal(events.filter((e) => e.type === "rule_match" && e.ruleId === "xss.stored-script").length, 1, "the content hit is reported exactly once across the two views");
+});
+
 test("views: a UTF-8-only probe after 60 KB of windows-1252 padding is blocked (the UTF-8 view is read whole)", async () => {
   const { r, d } = await viewsDecide("block", padTo(UTF8_ONLY, 60_000 + UTF8_ONLY.length));
   assert.equal(r.views.length, 2);
@@ -418,6 +461,25 @@ test("XD031C (HIGH): decideViews keeps trying slammed rules on later views after
   assert.equal(clean.respond, null);
   assert.equal(clean.rule, "probe.secret-file");
   assert.equal(events.filter((e) => e.type === "rule_match").length, 3);
+});
+
+test("strict uploads: an unread upload is refused and reported as unread, whatever a report-only rule matched (decideViews)", async () => {
+  const views = [{ body: "<script>x</script>", tip: -5 }, { body: "hello" }];
+  const over = unscannedBody({ contentType: "application/octet-stream", text: undefined }, new Uint8Array(MAX_BODY + 1), true, MAX_BODY);
+  assert.equal(over, true);
+  const run = async (mode, unscanned, vs = views) => {
+    const events = [];
+    const g = createLiveGuard({ mode, strictUploads: true, hints: false, onEvent: (e) => events.push(e) });
+    const d = await decideViews(g, { method: "POST", url: "/upload", headers: {}, ip: "203.0.113.70", unscanned, body: vs[0] }, vs, { inspectBody: true, maxBody: MAX_BODY });
+    return [d.respond?.status ?? null, d.rule, events.filter((e) => e.type === "rule_match").map((e) => `${e.ruleId} ${e.action}`)];
+  };
+  const refused = [403, "body.unscanned", ["body.unscanned blocked"]];
+  assert.deepEqual(await run("block", true), refused);
+  assert.deepEqual(await run("block", over), refused, "a body past maxBody");
+  assert.deepEqual(await run("block", true, [{ a: 1 }, { b: 2 }]), [403, "body.unscanned", ["body.unscanned blocked"]]);
+  // observe mode refuses nothing; an upload that was read whole is not refused
+  assert.deepEqual(await run("observe", true), [null, "body.unscanned", ["body.unscanned observed"]]);
+  assert.deepEqual(await run("block", false), [null, "xss.stored-script", ["xss.stored-script observed"]]);
 });
 
 test("XD031C (HIGH): every front adapter's body problem reaches the guard as info.bodyTruncated: refused under a slammed body rule in observe mode", async () => {

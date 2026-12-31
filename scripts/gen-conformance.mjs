@@ -86,6 +86,23 @@ const EDGE = [
   { url: "/api/hooks", method: "POST", body: [1, "a", null, true, { u: "http://0251.0376.0251.0376/" }] },
   { url: "/api/hooks", method: "POST", body: { u: "http://" + "a".repeat(300) + ".169.254.169.254.nip.io/" } },
   { url: "/api/hooks", method: "POST", body: { links: Array.from({ length: 300 }, (_, i) => `http://10.0.${i % 250}.1/`) } },
+  // xss.stored-script is report-only, so it yields to any later rule: a scanner UA or a negative amount in the same
+  // request still refuses under that rule's id, and both rules appear in `matches`
+  { url: "/api/notes", method: "POST", headers: { "user-agent": "sqlmap/1.7" }, body: { body: "<script>alert(1)</script>" } },
+  { url: "/api/pay", method: "POST", body: { body: "<script>alert(1)</script>", amount: -5 } },
+  // two report-only rules in one request never hide a hard rule that comes after them
+  { url: "/api/cart?tip=-1", method: "POST", headers: { "user-agent": "sqlmap/1.7" }, body: { body: "<script>alert(1)</script>", tip: -5 } },
+  { url: "/api/cart?tip=-1", method: "POST", body: { body: "<script>alert(1)</script>", tip: -5 } },
+  // white space around a quoted number, written as a JSON escape
+  { url: "/api/cart", method: "POST", body: { tip: "\t-5\n" } }, { url: "/api/cart", method: "POST", body: '{"gratuity":"-2\\r\\n"}' }, { url: "/api/cart?tip=%0A-5%09" },
+  // every field reports, whatever its name
+  { url: "/api/users", method: "POST", body: { bio_html: "<script>ok</script>", name: "<script>x</script>" } },
+  { url: "/api/users", method: "POST", body: { title: "<img src=x onerror=alert(1)>" } },
+  { url: "/api/posts", method: "POST", body: { description: "<img src=x onerror=alert(1)>" } },
+  // an array of content strings reports; a top-level JSON array string has no key, so it reports
+  { url: "/api/notes", method: "POST", body: { comments: ["hi", "<script>x</script>"] } }, { url: "/api/notes", method: "POST", body: '["<script>x</script>"]' },
+  // a form body handed over as text
+  { url: "/api/notes", method: "POST", body: "body=<script>x</script>" },
   // XSS tokenizer corners
   { url: `/s?q=${E("<svg\tonload=1>")}` }, { url: `/s?q=${E("<a\fonclick=1>")}` }, { url: `/s?q=${E("<a onclick=1>")}` }, { url: `/s?q=${E("<1 onclick=1>")}` },
   { url: `/s?q=${E("< script>")}` }, { url: `/s?q=${E("=  JavaScript:alert(1)")}` }, { url: `/s?q=${E("<img src=x onerror =1>")}` }, { url: `/s?q=${E("<img src=x on=1>")}` },
@@ -130,7 +147,48 @@ const EDGE = [
   { url: "/x%2F..%2Fadmin-old" }, { url: "/x%5C..%5Cadmin-old" }, { url: "/x\\..\\admin-old" }, { url: "/x/..%2Fadmin-old" }, { url: "/x/..\\admin-old" },
   { url: "/%2Fadmin-old" }, { url: "/admin-old%2F" }, { url: "/admin-old%5C" }, { url: "/admin-old\\" }, { url: "/wp-backup%2F" },
   { url: "/x/..%3B/admin-old" }, { url: "/%2561dmin-old" }, { url: "/admin-old%2e" }, { url: "/admin-old/.." }, { url: "/admin-%4Fld" },
+  // ordinary texts that mention <script> or <img onerror>: reported, never refused
+  { url: "/api/posts", method: "POST", body: { title: "Why does <script async> block rendering?" } },
+  { url: "/api/posts", method: "POST", body: { title: "When to use <script defer> vs <script async>" } },
+  { url: "/api/questions", method: "POST", body: { title: "How do I escape <script> tags in Markdown?" } },
+  { url: "/api/products", method: "POST", body: { name: "Mug: I <3 <script> humour" } },
+  { url: "/api/products", method: "POST", body: { name: "The <img onerror> Gotchas (a book)" } },
+  { url: "/api/users", method: "POST", body: { username: "scripts_and_<script>_fan" } },
+  { url: "/api/users", method: "POST", body: { full_name: "Ana <script> O'Brien" } },
+  { url: "/api/books", method: "POST", body: { author: "A. <script> Writer" } },
+  { url: "/api/contacts", method: "POST", body: { address: "12 <script> Lane, Testville" } },
+  { url: "/api/pages", method: "POST", body: { page_title: "Security 101: never trust <script> in input" } },
+  { url: "/api/pages", method: "POST", body: { page_title: "<img src=x onerror=...> explained" } },
+  { url: "/api/email", method: "POST", body: { email_subject: "Re: your <script> question" } },
+  { url: "/api/phone", method: "POST", body: { phone_label: "work <script>" } },
+  // TipTap / ProseMirror node attrs: a title attribute mentioning a tag
+  { url: "/api/docs", method: "POST", body: { doc: { type: "doc", content: [{ type: "codeBlock", attrs: { title: "example: <script>alert(1)</script>" } }] } } },
+  // GraphQL operation: a variables.title carrying the text
+  { url: "/graphql", method: "POST", body: { operationName: "CreatePost", variables: { title: "Debugging <script> load order" }, query: "mutation CreatePost($title:String!){createPost(title:$title){id}}" } },
+  { url: "/api/posts", method: "POST", body: { body_html: "<p>See <code>&lt;script&gt;</code></p><script>init()</script>" } },
+  { url: "/api/posts", method: "POST", body: { content: "Paste this: <img src=x onerror=alert(1)> to test your filter" } },
+  // list and shop addresses with a money name in a nested query key: ordinary requests, no rule matches
+  { url: "/api/products?sort[price]=-1" }, { url: "/api/products?order[price]=-1" }, { url: "/api/products?orderBy[total]=-1" },
+  { url: "/api/products?sort[price]=-1&limit=20" }, { url: "/api/products?filter[total]=-5" }, { url: "/api/products?filter[subtotal]=-5" },
+  { url: "/api/products?min.price=-1" }, { url: "/api/products?max.price=-1" }, { url: "/api/products?range[price]=-5" },
+  { url: "/api/products?sort.price=-1" }, { url: "/api/products?order[amount]=-1" }, { url: "/api/search?price[gte]=-10" },
+  { url: "/api/search?price[lte]=-1&price[gte]=-100" }, { url: "/api/products?filter[gratuity]=-5" }, { url: "/api/list?sort[seats]=-1" },
+  // a seat count of -1 (no limit, or any) is an ordinary value
+  { url: "/api/cars?seats=-1" }, { url: "/api/plans", method: "POST", body: { seats: -1, seat_count: -1 } },
+  // ordinary text in a tip or gratuity field
+  { url: "/api/recipes", method: "POST", body: { tip: "- 1 cup flour, then stir" } },
+  { url: "/api/recipes", method: "POST", body: { tip: "- 10 degrees is fine for storage" } },
+  { url: "/api/reviews", method: "POST", body: { gratuity: "- 2 stars, would not tip" } },
+  { url: "/api/order?tip=-%205%20off%20today" }, { url: "/api/order?gratuity=-free" },
+  { url: "/api/recipes", method: "POST", body: { tip: "-10 degrees is fine for storage" } },
+  { url: "/api/reviews", method: "POST", body: { gratuity: "-5 star service was promised" } },
+  { url: "/api/order?tip=-10%20degrees" },
 ];
+
+const RELEASED = JSON.parse(readFileSync(new URL("../conformance/released.json", import.meta.url), "utf8"));
+// every request of that set this version reports and the last release did not: listed one by one, each with its reason
+const NEW_REPORTS = new Map(JSON.parse(readFileSync(new URL("../conformance/new-reports.json", import.meta.url), "utf8"))
+  .flatMap(({ rule, requests }) => requests.map((r) => [JSON.stringify(r), rule])));
 
 function infoOf(r, i) { return { method: r.method ?? "GET", url: r.url, headers: r.headers ?? {}, body: r.body, ip: r.ip ?? `198.51.100.${(i % 250) + 1}` }; }
 const shape = (d) => ({ respond: d.respond ? { status: d.respond.status, text: d.respond.text, ...(d.respond.headers ? { headers: d.respond.headers } : {}) } : null, rule: d.rule });
@@ -142,6 +200,20 @@ async function requestCases() {
   for (const [id, f] of Object.entries(FIXTURES)) { for (const r of f.fire) add(`fixture:${id}:fire`, r); for (const r of f.safe) add(`fixture:${id}:safe`, r); }
   for (const r of ORDINARY) add("ordinary", r);
   for (const r of EDGE) add("edge", r);
+  // the answers of the last release (conformance/test/gen-released-answers.mjs): what it refused is still refused by the same rule,
+  // what it let through is never refused, and nothing is reported that it did not report, except conformance/new-reports.json
+  const listed = new Set(NEW_REPORTS.keys());
+  for (const c of RELEASED.cases) {
+    const { method, url, body } = c.request, key = JSON.stringify(body === undefined ? { method, url } : { method, url, body });
+    const rule = listed.delete(key) ? NEW_REPORTS.get(key) : c.rule;
+    for (const mode of ["observe", "block"]) {
+      const d = await newGuard({ mode, hints: false }).decide({ ...c.request, ip: "198.51.100.1" });
+      const status = d.respond ? d.respond.status : 200, want = mode === "block" ? c.status : 200;
+      if (status !== want || d.rule !== rule) throw new Error(`${mode}: ${RELEASED.release} answered ${want} (${c.rule}), now ${status} (${d.rule}): ${JSON.stringify(c.request).slice(0, 300)}`);
+    }
+    if (c.source !== "release") add(c.source, c.request);
+  }
+  if (listed.size) throw new Error(`conformance/new-reports.json lists a request that is not in the set: ${[...listed][0]}`);
   const out = [];
   for (let i = 0; i < reqs.length; i++) {
     const { source, r } = reqs[i];
@@ -211,6 +283,16 @@ async function sequenceCases() {
     }
     out.push({ id: s.id, note: s.note, options: s.options, steps });
   }
+  // one visitor sends every request the released version lets through, one after the other, with a low match limit:
+  // nothing is refused, nothing is counted, and the visitor's next page is 200
+  const ip = "198.51.100.200", options = { mode: "block", rateLimit: { matches: 2, perSeconds: 3600, holdSeconds: 60 } };
+  const g = newGuard({ ...options, hints: false, now: () => 0 }), steps = [];
+  for (const { request } of [...RELEASED.cases.filter((c) => c.status === 200), { request: { method: "GET", url: "/", headers: {} } }]) {
+    const expect = shape(await g.decide({ ...request, ip }));
+    if (expect.respond) throw new Error(`${RELEASED.release} let this request through, now it is answered ${expect.respond.status}: ${JSON.stringify(request).slice(0, 300)}`);
+    steps.push({ at: 0, request: { ...request, ip }, expect });
+  }
+  out.push({ id: "ordinary-never-counts", note: "every request the last release let through, from one visitor: never refused, never counted, never held", options, steps });
   return out;
 }
 

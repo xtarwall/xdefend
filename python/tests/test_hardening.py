@@ -6,6 +6,8 @@ import json
 import sys
 import threading
 
+import pytest
+
 from xdefend import create_decoy_guard, create_guard, match_rules, request_context
 from xdefend.adapters import PrefixedInput, _headers_from_asgi, parse_form
 from xdefend.guard import _clamp
@@ -312,3 +314,38 @@ def test_forked_child_gets_a_fresh_guard_lock_and_decoy_lock():
     out = json.loads(os.read(rd, 65536).decode() or "null")
     os.close(rd)
     assert status == 0 and out == [403, 404, 403], out  # the decoy toucher stays blocked (403) in the child too
+
+
+@pytest.mark.parametrize("soft", [True, 1, "yes", None])
+def test_own_rule_with_a_soft_that_is_not_callable_is_a_hard_rule(soft):
+    class Own(object):
+        id, family, title = "own.rule", "test", "always matches"
+
+        def test(self, c):
+            return True
+
+    rule = Own()
+    rule.soft = soft
+    for extra in ({}, {"views": [{"a": 1}, {"b": 2}]}):
+        g = create_guard(mode="block", hints=False, rules=[rule])
+        d = g.decide(dict({"method": "GET", "url": "/x", "headers": {}, "ip": "203.0.113.9"}, **extra))
+        assert d["rule"] == "own.rule" and d["respond"]["status"] == 403
+
+
+@pytest.mark.parametrize("mode,action", [("block", "blocked"), ("observe", "observed")])
+def test_unscanned_upload_is_the_only_report_when_a_report_only_rule_matches(mode, action):
+    got = []
+    g = create_guard(mode=mode, strict_uploads=True, hints=False, on_event=got.append)
+    d = g.decide({"method": "POST", "url": "/up?tip=-5", "headers": {}, "ip": "203.0.113.9", "unread": "unscanned"})
+    assert d["rule"] == "body.unscanned"
+    assert [(e["ruleId"], e["action"]) for e in got] == [("body.unscanned", action)]
+
+
+def test_the_hint_says_observed_for_a_report_only_match(monkeypatch):
+    from xdefend import guard as mod
+    said = []
+    monkeypatch.setattr(mod, "_hinted", False)
+    monkeypatch.setattr(mod, "_hint_once", lambda rule, action: said.append((rule, action)))
+    d = create_guard(mode="block").decide({"method": "POST", "url": "/comment", "headers": {}, "ip": "203.0.113.9", "body": {"body": "<script>x</script>"}})
+    assert d["respond"] is None
+    assert said == [("xss.stored-script", "observed")]

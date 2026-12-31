@@ -158,11 +158,12 @@ public class FeedsTests
             Assert.Equal(413, g2.Answer(ins).Status);
             Assert.Empty(e2);
         }
-        // body.unscanned: exactly one event, however often Answer / Reported run
+        // body.unscanned: exactly one event, however often Answer / Reported run, also when a report-only rule matches
         foreach (var mode in new[] { Mode.Observe, Mode.Block })
+        foreach (string url in new[] { "/up", "/up?tip=-5" })
         {
             var (g3, e3, _) = Guard(o => o.Mode(mode).StrictUploads(true));
-            using var ins = g3.Inspect(OpaqueUpload("/up", "203.0.113.9"));
+            using var ins = g3.Inspect(OpaqueUpload(url, "203.0.113.9"));
             Assert.Equal("unscanned", ins.Unread);
             g3.Answer(ins);
             g3.Reported(ins);

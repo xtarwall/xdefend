@@ -284,11 +284,14 @@ async fn a_duplicated_api_key_header_cannot_hide_a_denied_token() {
 
 #[tokio::test]
 async fn one_request_one_event_and_only_body_unscanned_among_body_rules() {
-    // strict unscanned alone: exactly one body.unscanned event
+    // strict unscanned: exactly one body.unscanned event, also when a report-only rule matches
     let (l, seen) = feed_layer(Mode::Block, true, Vec::new());
-    assert_eq!(call(&l, opaque_upload("/up")).await, 403);
-    let got: Vec<(String, Option<String>)> = seen.lock().unwrap().iter().map(|e| (e.kind.clone(), e.rule_id.clone())).collect();
-    assert_eq!(got, vec![("rule_match".to_string(), Some("body.unscanned".to_string()))]);
+    for path in ["/up", "/up?tip=-5"] {
+        seen.lock().unwrap().clear();
+        assert_eq!(call(&l, opaque_upload(path)).await, 403);
+        let got: Vec<(String, Option<String>)> = seen.lock().unwrap().iter().map(|e| (e.kind.clone(), e.rule_id.clone())).collect();
+        assert_eq!(got, vec![("rule_match".to_string(), Some("body.unscanned".to_string()))]);
+    }
     // a decoy touched with an unscanned upload: exactly one decoy_hit, no phantom body.unscanned
     seen.lock().unwrap().clear();
     assert_eq!(call(&l, opaque_upload("/admin-old")).await, 404);
@@ -307,7 +310,7 @@ async fn one_request_one_event_and_only_body_unscanned_among_body_rules() {
     assert!(seen.lock().unwrap().is_empty(), "body.uninspectable is not an event");
     // observe mode: the unscanned upload passes and is recorded once
     let (l, seen) = feed_layer(Mode::Observe, true, Vec::new());
-    assert_eq!(call(&l, opaque_upload("/up")).await, 200);
+    assert_eq!(call(&l, opaque_upload("/up?tip=-5")).await, 200);
     let got: Vec<(String, String)> = seen.lock().unwrap().iter().map(|e| (e.rule_id.clone().unwrap_or_default(), e.action.clone())).collect();
     assert_eq!(got, vec![("body.unscanned".to_string(), "observed".to_string())]);
 }

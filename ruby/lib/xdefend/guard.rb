@@ -206,7 +206,8 @@ module XDefend
     "response_tripwire" => :response_tripwire, "responseTripwire" => :response_tripwire, "contain" => :contain,
     "trap" => :trap, "reporter" => :reporter,
     "identity_list" => :identity_list, "identityList" => :identity_list, "quarantine" => :quarantine,
-    "quarantine_identity" => :quarantine_identity, "quarantineIdentity" => :quarantine_identity
+    "quarantine_identity" => :quarantine_identity, "quarantineIdentity" => :quarantine_identity,
+    "xss_stored_refuse_routes" => :xss_stored_refuse_routes, "xssStoredRefuseRoutes" => :xss_stored_refuse_routes
   }.freeze
   # deny-set membership is tested during the scan (XDefend.identity_hit), short-circuiting on the first hit, bounded by
   # this many EXAMINED values (guard.js IDENTITY_SCAN_CAP): an intentional DoS bound, a silent short-circuit, never
@@ -273,6 +274,14 @@ module XDefend
       @hints = o[:hints] != false
       off = Array(o[:disable]).map(&:to_s)
       @rule_list = (o[:rules] || Rules::RULES).reject { |r| off.include?(r.id) }
+      # xss.stored-script per-route opt-in (default none): request paths where a stored-script hit is refused in block mode
+      xrr = o[:xss_stored_refuse_routes]
+      unless xrr.nil?
+        unless xrr.is_a?(Array) && xrr.all? { |p| p.is_a?(String) && p.start_with?("/") }
+          raise ArgumentError, 'live guard: xss_stored_refuse_routes must be an array of request paths starting with "/"'
+        end
+        @xss_refuse_routes = xrr
+      end
       @uninspectable_on = !off.include?(UNINSPECTABLE_ID)
       @too_large_on = !off.include?(TOO_LARGE_ID)
       @encoding_on = !off.include?(ENCODING_ID)
@@ -382,6 +391,9 @@ module XDefend
       # AND the app's OWN mode :block (allow_block not false) AND the hook supplied
       tp = o[:trap]
       raise ArgumentError, "xdefend: trap must be a Hash" if !tp.nil? && !tp.is_a?(Hash)
+      # canonicalise the xss-stored-refuse routes with the SAME helper and case fold the slam gate uses
+      @slam_case = Contain.get(tp, "case_sensitive_paths") == true
+      @xss_refuse_routes_canon = @xss_refuse_routes&.each_with_object({}) { |p, h| h[Slam.canon_path(p, @slam_case)] = true }
       Contain::HOOKS.each do |h|
         v = Contain.get(tp, h)
         raise ArgumentError, "xdefend: trap.#{h} must be callable" if !v.nil? && !v.respond_to?(:call)
@@ -577,20 +589,33 @@ module XDefend
       r = nil
       forced = false
       begin
-        unless forced_rules.empty?
-          r = match_info(info, ib, forced_rules)
-          forced = !r.nil?
+        # a REPORT-only match in a slam / rising (forced) pass is ignored: the full pass finds it again, and any hard rule
+        # there wins. Only a HARD forced match sets forced.
+        report_only = false
+        m = forced_rules.empty? ? nil : match_info(info, ib, forced_rules)
+        if m && !m[1]
+          r = m[0]
+          forced = true
         end
         # RISING block rules (W13U-x5): tried first, as a slammed rule is, so an earlier rule's observe-only match never
         # hides them; they block in observe mode too (an org's allow-block choice), never with allow_block false
         if r.nil? && !blocking && (rb = rising_block_ids(rst))
           rr = @rule_list.select { |x| rb[x.id] }
           unless rr.empty?
-            r = match_info(info, ib, rr)
-            forced = !r.nil?
+            m = match_info(info, ib, rr)
+            if m && !m[1]
+              r = m[0]
+              forced = true
+            end
           end
         end
-        r ||= match_info(info, ib, rules)
+        if r.nil?
+          m = match_info(info, ib, rules)
+          if m
+            r = m[0]
+            report_only = m[1]
+          end
+        end
       rescue Rules::TIMEOUT_ERROR => e
         on_error(e)
         # a slammed rule covers this request: a timeout (in ANY rule) fails CLOSED (REVIEW-XD-PR97 LOW 1)
@@ -599,6 +624,8 @@ module XDefend
         forced = forced_body && !r.nil?
       end
       ur = ib ? unread_rule(info) : nil
+      # the body itself is answered below: that is the decision, not the report-only match
+      r, report_only = nil, false if report_only && (body_cut || ur)
       if r.nil? && ur
         r = ur
         forced = forced_body # a slammed body-reading rule refuses it in observe mode too
@@ -611,8 +638,8 @@ module XDefend
       end
       return { "respond" => nil, "rule" => nil } if r.nil?
       # an observe-only match of another rule never skips the body refusal a slammed body-reading rule forces
-      body_refused = forced_body && !forced && !r.equal?(ur) && (!ur.nil? || body_cut)
-      action = blocking || forced ? "blocked" : "observed"
+      body_refused = !report_only && forced_body && !forced && !r.equal?(ur) && (!ur.nil? || body_cut)
+      action = (blocking || forced) && !report_only ? "blocked" : "observed"
       XDefend.hint_once(r.id, action) if @hints && @reporter.nil? && !XDefend.hinted
       # on_event (built lazily): a rule match. Among the synthetic body.* rules ONLY body.unscanned reaches on_event
       # (body.too-large / body.encoding / body.uninspectable do not), as in guard.js and every port. The reporter gets
@@ -631,6 +658,7 @@ module XDefend
         refusal = ur && (body_refused || r.equal?(ur)) ? UNREAD_RESPONSES[ur.id] : nil
         return { "respond" => (refusal || R["blocked"]).dup, "rule" => r.id }
       end
+      return { "respond" => nil, "rule" => r.id } if report_only
       return { "respond" => nil, "rule" => r.id } unless blocking
       return { "respond" => UNREAD_RESPONSES[r.id].dup, "rule" => r.id } if UNREAD_RESPONSES.key?(r.id)
       begin
@@ -815,24 +843,49 @@ module XDefend
       end
     end
 
+    def xss_route?(path)
+      !@xss_refuse_routes_canon.nil? && @xss_refuse_routes_canon.key?(Slam.canon_path(path, @slam_case))
+    end
+
+    def ctx_for(one, ib, whole = false)
+      c = Rules.request_context(one, inspect_body: ib, max_body: @max_body, whole: whole)
+      c.xss_refuse_route = xss_route?(c.path)
+      c
+    end
+
+    # returns [rule, report_only?] (or nil). report_only? is whether the match is REPORT-only in the
+    # context it matched on. The per-request context stays LOCAL (never an instance field: the guard is shared across
+    # threads; a field would race one request's verdict onto another's).
     def match_info(info, ib, rules = @rule_list)
       views = ib ? info["views"] : nil
       urls = [info["url"]] + Array(info["alt_urls"])
+      # the first HARD match decides; a report-only one never ends the scan: a later view (a different decoding of the same
+      # body) or a later alt_url may match a hard rule. Judged on its own context, at match time.
+      soft = nil
       urls.each_with_index do |url, n|
         one = info.merge("url" => url)
         if n.zero? && views.is_a?(Array) && !views.empty?
           # each view runs through the rules whole and on its own, never joined to another and cut
           views.each do |v|
-            r = Rules.match_rules(Rules.request_context(one.merge("body" => v), inspect_body: true, max_body: @max_body, whole: true), rules)
-            return r if r
+            c = ctx_for(one.merge("body" => v), true, true)
+            r = Rules.match_rules(c, rules)
+            next unless r
+            s = Rules.soft?(r, c)
+            return [r, false] unless s
+            soft ||= [r, true]
           end
         else
           one = one.merge("body" => nil) if n > 0
-          r = Rules.match_rules(Rules.request_context(one, inspect_body: ib, max_body: @max_body), rules)
-          return r if r
+          c = ctx_for(one, ib)
+          r = Rules.match_rules(c, rules)
+          if r
+            s = Rules.soft?(r, c)
+            return [r, false] unless s
+            soft ||= [r, true]
+          end
         end
       end
-      nil
+      soft
     end
 
     def blocked_locked?(ip)
