@@ -2,7 +2,10 @@
 
 ## Reporting a vulnerability in @xtarwall/xdefend
 Found a security issue in the guard itself (a bypass of a rule, a way to make the guard block an innocent source, a
-way to break the request it sits in, or anything that leaves your app that should not)? Please report it privately:
+way to break the request it sits in, or anything that leaves your app that should not)? Please report it privately, in one
+of two ways:
+- Write to **security@xtarwall.com**. Say which version and language, and how to see it. Please send no real user data and
+  no working secret.
 - Open a GitHub security advisory on this repository (Security, then "Report a vulnerability").
 
 Please do not open a public issue for an unpatched vulnerability. We aim to acknowledge a report within a few

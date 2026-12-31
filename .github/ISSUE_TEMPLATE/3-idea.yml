@@ -1,0 +1,21 @@
+name: Idea
+description: A new rule, a framework, or something that would make your work easier.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What do you want to do that is hard or not possible today?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could it work?
+      description: For a rule, show a request that should match and a similar one from an ordinary user that should not.
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Would you like to build it?
+      options:
+        - label: Yes, I would like to write this myself

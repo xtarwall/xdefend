@@ -1,0 +1,28 @@
+name: Something does not work
+description: The guard, the front door or the GitHub Action behaves differently from the README.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thank you. Please leave out secrets, customer names and private code. A security problem in XDefend, or a way around a rule, goes to [SECURITY.md](https://github.com/xtarwall/xdefend/blob/main/SECURITY.md), not here.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we see it ourselves?
+      description: The smallest server that shows it, or the command you ran and its output.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version, language and system
+      description: The XDefend version, the language and framework with their versions, and your operating system.
+      placeholder: XDefend 0.1.15, Python 3.13 with FastAPI, Ubuntu 24.04
+    validations:
+      required: true
