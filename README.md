@@ -1,7 +1,7 @@
-<h1 align="center">XDefend: stop known attacks inside your own app, before your code runs</h1>
+<h1 align="center">XDefend: open-source defense for everything you run</h1>
 
 <p align="center">
-  An attack request gets a <code>403</code> before your handler runs. Everyone else gets their page, microseconds later.<br>
+  It stops known attacks inside your own app, before your code runs. Everyone else gets their page, microseconds later.<br>
   13 rules for what no ordinary user sends. No network code in the guard: nothing leaves your process.<br>
   Free and open source for 8 languages, or in front of any server. Watch first in observe mode, block when you choose.
 </p>
