@@ -1,0 +1,43 @@
+name: An ordinary request was matched, or the languages disagree
+description: XDefend reported or blocked a request that is fine, or two languages answer the same request differently.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Found an attack that XDefend lets through? Thank you, but please not here. Tell us privately as [SECURITY.md](https://github.com/xtarwall/xdefend/blob/main/SECURITY.md) says, so we can fix it before others use it.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Which one?
+      options:
+        - An ordinary request was reported
+        - An ordinary request was blocked
+        - Two languages give different answers
+    validations:
+      required: true
+  - type: textarea
+    id: request
+    attributes:
+      label: The request
+      description: Method, URL, and the header or body part that matters. Change names and values, leave out cookies, keys and personal data.
+      placeholder: GET /search?q=sleep+tracker
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: rule
+    attributes:
+      label: The rule that matched
+      description: The rule id in the report, if you have it.
+      placeholder: sqli.time-delay
+  - type: input
+    id: version
+    attributes:
+      label: Version and language
+      placeholder: XDefend 0.1.15, JavaScript with Express
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why is this request fine in your app?

@@ -16,6 +16,7 @@
   <a href="#express--connect">Quick start</a> ·
   <a href="#what-it-checks">How it works</a> ·
   <a href="#use-it-in-ci-github-action">GitHub Action</a> ·
+  <a href="#contribute">Contribute</a> ·
   <a href="https://xtarwall.com/">xtarwall.com</a>
 </p>
 
@@ -414,6 +415,25 @@ One thing is printed. The first time a process records a rule match (observe) or
 guard logs **one** line through `console.info`: what happened, and what XShield from xtarwall.com adds. Once per process
 (a Worker: once per isolate), never per request and never with a reporter; the line holds the rule id and the mode
 only, never request data. `hints: false` turns it off.
+
+## Contribute
+
+XDefend runs in eight languages and in front of many kinds of servers. Nobody knows them all, so your help is very welcome,
+also if this is your first open source pull request. What helps most:
+
+- **Tell us about an ordinary request that was matched.** One request is enough:
+  [report it](https://github.com/xtarwall/xdefend/issues/new?template=2-finding.yml). An attack that gets through goes to
+  [SECURITY.md](SECURITY.md), privately.
+- **Try it in your framework** and send the example, or tell us where the words here were not clear.
+- **Fix something small** in the language you know. Start with a
+  [good first issue](https://github.com/xtarwall/xdefend/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22)
+  or any [open issue](https://github.com/xtarwall/xdefend/issues).
+
+[CONTRIBUTING.md](CONTRIBUTING.md) takes you from clone to a green test in four commands and shows how a rule is made.
+[docs/CODE_MAP.md](docs/CODE_MAP.md) says what is where. There is no agreement to sign: contributions are under Apache-2.0,
+like the project. We look at new pull requests within a few days.
+
+Thank you to [everyone who has contributed](https://github.com/xtarwall/xdefend/graphs/contributors).
 
 ## Open agent-defence spec (AVAD 0.2) level 1
 

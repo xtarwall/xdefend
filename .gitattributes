@@ -1,0 +1,2 @@
+# Every text file is checked out with LF on every system, so the tests that compare files byte for byte also pass on Windows.
+* text=auto eol=lf
