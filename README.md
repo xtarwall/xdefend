@@ -1,7 +1,9 @@
-<h1 align="center">XDefend: open-source guard that catches attacks inside your own app, with no network code</h1>
+<h1 align="center">XDefend: stop known attacks inside your own app, before your code runs</h1>
 
 <p align="center">
-  Observe by default, block when you choose. No dependencies, and on its own nothing leaves your process.
+  An attack request gets a <code>403</code> before your handler runs. Everyone else gets their page, microseconds later.<br>
+  13 rules for what no ordinary user sends. No network code in the guard: nothing leaves your process.<br>
+  Free and open source for 8 languages, or in front of any server. Watch first in observe mode, block when you choose.
 </p>
 
 <p align="center">
@@ -12,6 +14,7 @@
 </p>
 
 <p align="center">
+  <a href="#your-first-blocked-attack-in-under-a-minute">First result</a> ·
   <a href="#install">Install</a> ·
   <a href="#express--connect">Quick start</a> ·
   <a href="#what-it-checks">How it works</a> ·
@@ -19,6 +22,17 @@
   <a href="#contribute">Contribute</a> ·
   <a href="https://xtarwall.com/">xtarwall.com</a>
 </p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="docs/assets/hero-phone-dark.svg">
+    <source media="(max-width: 600px)" srcset="docs/assets/hero-phone-light.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg">
+    <img src="docs/assets/hero-light.svg" width="880" alt="Twelve real requests through XDefend in block mode. Seven ordinary requests pass to the app with 200. Five attacks are answered 403 before the app sees them: a secret file probe, a SQL union select, a cloud metadata address, a path traversal and an unsigned token, each with the rule that matched.">
+  </picture>
+</p>
+
+<p align="center"><sub>Real answers of XDefend 0.1.15 (<code>xdefend-front</code> in block mode) in front of the stand-in app in this repository (<code>examples/front/app.py</code>). The status codes and the rule ids are what it returned and logged.</sub></p>
 
 **XDefend (`@xtarwall/xdefend`) is a free, open-source guard that checks every request inside your own app. The library you import has no network code, and the package has no dependencies.**
 It matches each request against a short list of known attack signatures **inside that same request**. In observe mode,
@@ -30,108 +44,103 @@ Ready-made for Express-style middleware (`guard.express()`: Express, Connect, pl
 accepts `(req, res, next)` middleware) and for fetch handlers (`guard.worker()`: Cloudflare Workers). Any other server
 calls `guard.decide()` itself: see [Any other framework](#any-other-framework). Node 20 or later.
 
-Plain JavaScript, no dependencies, and **no network code**: four source files (`guard.js`, `rules.js`, `client.js` and
-the pure formatters in `feeds.js`) plus a re-exporting `index.js`, none of which can open a connection. This is the
+The same guard is published for Python, Go, Java / Kotlin, PHP, Ruby, .NET and Rust, each on its own registry: see [Install](#install). It can also stand in front of any server, with no change to the app: see [Protect any server](#protect-any-server-front-door-mode).
+
+Plain JavaScript, no dependencies and **no network code**: seven source files (`guard.js`, `rules.js`, `client.js`,
+the pure formatters in `feeds.js`, `identity.js`, `avad.js` and `identity-list.js`) plus a re-exporting `index.js`, none of which can open a connection. This is the
 exact code that runs in your process: read it before you install it.
+
+## Your first blocked attack in under a minute
+
+No change to your app. Put XDefend in front of any server that listens on port 8000 (Node 20 or newer is needed):
+
+```sh
+PORT=8080 XDEFEND_UPSTREAM=http://127.0.0.1:8000 XDEFEND_MODE=block npx -p @xtarwall/xdefend xdefend-front
+```
+
+Then ask for a secret file, as a scanner would:
+
+```sh
+curl -i http://127.0.0.1:8080/.env
+```
+
+What you see is the answer, and one line in the log of XDefend:
+
+```text
+HTTP/1.1 403 Forbidden
+
+{"t":"2026-12-31T18:59:44.651Z","xdefend":"blocked","rule":"probe.secret-file","status":403,"method":"GET","path":"/.env","ip":"127.0.0.1"}
+```
+
+Every ordinary request still reaches your app. Leave out `XDEFEND_MODE=block` and nothing is blocked: a match is only
+written to the log. To run the guard inside your app instead, which sees more: [Express / Connect](#express--connect) and
+the [other languages](#install).
+
+## What you get
+
+<table>
+<tr>
+<td width="50%" valign="top"><img src="docs/assets/icon-shield.svg" width="36" height="36" alt=""><br><b>Attacks stop before your code</b><br>In block mode a request that matches a rule is answered <code>403</code> in that same request. Your handler never runs.</td>
+<td width="50%" valign="top"><img src="docs/assets/icon-eye.svg" width="36" height="36" alt=""><br><b>Safe to switch on</b><br>Observe mode is the default: a rule match is recorded and the request goes through untouched. The guard fails open: an error inside it lets the request through.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/assets/icon-nonet.svg" width="36" height="36" alt=""><br><b>Nothing leaves your process</b><br>The library you import has no network code, and a test in this repository checks that. Reporting to a console is a separate package that you can leave out.</td>
+<td width="50%" valign="top"><img src="docs/assets/icon-bolt.svg" width="36" height="36" alt=""><br><b>Microseconds, measured</b><br>A median of 5.0 µs added to a request in JavaScript and 3.1 µs in Rust, on one core of an Apple M5 (27 Dec 2026). All eight runtimes, every percentile and the method: <a href="docs/LATENCY.md">docs/LATENCY.md</a>.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/assets/icon-key.svg" width="36" height="36" alt=""><br><b>Traps for intruders</b><br>Decoy routes, canary keys and honey records. An ordinary user has no reason to touch them, so a touch is a clear signal. In block mode the source is blocked.</td>
+<td width="50%" valign="top"><img src="docs/assets/icon-stack.svg" width="36" height="36" alt=""><br><b>Your language, your server</b><br>JavaScript / TypeScript, Python, Go, Java / Kotlin, PHP, Ruby, .NET and Rust, each from its own registry. Or <a href="#protect-any-server-front-door-mode">in front of any server</a>, tested with nginx, Traefik, Caddy and Envoy.</td>
+</tr>
+</table>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="docs/assets/proof-phone-dark.svg">
+    <source media="(max-width: 600px)" srcset="docs/assets/proof-phone-light.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/proof-dark.svg">
+    <img src="docs/assets/proof-light.svg" width="880" alt="XDefend in numbers: 13 rules, 1 of them reports only by default; 8 languages, each on its own registry; 9 package registries, versions checked on 1 Jan 2027; 0 dependencies in the npm package; 5.0 microseconds per request at the median in JavaScript on an Apple M5; 348 tests all green on 1 Jan 2027. The same numbers are in the table below.">
+  </picture>
+</p>
+
+<details>
+<summary>The numbers as text, and how to check each one yourself</summary>
+<br>
+
+| Number | What it counts | Check it yourself |
+|---|---|---|
+| **13** | rules. One of them, `xss.stored-script`, reports only by default | the table in [What it checks](#what-it-checks), or count `rules/rules.json` |
+| **8** | languages: JavaScript / TypeScript, Python, Go, Java / Kotlin, PHP, Ruby, .NET and Rust | the table in [Install](#install) |
+| **9** | package registries: npm, JSR, PyPI, Go modules, Maven Central, Packagist, RubyGems, NuGet and crates.io. Each one answered with a published version on 1 Jan 2027 | [Official sources](#official-sources) |
+| **0** | dependencies of the npm package `@xtarwall/xdefend` | `npm view @xtarwall/xdefend dependencies` prints nothing |
+| **5.0 µs** | added to one request at the median in JavaScript (p99: 99.9 µs), on one core of an Apple M5, 27 Dec 2026. The other runtimes: 3.1 µs (Rust) to 32.7 µs (Java / Kotlin, on a slower machine) | `node bench/latency/js.mjs`, and [docs/LATENCY.md](docs/LATENCY.md) |
+| **348** | tests in `npm test`, all green on 1 Jan 2027 | `npm test` |
+
+The rules are a best-effort layer for known shapes of attack, not a promise that nothing gets through:
+[what it checks, and its limits](#what-it-checks).
+
+</details>
+
+### How it works
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="docs/assets/how-phone-dark.svg">
+    <source media="(max-width: 600px)" srcset="docs/assets/how-phone-light.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/how-dark.svg">
+    <img src="docs/assets/how-light.svg" width="880" alt="How XDefend works in four steps. 1 A request arrives: it reaches the guard first, inside your own process, with no extra hop and no network call. 2 13 rules read it: each rule looks for something an ordinary user never sends. 3 Clean: it passes, your handler runs as always and the check adds microseconds. 4 Match: you decide. Observe mode records it and lets it pass. Block mode answers 403 before your code runs.">
+  </picture>
+</p>
+
+The rules one by one: [What it checks](#what-it-checks). The two modes: [Observe and block](#observe-and-block).
 
 | At a glance | |
 |---|---|
 | **What it is** | An in-app request guard. Each request is checked against a short list of known attack signatures inside that same request: observe mode (the default) records a match, block mode answers it `403` before your handler runs. Decoy routes, canary keys and honey records come with it. |
-| **Where it runs** | Inside your own server, on any framework and any host: JavaScript and TypeScript (tested on Node 20+ and Cloudflare Workers), and Python, Go, Java / Kotlin, PHP, Ruby, .NET and Rust, each from its own package registry (see [Install](#install)). Or in front of any server in any language, with no change to the app: as a small reverse proxy, or as a check the proxy you already run asks before it forwards (tested with nginx, Traefik, Caddy and Envoy). See [Protect any server](#protect-any-server-front-door-mode). |
+| **Where it runs** | Inside your own server: JavaScript and TypeScript (tested on Node 20+ and Cloudflare Workers), and Python, Go, Java / Kotlin, PHP, Ruby, .NET and Rust, each from its own package registry (see [Install](#install)). Or in front of any server in any language, with no change to the app: as a small reverse proxy, or as a check the proxy you already run asks before it forwards (tested with nginx, Traefik, Caddy and Envoy). See [Protect any server](#protect-any-server-front-door-mode). |
 | **What leaves your app** | Nothing: the library you import has no network code (the optional `xdefend-front` command is a proxy you run separately). Reporting to a console is a separate, optional plug-in you pass in. Details: [What leaves your app](#what-leaves-your-app). |
 | **Licence** | Apache-2.0 |
 | **Cost** | Free |
 | **Check a signed record** | [`verify/`](verify/README.md): a zero-dependency Node verifier for Xtarwall ledger exports (hash chain, Ed25519 signatures, checkpoints) and evidence trace packs, so the record can be checked without trusting us. Not part of the npm package. |
-
-## Use it in CI (GitHub Action)
-
-**XDefend check by Xtarwall** reads your checked-out repo and says, in the job summary, whether XDefend is installed,
-whether a guard is wired into your server, the mode it starts in and whether decoys are set. It is static and offline:
-it reads files only, runs nothing from your repo, installs nothing, has no network code and needs no token or secret.
-
-It reads these languages today:
-
-- **JavaScript and TypeScript:** installed, wired, mode, decoys, console (as before).
-- **Python, Go, Java and Kotlin:** installed (a manifest names the package: `pyproject.toml`, `requirements*.txt`, `Pipfile`
-  or `setup.cfg` for `xdefend`; `go.mod` for `github.com/xtarwall/xdefend/go`; `pom.xml` or `build.gradle(.kts)` for
-  `com.xtarwall:xdefend`; dev, test, optional and extra lists, Maven `dependencyManagement` and plugin dependencies do
-  not count as a production install), wired (`guard.asgi(...)` / `guard.wsgi(...)` on the same `create_guard(...)`
-  name in the same or an inner scope, or `xdefend.django.XDefendMiddleware` in the file's one top-level
-  `MIDDLEWARE = [...]`; `g.Middleware` or `g.Check` on an `xdefend.New(...)` guard in the same function, or a
-  package-level one; an `XDefendFilter` that the same file registers: `FilterRegistrationBean`, `addFilter`, a Spring
-  `@Bean` that returns it, `@WebFilter` on a subclass, or a `web.xml` `<filter>` with a `<filter-mapping>`) and the
-  mode, read from a literal option only (Django: the top-level keys of one `XDEFEND = {...}`). Wiring is read one file
-  at a time: a guard made in one file and mounted in another, a name assigned twice, a filter that is only
-  constructed, or `MIDDLEWARE +=` / `.append` / under `if` is reported as `unclear`, never as `yes`. A `yes` is a
-  static match in the source, not proof that the code runs.
-- **Every language counts.** In a repo with more than one language, `wired` is `yes` only when every language found
-  (a guard, any install line, dev, optional and conditional ones included, or a copied-in `guard.js`) is wired; a wired JavaScript service never stands in for
-  an unwired Python service or a manifest-only Rust crate. The summary then adds a per-language table.
-- **PHP, Ruby, .NET and Rust:** the install line only (`xtarwall/xdefend` in `composer.json`, gem `xdefend` in a
-  `Gemfile` or `.gemspec`, `Xtarwall.XDefend` in a `.csproj`, crate `xdefend` in `Cargo.toml`). The wiring is **not
-  checked yet** for these: `wired` is `unclear` (never `yes`, never `no`) and `require: wired` or `block` does not pass.
-  Use `require: installed` for them.
-
-For the languages other than JavaScript, decoys are read only as "a decoys option is passed" (or not), and
-`vendor/`, `.venv/`, `venv/`, `target/`, `bin/`, `obj/` and `testdata/` are never read (JavaScript there is read as
-before).
-
-```yaml
-name: XDefend check
-on: [push, pull_request]
-permissions:
-  contents: read
-jobs:
-  xdefend:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: xtarwall/xdefend@v1
-        with:
-          require: wired      # none (default: report only) | installed | wired | block
-```
-
-| Input | Default | Meaning |
-|---|---|---|
-| `path` | `.` | the folder to check, inside the workspace (one package of a monorepo, for example) |
-| `require` | `none` | when to fail the job: `none` only reports and warns; `installed` needs `@xtarwall/xdefend`; `wired` also needs a guard mounted in your server; `block` also needs every live guard it finds to read as `mode: "block"` |
-| `ignore` | (none) | more folders or files to skip, relative to `path`, one per line or comma-separated (for example a generated file over 1 MB) |
-| `tips` | `true` | `false` hides the short closing block on what XShield and XDefeat from xtarwall.com add to the result |
-
-| Output | Values |
-|---|---|
-| `installed` | `yes`, `dev` (devDependencies only), `vendored` (a copied-in `guard.js`), `no` |
-| `wired` | `yes`, `unclear` (a guard is created but no mount was found), `no` |
-| `mode` | `block`, `observe`, `mixed`, `unknown` (could not be read), `none` (no live guard) |
-| `decoys` | `yes`, `unknown`, `no` |
-| `result` | `pass` or `fail` against `require` |
-| `partial` | `yes` when a limit stopped the scan early (then `result` is `fail` for any `require` but `none`), else `no` |
-
-What it reads, and its limits:
-
-- **Installed:** `@xtarwall/xdefend` in any `package.json` outside `node_modules` (every dependency field, npm aliases
-  too), a `deno.json` import, or a copied-in `guard.js`.
-- **Wired in:** `createLiveGuard` / `createDecoyGuard` (renamed or namespaced imports too) whose guard is mounted with
-  `guard.express()` (in `app.use` or a `node:http` handler) or `guard.worker(handler)` (a Worker's `fetch`), in the file
-  that makes the guard or in a file that imports it from there by a relative path. A decoy guard passed to a mounted
-  live guard counts as mounted. `guard.decide()` is not counted as a mount: a text reader cannot tell whether it runs
-  on every request, so a guard used only through it comes out as `unclear`.
-- **Mode:** read only from a literal options object, or from a `const` holding one that is declared once, not exported
-  and used nowhere else in the file. No `mode` is observe (the default); `allowBlock: false` is observe in effect. A
-  mode or `allowBlock` from an environment variable, a variable, a spread, a computed key or a getter is reported as
-  **could not read**, never guessed, and never meets `require: block`. Every live guard found counts, mounted or not
-  (one may be mounted in a way this check cannot follow). With a `reporter`, the local mode is only the starting mode:
-  a verified console answer can switch it.
-- **Not read:** `node_modules`, `.git`, build output, symlinks, and tests, fixtures and examples (folders named `test`,
-  `tests`, `__tests__`, `__mocks__`, `fixtures`, `__fixtures__`, `spec`, `e2e`, `examples` or `example` below `path`,
-  and `*.test.*` / `*.spec.*` files): a guard there is not your server's.
-- **Limits, for speed on any pull request:** source files over 1 MB are not parsed (one that mentions the guard makes
-  the mode **could not read**; split it or add it to `ignore`), and the scan stops at 20,000 files, 500,000 folder
-  entries, 256 MB read or 60 seconds. A scan stopped by a limit is **partial**: the summary says so and it never meets
-  a `require` level. For a very large monorepo, point `path` at the package that runs the server.
-- It is a text reader, not a JavaScript engine: it catches mistakes, not code written to fool it (a guard behind dead
-  code, for example). What it cannot follow comes out as `unclear` or **could not read**, never as `yes`.
-- The action's code is in `action/`. It is not part of the npm or JSR package.
 
 ## Design choices
 
@@ -237,7 +246,7 @@ built for every request: about 170 µs at p50 with opcache. Method, every percen
 
 ## Bounded tables
 
-Everything is in memory, per process, and bounded:
+Everything is in memory, per process and bounded:
 
 - **Block table** (decoy touchers, pulled sources): at most `maxSources` (50,000) blocks. When full, the block that
   expires soonest makes room, found through an expiry-ordered heap in O(log n); a block that would outlast none of the
@@ -407,7 +416,7 @@ guard.local;                                        // true
 ```
 
 Rule matching, observe and block, the `403` and `429` answers, the local block and rate-limit tables and decoys you
-pass in all work as with a console. Nothing leaves the process: no events, no pull, and the guard never calls
+pass in all work as with a console. Nothing leaves the process: no events, no pull and the guard never calls
 `decoys.report` (a decoy touch is still answered `404`/`401` and the toucher blocked locally in block mode). The mode
 is your local `mode` option alone; nothing outside your process can change it.
 
@@ -415,6 +424,47 @@ One thing is printed. The first time a process records a rule match (observe) or
 guard logs **one** line through `console.info`: what happened, and what XShield from xtarwall.com adds. Once per process
 (a Worker: once per isolate), never per request and never with a reporter; the line holds the rule id and the mode
 only, never request data. `hints: false` turns it off.
+
+## Use it in CI (GitHub Action)
+
+**XDefend check by Xtarwall** reads your checked-out repo and says, in the job summary, whether XDefend is installed,
+whether a guard is wired into your server, the mode it starts in and whether decoys are set. It is static and offline:
+it reads files only, runs nothing from your repo, installs nothing, has no network code and needs no token or secret.
+
+In JavaScript and TypeScript, Python, Go, Java and Kotlin it reads whether XDefend is installed and wired and in which
+mode. In PHP, Ruby, .NET and Rust it reads the install line only. What it reads in each language, and its limits:
+**[docs/ACTION.md](docs/ACTION.md)**.
+
+```yaml
+name: XDefend check
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  xdefend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: xtarwall/xdefend@v1
+        with:
+          require: wired      # none (default: report only) | installed | wired | block
+```
+
+| Input | Default | Meaning |
+|---|---|---|
+| `path` | `.` | the folder to check, inside the workspace (one package of a monorepo, for example) |
+| `require` | `none` | when to fail the job: `none` only reports and warns; `installed` needs `@xtarwall/xdefend`; `wired` also needs a guard mounted in your server; `block` also needs every live guard it finds to read as `mode: "block"` |
+| `ignore` | (none) | more folders or files to skip, relative to `path`, one per line or comma-separated (for example a generated file over 1 MB) |
+| `tips` | `true` | `false` hides the short closing block on what XShield and XDefeat from xtarwall.com add to the result |
+
+| Output | Values |
+|---|---|
+| `installed` | `yes`, `dev` (devDependencies only), `vendored` (a copied-in `guard.js`), `no` |
+| `wired` | `yes`, `unclear` (a guard is created but no mount was found), `no` |
+| `mode` | `block`, `observe`, `mixed`, `unknown` (could not be read), `none` (no live guard) |
+| `decoys` | `yes`, `unknown`, `no` |
+| `result` | `pass` or `fail` against `require` |
+| `partial` | `yes` when a limit stopped the scan early (then `result` is `fail` for any `require` but `none`), else `no` |
 
 ## Contribute
 
@@ -433,7 +483,13 @@ also if this is your first open source pull request. What helps most:
 [docs/CODE_MAP.md](docs/CODE_MAP.md) says what is where. There is no agreement to sign: contributions are under Apache-2.0,
 like the project. We look at new pull requests within a few days.
 
+### Thank you
+
 Thank you to [everyone who has contributed](https://github.com/xtarwall/xdefend/graphs/contributors).
+
+No pull request from outside the team has been merged here yet, so the first place on this page is open. Send one, and
+your name and picture stand here with what you fixed, as they do in the
+[XWatch README](https://github.com/xtarwall/xwatch#thank-you).
 
 ## Open agent-defence spec (AVAD 0.2) level 1
 
@@ -549,14 +605,14 @@ honour a stolen token until your app revokes it.
 
 ## Feeds: SIEM, SOAR and identity providers
 
-To forward XDefend's live events to a SIEM (Splunk, Microsoft Sentinel, Elastic), a SOAR, or an identity provider,
+To forward XDefend's live events to a SIEM (Splunk, Microsoft Sentinel, Elastic), a SOAR or an identity provider,
 wire the guard's local **`onEvent`** callback to **your own app's network client**. The guard still has no network code:
 it only hands you the event; your app sends it.
 
-`onEvent` is called once for each security-relevant event the guard already produces — a rule match (observe or block),
-a decoy / canary hit, a slam block — in local-only mode **and** with a console reporter. It gets the same minimal,
+`onEvent` is called once for each security-relevant event the guard already produces (a rule match (observe or block),
+a decoy / canary hit, a slam block) in local-only mode **and** with a console reporter. It gets the same minimal,
 PII-light fields the console reporter gets: `{ type, action, ruleId, ref, method, path, ip, asn, country, userAgent,
-timestamp }` — the `path` carries **no query string**, and there is never a request body. It is fire-and-forget (never
+timestamp }`: the `path` carries **no query string**, and there is never a request body. It is fire-and-forget (never
 in the request path; a Worker's `waitUntil` keeps it alive), and a throw or rejection in it reaches `onError`, never the
 request. Default: no `onEvent` ⇒ nothing happens.
 
@@ -575,8 +631,8 @@ const guard = createLiveGuard({
 });
 ```
 
-A copy-and-adapt recipe — a bounded, batched queue wired to a SIEM webhook, Splunk HEC, Microsoft Sentinel, a SOAR and
-an identity-provider webhook — is in [`examples/feeds/`](examples/feeds/). Because the sending is yours, the guard's
+A copy-and-adapt recipe (a bounded, batched queue wired to a SIEM webhook, Splunk HEC, Microsoft Sentinel, a SOAR and
+an identity-provider webhook) is in [`examples/feeds/`](examples/feeds/). Because the sending is yours, the guard's
 promise holds: no dependencies, no network code.
 
 ## Python
@@ -627,7 +683,7 @@ if d["respond"]:   # {"status": 403, "text": "Forbidden"}, or 429 with a "retry-
 Options mirror the JavaScript ones in snake_case: `mode`, `allow_block`, `disable`, `decoys`, `block_seconds`,
 `rate_limit` (`{"matches", "per_seconds", "hold_seconds"}` or `False`), `inspect_body`, `max_body`, `max_read`, `proxy_hops`,
 `ip_of`, `max_sources`, `hints` (the same one line on first match; `hints=False` turns it off), `now` (milliseconds) and
-`on_error`. Tests: `python -m pytest` in `python/` (the conformance suite, the adapters with in-process apps, and a check
+`on_error`. Tests: `python -m pytest` in `python/` (the conformance suite, the adapters with in-process apps and a check
 that the package imports no network module).
 
 ## Go
@@ -694,15 +750,15 @@ if d.Respond != nil { // {403 Forbidden}, or 429 with a retry-after header
 Options mirror the JavaScript ones: `Mode`, `AllowBlock`, `Disable`, `Decoys`, `BlockSeconds`, `RateLimit`
 (`&xdefend.RateLimit{Matches, PerSeconds, HoldSeconds}` or `{Off: true}`), `InspectBody`, `MaxBody`, `MaxRead`,
 `ProxyHops`, `IPOf`, `MaxSources`, `Hints` (the same one line on first match; `Hints: xdefend.Bool(false)` turns it
-off), `Now` (milliseconds), `OnError`, and the two opt-in features below: `OnEvent` (the local feed sink) and
+off), `Now` (milliseconds), `OnError` and the two opt-in features below: `OnEvent` (the local feed sink) and
 `IdentityOf` / `DenyList` / `IdentityTimeoutMs` (the identity deny-list). Unset means the JavaScript default
 (`xdefend.Bool` and `xdefend.Num` set the optional ones). A guard is safe to share between goroutines. Tests:
 `go test -race ./...` in `go/` (the conformance suite, the feed and identity ports, the middleware with `httptest`, and
 a check that the package holds no network code).
 
 **Feeds (opt-in): one local `OnEvent`, your own ship.** Set `OnEvent func(xdefend.Event)` and the guard calls it once
-for each security-relevant event it already produces — a rule match (observe or block), a decoy hit, a `body.unscanned`
-refusal — with the same minimal, PII-light fields as every other port (no body, no query string). It is **local** and
+for each security-relevant event it already produces (a rule match (observe or block), a decoy hit, a `body.unscanned`
+refusal) with the same minimal, PII-light fields as every other port (no body, no query string). It is **local** and
 must be **fast** (push to a channel, never a network call here); the guard still has no network code. Default (nil) =
 nothing happens, zero overhead. Shape an event for a SIEM with the pure formatters `xdefend.ToOCSF`, `xdefend.ToECS` and
 `xdefend.ToSIEMEvent` (OCSF 1.10.0 / ECS / a flat Sentinel row, identical to `feeds.js`), then ship the batch with your
@@ -723,7 +779,7 @@ g := xdefend.New(xdefend.Options{Mode: xdefend.Block, OnEvent: func(ev xdefend.E
 (HMAC-SHA-256, standard library only, byte-for-byte the JavaScript token) and put the opaque tokens on both sides. The
 feature is **off** unless both are given and the list is non-empty. A match answers `403 Forbidden` (rule
 `identity.denied`) in block mode and is only recorded (an `identity_denied` `OnEvent`; never the raw token) in observe
-mode; a hit is never rate-limit-counted and never locks the source IP out, and an identity deny stays **local** — it
+mode; a hit is never rate-limit-counted and never locks the source IP out, and an identity deny stays **local**: it
 reaches only `OnEvent`, never a feed path. A hostile `IdentityOf` cannot hang the request: it is run on its own
 goroutine and raced against `IdentityTimeoutMs` (default 50, min 1, max 5000), and a timeout, a panic or any error in it
 **fails open** (the request falls through to the ordinary rules, `OnError` is told). The examined-token scan is bounded
@@ -1009,7 +1065,7 @@ Details, the actix-web wiring and `decide()` for other frameworks: [rust/README.
 ## Protect any server (front-door mode)
 
 The sections above run the guard **inside** your app. Front-door mode runs the same guard **in front of** it, so it
-protects a server in any language or on any stack today (Python, Go, Java, .NET, PHP, Ruby, Rust, or a binary you
+protects a server in any language or on any stack today (Python, Go, Java, .NET, PHP, Ruby, Rust or a binary you
 cannot change), with no change to the app:
 
 - **In-app gives the deepest view**: the parsed body your framework built and the client address your framework trusts.
@@ -1037,7 +1093,7 @@ XDEFEND_UPSTREAM=http://127.0.0.1:8000 npx -p @xtarwall/xdefend xdefend-front
 # container image: ghcr.io/xtarwall/xdefend-front from 0.1.11 (linux/amd64 and linux/arm64)
 docker run -p 8080:8080 -e XDEFEND_UPSTREAM=http://your-app:8000 -e XDEFEND_MODE=observe ghcr.io/xtarwall/xdefend-front:0   # :0 follows every 0.x (a minor may break); :0.1 from the next release
 
-# or build the image from a checkout today
+# or build the image from a checkout
 docker build -f front/proxy/Dockerfile -t xdefend-front .
 docker run -p 8080:8080 -e XDEFEND_UPSTREAM=http://your-app:8000 -e XDEFEND_MODE=observe xdefend-front
 ```
@@ -1096,7 +1152,7 @@ never applied, whatever the console sends; in local-only mode there is no consol
   lowercased on its own and each character upper- then lowercased on its own (so `ſ` matches `s`, `ς` matches `σ`).
   While any slam is active, a request whose raw target holds a `#` or whose raw path is longer than 4,096 characters
   is refused (403) rather than matched on a cut path; so is an absolute-form target (`GET http://host/p`) read two ways
-  while a path slam is active (an empty authority such as `http:///admin`, a `\` in the authority, or a WHATWG path
+  while a path slam is active (an empty authority such as `http:///admin`, a `\` in the authority or a WHATWG path
   that differs from the raw text after the authority).
 - **Path parameters never leave your server.** The path a reporter sends (events, trap events, decoy touches) is built
   from the raw request target with each segment's `;params` (raw `;` or encoded `%3B` / `%253B`) cut before decoding, so a
@@ -1183,7 +1239,7 @@ app.get("/api/customers/:id", (req, res) => {
 - **Three switches, all needed.** A hook is called only with `contain: true` (the literal `true`), your own
   `mode: "block"` (not one a console answer switched on) with `allowBlock` not `false`, and that hook supplied under
   `trap`. Configuring hooks without the other two switches calls nothing (`onError` is told once, at start).
-- **High-confidence signals only.** The request that itself hit a decoy route, presented a canary key, or read a
+- **High-confidence signals only.** The request that itself hit a decoy route, presented a canary key or read a
   honey record (`guard.honeyRead`). Never an ordinary rule match, and never a later request from the now-blocked
   source: behind a shared IP or NAT that may be another user.
 - **A decoy route or a honey record cannot be used to log your users out or switch anything off.** Another site can
@@ -1200,7 +1256,7 @@ app.get("/api/customers/:id", (req, res) => {
   on its own). A cross-site page that makes a victim's browser send the canary rotates your key but never ends the
   victim's session. A server-side client (curl, a script with the leaked key) still evicts and isolates.
 - **`identify(req)` must return a server-verified identity only:** a session your app already checked, or a JWT whose
-  signature your app verified, never a raw header, a cookie value you did not check, or an unverified token. Return
+  signature your app verified, never a raw header, a cookie value you did not check or an unverified token. Return
   the session id so evict ends that one session. With that rule, a non-browser client that forges `Sec-Fetch-*` can
   only spend an identity it really holds: it ends its own session or fences a component under its own name, never
   someone else's. `identify` must be synchronous: a promise counts as no identity, and `onError` is told once.
@@ -1221,7 +1277,7 @@ app.get("/api/customers/:id", (req, res) => {
 - **Your hook can fail; the request does not.** Hooks are never awaited on the request path; a throw or a rejection
   goes to `onError` and the request is answered as it would have been. Each hook call runs on its own, so a stalled
   hook never holds back a later one; at most 256 calls of each hook are pending at once, timed-out ones included
-  (stalled evicts never block a rotate; past that a call is not started, counted failed, `onError` told, and its dedupe
+  (stalled evicts never block a rotate; past that a call is not started, counted failed, `onError` told and its dedupe
   entry freed so a later hit retries). A hook promise not settled after `trap.hookTimeoutMs` (default 30,000, 10 to
   300,000) is counted failed, but it keeps running and keeps its slot until it settles or for 600 s at most: a promise
   cannot be cancelled, so a hook that always hangs holds at most 256 slots, and 600 s after a call started its slot is
@@ -1259,7 +1315,7 @@ counters (called, deduped, dropped, failed).
 
 Where contain is available (tracked in issue #24). Every runtime marked yes follows the same rules: the three
 switches, the same signals and browser gate, whole identities with the same SHA-256 evict key, dedupe and per-hook
-minute caps, a running limit per hook, and one tarpit wait per source; the notes say where a runtime has to differ.
+minute caps, a running limit per hook and one tarpit wait per source; the notes say where a runtime has to differ.
 
 | Runtime | Contain hooks | Tarpit | Notes |
 |---|---|---|---|
@@ -1305,37 +1361,37 @@ The console's own settings (`consoleUrl`, `orgId`, `tripKey`, `pullSeconds`, `ti
 ## Binary upload residual (strict uploads)
 
 A multipart body can carry a part the guard cannot fully inspect: opaque binary bytes it does not decode (a real file
-upload — an image, a PDF, a zip), or bytes past the read budget (`maxRead` / `maxBody`). Those bytes are a scanning
+upload: an image, a PDF, a zip), or bytes past the read budget (`maxRead` / `maxBody`). Those bytes are a scanning
 blind spot: the rules never see them.
 
-**By default the guard keeps uploads working.** Such an un-inspectable part does **not**, on its own, cause a block — the
+**By default the guard keeps uploads working.** Such an un-inspectable part does **not**, on its own, cause a block: the
 part passes un-scanned, the rest of the body (text fields, text-looking files) is still checked, and your handler reads
 the body unchanged. This is the deliberate default: an ordinary app that accepts file uploads sees no change.
 
 **`strictUploads: true` fails closed instead.** When it is on and the guard is in block mode, a request whose multipart
-body holds a part the guard could not fully inspect is refused with `403 Forbidden` in every adapter — the JavaScript
-core and the ready-made Python and Go middleware — the same answer the guard gives for an un-inspectable body
+body holds a part the guard could not fully inspect is refused with `403 Forbidden` in every adapter (the JavaScript
+core and the ready-made Python and Go middleware): the same answer the guard gives for an un-inspectable body
 (`body.uninspectable`). In observe mode nothing is ever blocked: the event is recorded (rule `body.unscanned`) and the
-request goes through. The switch is pure local decision logic — no new dependency, no network code.
+request goes through. The switch is pure local decision logic: no new dependency, no network code.
 
 Notes and limits:
 
 - Default is **off**: an app that sets nothing sees zero behaviour change.
 - It covers **multipart** parts. A non-multipart declared-binary body (for example a raw `image/png` POST) also passes
   un-scanned, and `strictUploads` does **not** refuse it; only text-looking content under a binary type is ever inspected.
-- A binary `Content-Type` is a hint only — a part that *looks* like JSON or text is inspected like any other, and only a
+- A binary `Content-Type` is a hint only: a part that looks like JSON or text is inspected like any other, and only a
   part that sniffs as real binary is the residual.
 - It does nothing when `inspectBody` is off.
 - The JavaScript core takes an already-parsed body from your app's parser, so it never parses raw multipart itself; it
   honours an `info.unscanned` marker set by a raw-multipart adapter (the Python and Go ports). A plain Express app never
-  sets that marker — mount the guard where it can see the raw body (the Python/Go middleware) to get strict uploads end
+  sets that marker: mount the guard where it can see the raw body (the Python/Go middleware) to get strict uploads end
   to end.
 
 Disable the resulting event with `disable: ["body.unscanned"]`.
 
 ## Identity deny-list (opt-in, default off)
 
-Block an inbound request whose identity — a leaked session, a banned user id, a revoked API key — is one you already
+Block an inbound request whose identity (a leaked session, a banned user id, a revoked API key) is one you already
 know is bad, in-process, before your handler runs. This is request blocking by identity token; it is not session-ending
 or key rotation (containment is a separate concern the guard does not do).
 
@@ -1365,7 +1421,7 @@ const guard = createLiveGuard({
 });
 ```
 
-`identityOf` may return a string, an array of strings, or an object of string values (`{ session, user, key }`); any
+`identityOf` may return a string, an array of strings or an object of string values (`{ session, user, key }`); any
 one on the list is a hit. In **block** mode a hit is answered `403 Forbidden`; in **observe** mode it is only recorded
 (the local `onEvent` event `identity_denied`) and the request goes through. A hit is never rate-limit-counted and never
 locks the source IP out. An identity deny stays **local**: it emits only to the `onEvent` sink and, unlike a rule match
@@ -1391,17 +1447,17 @@ Notes and limits:
   that yields no valid string token (all numbers, Buffers, `Map` entries or empty strings) **throws** at `createLiveGuard`
   time rather than silently leaving the feature off; an absent or empty list is the legitimate default-off state.
 - `identityOf` runs **in the request path** (it is awaited before the ordinary rule checks), so keep it **fast and ideally
-  synchronous**: extract the one authoritative credential by name and hash that — do **not** bulk-hash every cookie or
+  synchronous**: extract the one authoritative credential by name and hash that: do **not** bulk-hash every cookie or
   header on attacker-controlled input. A promise it returns is **bounded** by `identityTimeoutMs` (default 50 ms): a hung
-  or never-settling promise does not stall the request — it is treated as no identity (fail open, `onError` told).
+  or never-settling promise does not stall the request: it is treated as no identity (fail open, `onError` told).
 - Return the **authoritative** token first. The deny-set membership scan is **bounded** (it examines at most ~1024
   values of what `identityOf` returns, short-circuiting on the first hit), so a real deny-listed token is caught
-  regardless of its position up to that bound — but a token buried far past it in a very long, attacker-padded list is
+  regardless of its position up to that bound, but a token buried far past it in a very long, attacker-padded list is
   not guaranteed to be examined. Returning the specific credential, not a bulk dump, keeps the check exact.
 
 ## Response tripwire (opt-in, default off)
 
-Plant a honey-marker — a canary API key, a secret-file sentinel, a fake customer record — where only an intruder or a
+Plant a honey-marker (a canary API key, a secret-file sentinel, a fake customer record) where only an intruder or a
 broken query would surface it, and the tripwire **refuses the response in flight** when it sees that marker leaving your
 app, so a data dump never reaches the client. It is in all eight runtimes, with one option and one set of limits, and
 every port runs the same shared vectors (`conformance/tripwire-cases.json`, recorded from the JavaScript guard; a
@@ -1413,7 +1469,7 @@ case marked `requires` runs only in the ports that advertise that capability).
   (counted as JavaScript counts them, in UTF-16 units), at most 256 distinct; a non-empty list with no usable marker
   fails when the guard is created (throws / raises / panics), so a typo never leaves the tripwire silently off.
 - **Bounded.** Only the first `maxScan` bytes are scanned (default 65536, clamped to `[256, 262144]`), and nothing is
-  ever buffered past that. A marker beyond `maxScan`, in a response header, or inside a JSON-escaped body is not seen.
+  ever buffered past that. A marker beyond `maxScan`, in a response header or inside a JSON-escaped body is not seen.
 - **Block mode** answers a response that carries a marker with `403 Forbidden` (text/plain, every header the app staged
   removed). **Observe mode** delivers the body unchanged and records a `response_tripwire` event.
 - **The event** carries only method, path (no query), IP / ASN / country, user agent, a timestamp and the **count** of
@@ -1453,7 +1509,7 @@ case marked `requires` runs only in the ports that advertise that capability).
 
 Each port's own README has the full detail; the residuals below are copied from them.
 
-- **JavaScript** — `createLiveGuard({ responseTripwire: { markers } })`, then `guard.express()` (Express / Connect /
+- **JavaScript:** `createLiveGuard({ responseTripwire: { markers } })`, then `guard.express()` (Express / Connect /
   node:http) or `guard.worker()` (Cloudflare Worker). Scans the body as UTF-8, in the declared charset (whatever the
   runtime's `TextDecoder` decodes) and in the encoding a leading byte-order mark names, whatever the declared charset.
   A clean, non-empty body in an undecodable charset gets `reason: "charset"`, a clean 206 / `Content-Range` body
@@ -1463,7 +1519,7 @@ Each port's own README has the full detail; the residuals below are copied from 
   is your explicit choice there: `onTimeout: "open"` (the default: a slow scan never takes the site down) delivers a
   timed-out response unscanned, `"closed"` refuses it with `403` like a hit, and every timeout emits a
   `response_tripwire` event with reason `scan_timeout` in both (`test/defend-tripwire.test.js`). Details below.
-- **Python** — `create_guard(response_tripwire={"markers": [...]})`, then `guard.asgi(app)` or `guard.wsgi(app)`; in
+- **Python:** `create_guard(response_tripwire={"markers": [...]})`, then `guard.asgi(app)` or `guard.wsgi(app)`; in
   Django `settings.XDEFEND = {"response_tripwire": {"markers": [...]}}` with `XDefendMiddleware`. Scans what ASGI
   `send` carries, the WSGI body iterable (and the legacy `write()`), Django's `content` or first `streaming_content`
   chunks, as UTF-8 and in the declared charset. ASGI apps get a scope without `pathsend` / `zerocopysend`, so file bytes
@@ -1478,7 +1534,7 @@ Each port's own README has the full detail; the residuals below are copied from 
   split one async generator across loops (a database cursor or lock bound to the first loop breaks); run Django under
   ASGI, where it is held and refused. `on_timeout` has no effect. Fail-open choice (Rules 2): a response the Python
   guard cannot scan is delivered, never refused on that ground alone, and always emits a `not_scannable` event.
-- **Go** — `xdefend.New(xdefend.Options{ResponseTripwire: &xdefend.ResponseTripwire{Markers: []string{...}}})`, then
+- **Go:** `xdefend.New(xdefend.Options{ResponseTripwire: &xdefend.ResponseTripwire{Markers: []string{...}}})`, then
   `g.Middleware`. Scans as UTF-8, in the Content-Type charset (ISO-8859-1 / US-ASCII, windows-1252, UTF-16, UTF-32) and
   as UTF-16 after a byte-order mark; any other named charset is read as UTF-8 only. `Flush()` in block mode scans what is
   held first (a hit is refused, only a clean head goes live). `Event.Reason` is `"encoding"`, `"charset"`,
@@ -1494,7 +1550,7 @@ Each port's own README has the full detail; the residuals below are copied from 
   set every request it lets through gets a not_scannable event with reason `"unscanned"` (and one `OnError` warning),
   never a silent pass (`go/tripwire_rf2_test.go` `TestTripwireCheckIsNeverSilent`); scan with `CheckWrap` or
   `Middleware`. `OnTimeout` has no effect: the Go scan is bounded by `MaxScan` bytes, never by a timer.
-- **Java / Kotlin (Jakarta Servlet)** — `XDefend.create(new Options().mode(Mode.BLOCK).responseTripwire(List.of(...)))`
+- **Java / Kotlin (Jakarta Servlet):** `XDefend.create(new Options().mode(Mode.BLOCK).responseTripwire(List.of(...)))`
   in an `XDefendFilter`. Scans the servlet output stream and writer (the writer encodes straight into the byte path, so a
   flush, a reset or the end sees exactly what was printed), as UTF-8 and in the response's charset; a flush
   (`flushBuffer`, the stream's or writer's) scans what is held first; `sendError(sc, msg)` scans `msg` (refused in block
@@ -1519,7 +1575,7 @@ Each port's own README has the full detail; the residuals below are copied from 
   that contract and stall the app's write loop; an async context the app started on its own wrappers
   (`startAsync(req, res)`) writes past the guard's wrapper. Each is delivered with the event every time (fail open,
   never silent, Rules 2). No reactive (WebFlux) adapter exists.
-- **PHP** — `XDefend::create(['responseTripwire' => ['markers' => [...]]])`; plain PHP via `Globals::guard([...])` first
+- **PHP:** `XDefend::create(['responseTripwire' => ['markers' => [...]]])`; plain PHP via `Globals::guard([...])` first
   in `index.php`, or the PSR-15 / Laravel / Symfony adapters. Scans an output buffer (plain PHP), the handler's response
   body (PSR-15) or the Response before it is sent (Laravel, Symfony), as UTF-8 and in the declared charset. Compression:
   mount `ob_gzhandler` / compression OUTSIDE the guard. `prepend.php` turns it on from the environment
@@ -1539,7 +1595,7 @@ Each port's own README has the full detail; the residuals below are copied from 
   PHP guard cannot scan is delivered, never refused on that ground alone, and always emits a `not_scannable` event. A clean 206 / `Content-Range` body is
   `not_scannable` (`partial`), as is an offloaded one (`offload`); block mode hides `Range` / `If-Range` /
   `Accept-Charset`, removes charset parameters from `Accept` and asks for `identity`.
-- **Ruby** — `use XDefend::Rack, response_tripwire: { markers: [...] }` (Rack, Rails, Sinatra). Holds the body's parts
+- **Ruby:** `use XDefend::Rack, response_tripwire: { markers: [...] }` (Rack, Rails, Sinatra). Holds the body's parts
   up to `max_scan` bytes (a `to_path` file body has its file's head read), as UTF-8 and in the declared charset.
   Compression: mount `Rack::Deflater` OUTSIDE the guard; block mode restores the request env after the app runs, so the
   outer `Rack::Deflater` still sees the client's `Accept-Encoding` and compresses. A Rack 3 streaming body
@@ -1549,7 +1605,7 @@ Each port's own README has the full detail; the residuals below are copied from 
   while the app runs, so its file is scanned. A clean 206 / `Content-Range` body is `not_scannable` (`partial`). Left:
   Rack has no flush, so nothing goes out early in block mode except an event stream; an exception the app raises is not
   a response (mount error pages, e.g. `ActionDispatch::ShowExceptions`, INSIDE the guard).
-- **Rust** — `Options { response_tripwire: Some(xdefend::ResponseTripwire { markers, ..Default::default() }), .. }`,
+- **Rust:** `Options { response_tripwire: Some(xdefend::ResponseTripwire { markers, ..Default::default() }), .. }`,
   then `xdefend::tower::XDefendLayer::new(o).tripwire()` (or `XDefendTripLayer::new(o)`) on axum, hyper or anything on
   tower. Its service's response body must be a `xdefend::tower::ResponseBody`: axum's `Body` (feature `axum`) or
   http-body-util's `BoxBody` / `UnsyncBoxBody`. The plain `XDefendLayer::new` keeps taking any `From<String>` body
@@ -1565,14 +1621,14 @@ Each port's own README has the full detail; the residuals below are copied from 
   renders for an inner service's `Err` (`e.error_response()`, called once: a marker is refused 403, a clean
   error is answered with exactly the rendering that was scanned; `rust/tests/actix_tripwire.rs`). Known limit:
   `on_timeout` has no effect, as the tower and actix scans are bounded by `max_scan` bytes, never by a timer.
-- **.NET (ASP.NET Core)** — `builder.Services.AddXDefend(o => o.Mode(Mode.Block).ResponseTripwire(new[] { ... }))`.
+- **.NET (ASP.NET Core):** `builder.Services.AddXDefend(o => o.Mode(Mode.Block).ResponseTripwire(new[] { ... }))`.
   Scans `Response.Body`, `Response.BodyWriter`, `SendFileAsync` and `CompleteAsync` (and error pages written by an
   exception handler inside the guard), as UTF-8 and in a charset .NET decodes (UTF-16, UTF-32, ISO-8859-1); an explicit
   `Response.Body.FlushAsync()` scans what is held first. Compression: put `UseResponseCompression` OUTSIDE (before)
   the guard. Left: windows-1252 and other code pages need `CodePagesEncodingProvider` registered (else
   `not_scannable`); a body that went live while the app ran (over `maxScan`, after a flush, an event stream) goes out
   uncompressed; a 101 upgrade is `not_scannable`; `onTimeout` has no effect.
-- **Front door** (`front/`) — the reverse proxy takes `XDEFEND_TRIPWIRE_MARKERS` (or `_FILE`),
+- **Front door** (`front/`): the reverse proxy takes `XDEFEND_TRIPWIRE_MARKERS` (or `_FILE`),
   `XDEFEND_TRIPWIRE_MAX_SCAN` and `XDEFEND_TRIPWIRE_ON_TIMEOUT`, and the Cloudflare Worker reads the same (the library's
   Worker scan); the proxy asks upstream for `identity` and the whole response and bounds a block-mode scan to 1 s. Left:
   forward-auth never sees the response, and the Lambda, Cloud Functions, Azure Functions and Lambda@Edge wrappers refuse
@@ -1592,9 +1648,9 @@ const guard = createLiveGuard({
 app.use(guard.express());   // Node: mount AFTER any compression() so the tripwire scans plaintext, not gzip (a compressed body is otherwise passed through unscanned with a warning)
 ```
 
-- **Off by default.** Absent `responseTripwire`, `false`, or no usable marker = the response path is **not wrapped** and
-  nothing is added. `markers` is a snapshot iterable of opaque strings (**not** a bare string), each **8–512 characters**
-  — a shorter marker is a footgun (in block mode a 1-character marker would 403 almost every response), so a non-empty
+- **Off by default.** Absent `responseTripwire`, `false` or no usable marker = the response path is **not wrapped** and
+  nothing is added. `markers` is a snapshot iterable of opaque strings (**not** a bare string), each **8–512 characters**:
+  a shorter marker is a footgun (in block mode a 1-character marker would 403 almost every response), so a non-empty
   `markers` with no usable entry **throws** at `createLiveGuard` time. Changing the markers means building a new guard.
 - **Block mode** refuses a response carrying a marker with `403 Forbidden` (the original body is discarded, every staged
   header stripped). **Observe mode** sends the body unchanged and only records a `response_tripwire` event.
@@ -1610,8 +1666,8 @@ app.use(guard.express());   // Node: mount AFTER any compression() so the tripwi
 - **Never silent.** No response leaves unscanned without an event:
   - **`flushHeaders()`** in block mode scans what is held first: a marker written before the flush is refused (403);
     only a clean head goes live.
-  - A block-mode response that goes **live early** — Server-Sent Events (`text/event-stream`, so streaming never stalls)
-    or after a clean flush — keeps being **counted up to `maxScan`**, and a marker it delivered is recorded as an
+  - A block-mode response that goes **live early** (Server-Sent Events (`text/event-stream`, so streaming never stalls)
+    or after a clean flush) keeps being **counted up to `maxScan`**, and a marker it delivered is recorded as an
     `observed` event.
   - **Observe mode** records as soon as `maxScan` bytes were seen, else at the end, else when the response closes (a
     client that disconnects early, or a handler that never ends, cannot skip the event).
@@ -1659,26 +1715,26 @@ app.use(guard.express());   // Node: mount AFTER any compression() so the tripwi
   once and scans in `waitUntil`. An SSE response is never held in either mode: it is returned at once, its clone scanned
   in `waitUntil` and a delivered marker recorded as `observed` (an SSE that stays open past the 1 s bound without reaching
   `maxScan` bytes gets the `scan_timeout` `not_scannable` event described next). The block-mode scan is **time-bounded** (a short internal timer, **1 s**): a Worker
-  response that does not produce its first `maxScan` bytes within that window — a long-poll or endless NDJSON stream — is
+  response that does not produce its first `maxScan` bytes within that window (a long-poll or endless NDJSON stream) is
   not held: the bytes **already buffered** are scanned first, and a marker found there is a normal hit (403 in block
-  mode, `observed` in observe mode, the usual hit event — never a timeout). Only when those buffered bytes are clean is
+  mode, `observed` in observe mode, the usual hit event: never a timeout). Only when those buffered bytes are clean is
   the response delivered with just that part checked (**fail-open is the default**: a slow scan must never take your
   site down). A timeout means only the first `bytesScanned` bytes were checked, never that the body had no marker. That is
   never silent: **every** timeout emits a `response_tripwire` event on your local `onEvent` sink with
   `reason: "scan_timeout"`, `bytesScanned` (bytes read before the bound), `limit` (your `maxScan`) and `timeoutMs`, and
   `onError` is warned once per guard. To refuse instead, set **`onTimeout: "closed"`** (`responseTripwire: { markers,
   onTimeout: "closed" }`): a timed-out response is answered with the same 403 as a hit and the event's action is
-  `blocked` (still `ref: null`, still `reason: "scan_timeout"`, still onEvent-only — the console reporter never shows a
+  `blocked` (still `ref: null`, still `reason: "scan_timeout"`, still onEvent-only: the console reporter never shows a
   timeout as a leak). `onTimeout` accepts only `"open"` (default) or `"closed"`; any other value throws at
   `createLiveGuard` time. Observe mode never blocks (a timeout is only recorded), and `express()` has no time bound (its
   block-mode buffering is synchronous: it passes through at `maxScan` bytes or on end), so `onTimeout` applies to the
   Worker block-mode scan only. The body is **always scanned as read**, whatever
   its first bytes or its `Content-Encoding` header: nothing in the body can switch the scan off (on the runtime, reading a
   response body is expected to decode it, so an ordinary content-encoded upstream response reads as plaintext and is
-  scanned). A body that is still compressed when read simply does not match — fail-open, an inherent limit.
-- **The event** (`response_tripwire`, action `observed` / `blocked`) carries only the minimal PII-light fields — method,
-  path (no query), IP / ASN / country, user agent, a timestamp, and the **count** of distinct markers found as `ref` —
-  **never the response body and never a marker value** — and goes to both the local `onEvent` sink and the console
+  scanned). A body that is still compressed when read simply does not match: fail-open, an inherent limit.
+- **The event** (`response_tripwire`, action `observed` / `blocked`) carries only the minimal PII-light fields (method,
+  path (no query), IP / ASN / country, user agent, a timestamp and the **count** of distinct markers found as `ref`),
+  **never the response body and never a marker value** and goes to both the local `onEvent` sink and the console
   `reporter`.
 - Markers are **not** auto-derived from `client.js` canaries: a decoy guard stores only the sha256 **hash** of a canary,
   never the raw value a response body would contain, so you supply the raw marker strings here.
