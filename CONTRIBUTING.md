@@ -94,7 +94,7 @@ There is no formatter for the JavaScript. Write like the lines around yours and 
 - **A good pull request** does one thing, has a test that fails without the change and says what was wrong and how you checked it. It changes generated files only through their script.
 - If a user would notice the change, add one line under `## Unreleased` in `CHANGELOG.md`.
 - **Checks:** on your first pull request the checks wait until one of us starts them. That is a GitHub safety setting and says nothing about your change.
-- **Answer:** we look at new pull requests within a few days.
+- **Answer:** we look at new pull requests within a few days, and every issue gets an answer or a fix within 15 days.
 
 Found a way around a rule, or a way to make the guard block an innocent visitor? Tell us privately, as [SECURITY.md](SECURITY.md) describes, never in a public issue.
 
