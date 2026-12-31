@@ -1,3 +1,12 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="docs/assets/banner-phone-dark.svg">
+    <source media="(max-width: 600px)" srcset="docs/assets/banner-phone-light.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg">
+    <img src="docs/assets/banner-light.svg" width="880" alt="Everything you run drawn as one app. Requests travel towards it. XDefend stands as a sheet of light inside the app: GET /.env is stopped there with 403, the ordinary requests go through to the code with 200.">
+  </picture>
+</p>
+
 <h1 align="center">XDefend: open-source defense for everything you run</h1>
 
 <p align="center">
@@ -308,7 +317,7 @@ Install XDefend from these addresses and nowhere else:
 | NuGet | [`Xtarwall.XDefend`](https://www.nuget.org/packages/Xtarwall.XDefend), console plug-in [`Xtarwall.XDefend.Console`](https://www.nuget.org/packages/Xtarwall.XDefend.Console) |
 | crates.io | [`xdefend`](https://crates.io/crates/xdefend), console plug-in [`xdefend-console`](https://crates.io/crates/xdefend-console) |
 | Go modules | [`github.com/xtarwall/xdefend/go`](https://pkg.go.dev/github.com/xtarwall/xdefend/go), front door [`github.com/xtarwall/xdefend/front/go`](https://pkg.go.dev/github.com/xtarwall/xdefend/front/go) |
-| Container image | [`ghcr.io/xtarwall/xdefend-front`](https://github.com/xtarwall/xdefend/pkgs/container/xdefend-front) |
+| Container image | [`ghcr.io/xtarwall/xdefend-front`](https://github.com/xtarwall/xdefend/pkgs/container/xdefend-front) (with a GitHub login for now) |
 | GitHub | [`github.com/xtarwall/xdefend`](https://github.com/xtarwall/xdefend) |
 
 How to check what you downloaded, registry by registry: [SECURITY.md](SECURITY.md#verify-a-download).
@@ -1090,12 +1099,12 @@ cannot change), with no change to the app:
 # npm (Node 20+): the xdefend-front command, in @xtarwall/xdefend from 0.1.11
 XDEFEND_UPSTREAM=http://127.0.0.1:8000 npx -p @xtarwall/xdefend xdefend-front
 
-# container image: ghcr.io/xtarwall/xdefend-front from 0.1.11 (linux/amd64 and linux/arm64)
-docker run -p 8080:8080 -e XDEFEND_UPSTREAM=http://your-app:8000 -e XDEFEND_MODE=observe ghcr.io/xtarwall/xdefend-front:0   # :0 follows every 0.x (a minor may break); :0.1 from the next release
-
-# or build the image from a checkout
+# container: build the image from a checkout
 docker build -f front/proxy/Dockerfile -t xdefend-front .
 docker run -p 8080:8080 -e XDEFEND_UPSTREAM=http://your-app:8000 -e XDEFEND_MODE=observe xdefend-front
+
+# or the ready-made image ghcr.io/xtarwall/xdefend-front from 0.1.11 (linux/amd64 and linux/arm64). For now it needs a GitHub login first: docker login ghcr.io
+docker run -p 8080:8080 -e XDEFEND_UPSTREAM=http://your-app:8000 -e XDEFEND_MODE=observe ghcr.io/xtarwall/xdefend-front:0   # :0 follows every 0.x (a minor may break); :0.1 from the next release
 ```
 
 Observe is the default here too: a match is written as one JSON line to your own logs (rule, method, path without
