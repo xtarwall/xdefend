@@ -28,6 +28,8 @@ public sealed class Info
     /// <summary>the adapter did not read the body whole (past maxRead, a content encoding, a part it could not inspect) or
     /// read it the wrong way, and an operator disable toggle dropped that mark: a slammed body-reading rule still refuses it</summary>
     internal bool bodyUnread;
+    /// <summary>the adapter answers or reports the unread body itself, so a report-only match yields to it</summary>
+    internal bool bodyAnswered;
     /// <summary>the framework's own request (the middleware sets the HttpContext), or null</summary>
     internal object request;
 

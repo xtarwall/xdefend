@@ -46,6 +46,8 @@ export interface Rule {
   family: string;
   title: string;
   test: (c: RequestContext) => boolean;
+  /** optional: when the rule matches, true means a report-only hit. Any other rule wins over it and it is never refused. */
+  soft?: (c: RequestContext) => boolean;
 }
 
 export declare const RULES: Rule[];
@@ -147,6 +149,9 @@ export interface LiveGuardBaseOptions {
   disable?: string[];
   /** replace the shipped rule list */
   rules?: Rule[];
+  /** request paths that never take any HTML (each starts with "/"). There a stored script is refused in block mode (403).
+   *  Default none: xss.stored-script only reports. */
+  xssStoredRefuseRoutes?: string[];
   /** a decoy guard (createDecoyGuard) whose touchers are blocked too */
   decoys?: Pick<DecoyGuard, "inspect" | "report"> & Partial<Pick<DecoyGuard, "recordOf">>;
   /** how long a decoy toucher or a pulled source is blocked (default 600, max 86,400) */

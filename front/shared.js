@@ -177,21 +177,26 @@ export async function decideViews(guard, info, views, bodyOpt) {
   // repeat-source limit in block mode). guard.decide checks it after the rules, so one more decide adds only that.
   const unscanned = info.unscanned === true;
   info.unscanned = false;
+  // a report-only match is reported once per request, and not at all when the unread upload is answered below
+  const unread = unscanned && guard.strictUploads === true;
   const tasks = [];
   let d = null;
+  let softD = null;  // the first REPORT-only match: the decision only when no view matches a hard rule
   for (let i = 0; i < views.length; i++) {
     info.body = views[i];
-    d = await guard.decide(info, bodyOpt);
+    d = await guard.decide(info, bodyOpt, { softAlreadyReported: unread || softD !== null });
     if (d?.tasks?.length) tasks.push(...d.tasks);
     if (d?.respond) break;
     if (d?.rule) {
+      // a REPORT-only match never ENDS the view loop: a later view may match a hard rule
+      if (d.reportOnly === true) { if (softD === null) softD = d; continue; }
       // an observe-only match while slammed rules cover the request: the views not read yet are still tried against
       // the slammed rules only (a slammed body-reading rule may match a later view); 403 if one does. The observe
       // match is not decided or reported again.
       if (d.slamRules === true) {
         for (const v of views.slice(i + 1)) {
           info.body = v;
-          const s = await guard.decide(info, { ...bodyOpt, slamRulesOnly: true });
+          const s = await guard.decide(info, bodyOpt, { slamRulesOnly: true });
           if (s?.tasks?.length) tasks.push(...s.tasks);
           if (s?.respond) { if (unscanned) info.unscanned = true; return { ...s, tasks }; }
         }
@@ -200,9 +205,11 @@ export async function decideViews(guard, info, views, bodyOpt) {
       break;
     }
   }
+  // no view produced a refusal or a hard match, but a report-only match was seen: it is the decision
+  if (softD !== null && !d?.respond && (!d?.rule || d.reportOnly === true)) d = softD;
   if (unscanned) {
     info.unscanned = true;
-    if (!d?.respond && !d?.rule) {
+    if (!d?.respond && (!d?.rule || (unread && d.reportOnly === true))) {
       info.body = views[0];
       d = await guard.decide(info, bodyOpt);
       if (d?.tasks?.length) tasks.push(...d.tasks);

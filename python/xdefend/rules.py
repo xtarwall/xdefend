@@ -1003,6 +1003,47 @@ def _xss_unit(s):
     return "<" in s and (has_event_handler(s) or _handler_backstop(s))
 
 
+# ---- the stored-XSS rule's body walk (rules.js storedScriptScan) --------------------------------------------------
+def _stored_script_sig(s):
+    return bool(P["storedScript"].search(s)) or _xss_unit(s)  # a <script tag or an inline handler; NO javascript: branch
+
+
+def _stored_script_walk(root):
+    """does any string value in a parsed body carry the signature? Iterative, cycles skipped."""
+    seen, stack = set(), [root]
+    while stack:
+        v = stack.pop()
+        if isinstance(v, str):
+            if _stored_script_sig(v):
+                return True
+        elif isinstance(v, (list, tuple, dict)):
+            if id(v) in seen:
+                continue
+            seen.add(id(v))
+            stack.extend(v.values() if isinstance(v, dict) else v)
+    return False
+
+
+def _stored_script_scan(c):
+    scan = getattr(c, "_stored_scan", None)
+    if scan is not None:
+        return scan
+    root = None
+    if isinstance(c.body_obj, (dict, list, tuple)):
+        root = c.body_obj
+    elif c.body and c.truncated is not True:
+        try:
+            root = js_json_parse(c.body)
+        except Exception:
+            root = None
+    scan = root is not None and _stored_script_walk(root)
+    try:
+        c._stored_scan = scan
+    except Exception:
+        pass
+    return scan
+
+
 def _jwt_alg_none(c):
     a = c.header("authorization")
     p = P["bearerPrefix"].match(a)
@@ -1033,6 +1074,17 @@ def _pq(c):
     return c.path + " " + c.query
 
 
+def _money_refused(c):
+    """the part of money.negative-amount that refuses in block mode"""
+    return bool(P["moneyNegativeBody"].search(c.body)) or bool(P["moneyNegativeQuery"].search(c.query))
+
+
+def _money_reported(c):
+    """the report-only part (rules.js moneyReported): a tip or gratuity"""
+    return bool(P["moneyReportBody"].search(c.body)) or any(
+        v is not None and P["moneyReportValue"].search(v) and P["moneyReportKey"].search(k) for k, v in c.params)
+
+
 _TESTS = {
     "probe.secret-file": lambda c: _secret_path(c.path),
     "sqli.tautology": lambda c: bool(P["sqliTautology"].search(_pq(c))),
@@ -1042,18 +1094,24 @@ _TESTS = {
     "traversal.parent-dir": lambda c: any(P["traversal"].search(_travel_view(v)) for v in [c.path] + [(p[1] if p[1] is not None else p[0]) for p in c.params]),
     "ssrf.metadata-host": lambda c: _bare_hit(_pq(c) + " " + c.body) or _ssrf_hit(c),
     "xss.script-tag": lambda c: bool(P["xssScriptOrJsUrl"].search(c.query)) or any(_xss_unit(x) for x in c.parts) or any(_xss_unit(k) or (v is not None and _xss_unit(v)) for k, v in c.params),
+    "xss.stored-script": _stored_script_scan,
     "authz.jwt-alg-none": _jwt_alg_none,
     "encoding.overlong": lambda c: c.malformed,
-    "money.negative-amount": lambda c: bool(P["moneyNegativeBody"].search(c.body)) or bool(P["moneyNegativeQuery"].search(c.query)),
+    "money.negative-amount": lambda c: _money_refused(c) or _money_reported(c),
     "probe.scanner-ua": lambda c: bool(P["scannerUa"].search(c.header("user-agent"))),
 }
 
 
-class Rule(object):
-    __slots__ = ("id", "family", "title", "test")
+# report-only hits (rules.js `soft`): reported in both modes, never refused, and any other matching rule wins
+_SOFTS = {"xss.stored-script": lambda c: getattr(c, "xss_refuse_route", False) is not True,
+          "money.negative-amount": lambda c: not _money_refused(c)}
 
-    def __init__(self, id, family, title, test):
-        self.id, self.family, self.title, self.test = id, family, title, test
+
+class Rule(object):
+    __slots__ = ("id", "family", "title", "test", "soft")
+
+    def __init__(self, id, family, title, test, soft=None):
+        self.id, self.family, self.title, self.test, self.soft = id, family, title, test, soft
 
     def __repr__(self):
         return "Rule(%r)" % self.id
@@ -1062,7 +1120,7 @@ class Rule(object):
 _missing = [r["id"] for r in SPEC["rules"] if r["id"] not in _TESTS]
 if _missing:
     raise RuntimeError("xdefend: rules.json names rules this version does not implement: " + ", ".join(_missing))
-RULES = [Rule(r["id"], r["family"], r["title"], _TESTS[r["id"]]) for r in sorted(SPEC["rules"], key=lambda r: r["order"])]
+RULES = [Rule(r["id"], r["family"], r["title"], _TESTS[r["id"]], _SOFTS.get(r["id"])) for r in sorted(SPEC["rules"], key=lambda r: r["order"])]
 
 
 # ---- the request context ------------------------------------------------------------------------------------------
@@ -1086,7 +1144,7 @@ def header_of(headers, name):
 
 
 class RequestContext(object):
-    __slots__ = ("method", "path", "query", "params", "parts", "malformed", "headers", "body", "body_obj", "truncated")
+    __slots__ = ("method", "path", "query", "params", "parts", "malformed", "headers", "body", "body_obj", "truncated", "xss_refuse_route", "_stored_scan")
 
     def header(self, name):
         return header_of(self.headers, name)
@@ -1158,12 +1216,26 @@ def request_context(info, inspect_body=False, max_body=None, whole=False):
     c.body = body
     c.body_obj = body_obj
     c.truncated = truncated  # the body text was cut at max_body, or not read as text at all (rules.js truncated)
+    c.xss_refuse_route = False  # the guard sets True for a path in xss_stored_refuse_routes (rules.js ctx.xssRefuseRoute)
+    c._stored_scan = None       # memoised stored-XSS verdict (rules.js ctx.__storedScan)
     return c
 
 
+def is_soft(rule, ctx):
+    """is this match report only? An own rule without a callable `soft` is a hard rule."""
+    soft = getattr(rule, "soft", None)
+    return callable(soft) and bool(soft(ctx))
+
+
 def match_rules(ctx, rules=None):
-    """the first rule the request matches, or None."""
+    """the first rule the request matches, or None. A report-only (`soft`) match never ends the scan: the first hard match
+    wins, and the first report-only one is the answer only when no hard rule matches."""
+    soft = None
     for r in (RULES if rules is None else rules):
-        if r.test(ctx):
+        if not r.test(ctx):
+            continue
+        if not is_soft(r, ctx):
             return r
-    return None
+        if soft is None:
+            soft = r
+    return soft

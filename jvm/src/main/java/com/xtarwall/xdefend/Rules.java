@@ -21,7 +21,7 @@ final class Rules {
 
     static final class Pats {
         Pattern sqliTautology, sqliUnionSelect, sqliStackedQuery, sqliTimeDelay, xssScriptOrJsUrl, bearerPrefix, jwtAlgNone,
-                moneyNegativeBody, moneyNegativeQuery, scannerUa, traversal, overlong, metadataNameText, metadataLiteral,
+                storedScript, moneyNegativeBody, moneyNegativeQuery, moneyReportBody, moneyReportKey, moneyReportValue, scannerUa, traversal, overlong, metadataNameText, metadataLiteral,
                 urlStart, authorityEnd, slashlessEnd, hostParseHint, nonAscii, portTail, wsRun, jsonEscape, ipToken, keyFile,
                 handler, backstop;
     }
@@ -40,12 +40,16 @@ final class Rules {
     static final class Rule {
         final String id, family, title;
         final Predicate<Ctx> test;
+        /** soft (nullable): when the rule matches, true means a report-only hit: reported in both modes, never refused,
+         *  and any other matching rule wins over it. */
+        final Predicate<Ctx> soft;
 
-        Rule(String id, String family, String title, Predicate<Ctx> test) {
+        Rule(String id, String family, String title, Predicate<Ctx> test, Predicate<Ctx> soft) {
             this.id = id;
             this.family = family;
             this.title = title;
             this.test = test;
+            this.soft = soft;
         }
     }
 
@@ -59,10 +63,14 @@ final class Rules {
         pat.sqliStackedQuery = compile("sqliStackedQuery", false);
         pat.sqliTimeDelay = compile("sqliTimeDelay", false);
         pat.xssScriptOrJsUrl = compile("xssScriptOrJsUrl", false);
+        pat.storedScript = compile("storedScript", false);
         pat.bearerPrefix = compile("bearerPrefix", false);
         pat.jwtAlgNone = compile("jwtAlgNone", false);
         pat.moneyNegativeBody = compile("moneyNegativeBody", false);
         pat.moneyNegativeQuery = compile("moneyNegativeQuery", false);
+        pat.moneyReportBody = compile("moneyReportBody", false);
+        pat.moneyReportKey = compile("moneyReportKey", false);
+        pat.moneyReportValue = compile("moneyReportValue", false);
         pat.scannerUa = compile("scannerUa", false);
         pat.traversal = compile("traversal", false);
         pat.overlong = compile("overlong", false);
@@ -92,6 +100,7 @@ final class Rules {
         Hosts.init(Spec.at("constants"));
         for (String s : Spec.strings(Spec.at("constants").get("dotSegmentOk"))) DOT_SEGMENT_OK.add(s);
         Map<String, Predicate<Ctx>> tests = tests();
+        Map<String, Predicate<Ctx>> softs = softs();
         List<Js.JsObject> rs = new ArrayList<>();
         for (Object o : Spec.list(Spec.ROOT.get("rules"))) rs.add(Spec.obj(o));
         rs.sort((a, b) -> Integer.compare(Spec.num(a.get("order")), Spec.num(b.get("order"))));
@@ -101,7 +110,7 @@ final class Rules {
             String id = Spec.str(r.get("id"));
             Predicate<Ctx> t = tests.get(id);
             if (t == null) missing.add(id);
-            else all.add(new Rule(id, Spec.str(r.get("family")), Spec.str(r.get("title")), t));
+            else all.add(new Rule(id, Spec.str(r.get("family")), Spec.str(r.get("title")), t, softs.get(id)));
         }
         if (!missing.isEmpty()) throw new IllegalStateException("xdefend: rules.json names rules this version does not implement: " + String.join(", ", missing));
         ALL = Collections.unmodifiableList(all);
@@ -501,11 +510,73 @@ final class Rules {
             for (String[] p : c.params) if (xssUnit(p[0]) || (p[1] != null && xssUnit(p[1]))) return true;
             return false;
         });
+        t.put("xss.stored-script", Rules::storedScriptScan);
         t.put("authz.jwt-alg-none", Rules::jwtAlgNone);
         t.put("encoding.overlong", c -> c.malformed);
-        t.put("money.negative-amount", c -> find(pat.moneyNegativeBody, c.body) || find(pat.moneyNegativeQuery, c.query));
+        t.put("money.negative-amount", c -> moneyRefused(c) || moneyReported(c));
         t.put("probe.scanner-ua", c -> find(pat.scannerUa, c.header("user-agent")));
         return t;
+    }
+
+    /** the report-only predicate per rule id (rules.js `soft`) */
+    static Map<String, Predicate<Ctx>> softs() {
+        Map<String, Predicate<Ctx>> s = new HashMap<>();
+        s.put("xss.stored-script", c -> !c.xssRefuseRoute);
+        s.put("money.negative-amount", c -> !moneyRefused(c));
+        return s;
+    }
+
+    // ---- the stored-XSS rule's body walk (rules.js storedScriptScan) ------------------------------------
+    /** a <script tag OR an inline event handler (the shared xssUnit tokenizer / backstop); NO javascript: branch. */
+    static boolean storedScriptSig(String s) {
+        return find(pat.storedScript, s) || xssUnit(s);
+    }
+
+    /** does any string value in a parsed body carry the signature? Iterative. */
+    static boolean storedScriptWalk(Object root) {
+        List<Object> stack = new ArrayList<>();
+        stack.add(root);
+        while (!stack.isEmpty()) {
+            Object v = stack.remove(stack.size() - 1);
+            if (v instanceof String) {
+                if (storedScriptSig((String) v)) return true;
+            } else if (v instanceof List) {
+                stack.addAll((List<?>) v);
+            } else if (v instanceof Js.JsObject) {
+                stack.addAll(((Js.JsObject) v).vals);
+            }
+        }
+        return false;
+    }
+
+    /** a body the app parsed into a container (bodyObj) is walked whole; otherwise the body TEXT is JSON-parsed ONLY when
+     *  it was read whole (not truncated). */
+    static boolean storedScriptScan(Ctx c) {
+        Object root = null;
+        if (c.bodyObj != null) {
+            root = c.bodyObj;
+        } else if (c.body != null && !c.body.isEmpty() && !c.truncated) {
+            try {
+                root = Js.jsonParse(c.body);
+            } catch (Js.NotJson e) {
+                root = null;
+            }
+        }
+        return root != null && storedScriptWalk(root);
+    }
+
+    /** the part of money.negative-amount that refuses in block mode */
+    static boolean moneyRefused(Ctx c) {
+        return find(pat.moneyNegativeBody, c.body) || find(pat.moneyNegativeQuery, c.query);
+    }
+
+    /** the report-only part (rules.js moneyReported): a tip or gratuity */
+    static boolean moneyReported(Ctx c) {
+        if (find(pat.moneyReportBody, c.body)) return true;
+        for (String[] p : c.params) {
+            if (p[1] != null && find(pat.moneyReportValue, p[1]) && find(pat.moneyReportKey, p[0])) return true;
+        }
+        return false;
     }
 
     // ---- the request context -----------------------------------------------------------------------------------------
@@ -521,6 +592,8 @@ final class Rules {
         Object bodyObj; // a parsed JSON object or array, walked whole by the SSRF rule
         /** the body text was cut at maxBody, or could not be read as text at all (rules.js requestContext truncated) */
         boolean truncated;
+        /** the guard set this for a canonically-matched xss-stored-refuse route (a stored-script hit is refused there) */
+        boolean xssRefuseRoute;
 
         String header(String name) {
             String v = headers.get(name);
@@ -624,7 +697,14 @@ final class Rules {
     }
 
     static Rule match(Ctx c, List<Rule> rules) {
-        for (Rule r : rules) if (r.test.test(c)) return r;
-        return null;
+        // a report-only match never ends the scan: the first hard match wins, and the first report-only one is the answer
+        // only when no hard rule matches
+        Rule soft = null;
+        for (Rule r : rules) {
+            if (!r.test.test(c)) continue;
+            if (r.soft == null || !r.soft.test(c)) return r;
+            if (soft == null) soft = r;
+        }
+        return soft;
     }
 }

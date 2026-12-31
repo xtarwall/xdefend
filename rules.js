@@ -15,7 +15,9 @@
 //   bodyObj the parsed body object itself, when the app parsed one (walked whole by the SSRF rule, never cut)
 
 /** @typedef {{ method: string, path: string, query: string, params: [string, string | null][], malformed: boolean, header: (n: string) => string, body: string, bodyObj?: unknown }} RequestContext */
-/** @typedef {{ id: string, family: string, title: string, test: (c: RequestContext) => boolean }} Rule */
+/** @typedef {{ id: string, family: string, title: string, test: (c: RequestContext) => boolean, soft?: (c: RequestContext) => boolean }} Rule */
+// `soft` (optional): when the rule matches, true means a REPORT-only hit. It yields to any hard rule, is never refused
+// (reported in observe and block mode) and never counts toward the repeat-source limit.
 
 /** @type {Rule[]} */
 export const RULES = [
@@ -30,7 +32,8 @@ export const RULES = [
     test: (c) => secretPath(c.path),
   },
   // ---- injection (money and data): checked in the path and query only, never in bodies (a code-sharing or support
-  //      app legitimately carries code in bodies; a URL never needs these shapes)
+  //      app legitimately carries code in bodies; a URL never needs these shapes). The ONE exception is
+  //      xss.stored-script below, which reads bodies and only REPORTS, unless a route opts in to refuse.
   {
     id: "sqli.tautology", family: "injection",
     title: "a quoted always-true comparison (' OR 1=1) in the URL",
@@ -83,6 +86,18 @@ export const RULES = [
     // never runs into the next one, so a '<' in one parameter never pairs with a handler in another
     test: (c) => P.xssScriptOrJsUrl.test(c.query) || (c.parts ?? []).some(xssUnit) || c.params.some(([k, v]) => xssUnit(k) || (v !== null && xssUnit(v))),
   },
+  {
+    // stored XSS: a <script tag (or an inline event handler) inside a request BODY, which an app may store and later
+    // render. Report only for every field, in observe AND block mode: a title, a name or a forum post may legitimately
+    // mention "<script>". xssStoredRefuseRoutes ("these routes never take any HTML") makes the guard refuse a hit on
+    // those paths (403 in block mode; guard.js sets c.xssRefuseRoute). A body that is not an object is parsed only when
+    // the guard read it whole. Switch off with disable: ["xss.stored-script"].
+    // `soft` true = a report-only hit: any hard rule wins over it, and it never counts toward the repeat-source limit.
+    id: "xss.stored-script", family: "injection",
+    title: "a stored script tag or inline event handler in a request body (reported by default; a route may opt in to refuse it)",
+    test: storedScriptScan,
+    soft: (c) => c.xssRefuseRoute !== true,
+  },
   // ---- authz (money and data)
   {
     id: "authz.jwt-alg-none", family: "authz",
@@ -117,9 +132,10 @@ export const RULES = [
   // ---- business logic (money): parsed bodies and the query
   {
     id: "money.negative-amount", family: "business-logic",
-    title: "a negative amount, price, quantity or total (disable it if your API takes signed adjustments)",
-    test: (c) => P.moneyNegativeBody.test(c.body)
-      || P.moneyNegativeQuery.test(c.query),
+    title: "a negative amount, price, quantity, total or tip (disable it if your API takes signed adjustments)",
+    // Two parts. moneyRefused refuses in block mode. moneyReported (a tip or gratuity) is report only.
+    test: (c) => moneyRefused(c) || moneyReported(c),
+    soft: (c) => !moneyRefused(c),
   },
   // ---- common probes
   {
@@ -489,6 +505,38 @@ function handlerBackstop(s) {
   return false;
 }
 const xssUnit = (s) => s.indexOf("<") >= 0 && (hasEventHandler(s) || handlerBackstop(s));
+
+// ---- the stored-XSS rule's body walk -----------------------------------------------------------------------------
+// The body-string signature: a <script tag (P.storedScript) OR an inline event handler (the shared xssUnit tokenizer /
+// backstop). NO javascript: branch — free text like "JavaScript: The Good Parts" would false-fire. Reused per port.
+const storedScriptSig = (s) => P.storedScript.test(s) || xssUnit(s);
+/** does any string value in a parsed body carry the signature? Iterative (deep bodies cannot overflow), cycles skipped, a
+ *  throwing getter skips only its own value. */
+function storedScriptWalk(root) {
+  const seen = new WeakSet(), stack = [root];
+  while (stack.length) {
+    const v = stack.pop();
+    if (typeof v === "string") { if (storedScriptSig(v)) return true; }
+    else if (v && typeof v === "object" && !seen.has(v)) {
+      seen.add(v);
+      if (Array.isArray(v)) { for (let i = 0; i < v.length; i++) stack.push(v[i]); continue; }
+      let ks; try { ks = Object.keys(v); } catch { continue; }
+      for (const k of ks) { let x; try { x = v[k]; } catch { continue; } stack.push(x); }
+    }
+  }
+  return false;
+}
+/** the stored-XSS verdict for a request, memoised on the context. A body the app parsed into an object (bodyObj) is
+ *  walked whole; otherwise the body TEXT is JSON.parsed ONLY when it was read whole (not truncated). */
+function storedScriptScan(c) {
+  if (c && c.__storedScan !== undefined) return c.__storedScan;
+  let root;
+  if (c.bodyObj !== undefined && c.bodyObj !== null && typeof c.bodyObj === "object") root = c.bodyObj;
+  else if (c.body && c.truncated !== true) { try { root = JSON.parse(c.body); } catch { root = undefined; } }
+  const res = root !== undefined && storedScriptWalk(root);
+  try { if (c) c.__storedScan = res; } catch { /* a frozen context: just recompute */ }
+  return res;
+}
 /** the traversal rule's view: decoded once more (double encoding), backslash as slash, '', '.' segments dropped. */
 function travelView(v) {
   const segs = lenientDecode(v).replace(/\\/g, "/").split("/");
@@ -498,12 +546,25 @@ function travelView(v) {
 // ---- the data every port shares (scripts/export-rules.mjs writes it to rules/rules.json; rules/README.md documents it).
 // The patterns above, by name, and the numbers and sets the rule procedures use. Behaviour lives in the code above;
 // these objects only name what it already uses, so the JSON can never say something the JS does not do.
+
+// The field names of the report-only part of money.negative-amount; the body and the query patterns are built from them.
+const MONEY_NAMES = ["tip", "gratuity"].join("|");
+const NEG_NUMBER = "-[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?";   // a whole negative number: -5, -0.5, -1e2
+/** the part of money.negative-amount that refuses in block mode */
+const moneyRefused = (c) => P.moneyNegativeBody.test(c.body) || P.moneyNegativeQuery.test(c.query);
+/** the report-only part: a listed name whose whole value is a negative number, in the body or as a whole query name */
+const moneyReported = (c) => P.moneyReportBody.test(c.body)
+  || c.params.some(([k, v]) => v !== null && P.moneyReportValue.test(v) && P.moneyReportKey.test(k));
+
 const P = {
   sqliTautology: /'\s*(?:or|and)\s+(['"]?)(\w{1,12})\1\s*=\s*(['"]?)\2(?!\w)/i,
   sqliUnionSelect: /\bunion\s+(?:all\s+)?select\s+(?:null\b|\d+\s*(?:,|--|#|$)|@@|\*|[\w.]+\s*,)/i,
   sqliStackedQuery: /;\s*(?:drop|truncate|alter)\s+table\b/i,
   sqliTimeDelay: /\b(?:pg_)?sleep\s*\(\s*\d+(?:\.\d+)?\s*\)|\bwaitfor\s+delay\s+'/i,
   xssScriptOrJsUrl: /<\s*script\b|(?:^|[=&])\s*javascript:/i,
+  // stored-XSS body signature (the handler check reuses the xssUnit tokenizer). No javascript: branch: "JavaScript: The
+  // Good Parts" must not fire.
+  storedScript: /<\s*script\b/i,
   bearerPrefix: /^bearer\s+/i,
   jwtAlgNone: /"alg"\s*:\s*"none"/i,
   // the value, or any element of a flat array value (a repeated form key: Django's QueryDict and Starlette's FormData
@@ -511,6 +572,11 @@ const P = {
   // tokens, so a "]" or "," inside a string never ends the scan early, and no element can be read two ways (linear).
   moneyNegativeBody: /"(?:amount|price|unit_?price|unitPrice|quantity|qty|total|subtotal)"\s*:\s*(?:\[\s*(?:(?:"(?:[^"\\]|\\[\s\S])*"|[^"\[\]{},\s]+)\s*,\s*)*)?"?-\s*\d/i,
   moneyNegativeQuery: /(?:^|&)(?:amount|price|quantity|qty|total)=-\s*\d/i,
+  // report only: the whole value is a negative number, bare up to its JSON delimiter or quoted (white space around it may
+  // be written as a JSON escape). Every repeat runs over characters the next part cannot start with, so it is linear.
+  moneyReportBody: new RegExp(`"(?:${MONEY_NAMES})"\\s*:\\s*(?:\\[\\s*(?:(?:"(?:[^"\\\\]|\\\\[\\s\\S])*"|[^"\\[\\]{},\\s]+)\\s*,\\s*)*)?(?:${NEG_NUMBER}\\s*[,}\\]]|"(?:\\s|\\\\[tnrf])*${NEG_NUMBER}(?:\\s|\\\\[tnrf])*")`, "i"),
+  moneyReportKey: new RegExp(`^(?:${MONEY_NAMES})$`, "i"),
+  moneyReportValue: new RegExp(`^\\s*"?${NEG_NUMBER}"?\\s*$`),
   scannerUa: /\b(?:sqlmap|nikto|nuclei|masscan|zgrab|wpscan|gobuster|dirbuster|ffuf)\b|nmap scripting engine/i,
 };
 export const PATTERNS = Object.freeze({
@@ -605,8 +671,14 @@ export function requestContext(info, opts = {}) {
   };
 }
 
-/** the first enabled rule the request matches, or null. */
+/** the first enabled rule the request matches, or null. A report-only (`soft`) match never ends the scan: the first hard
+ *  match wins, and the first report-only one is the answer only when no hard rule matches. */
 export function matchRules(ctx, rules = RULES) {
-  for (const r of rules) if (r.test(ctx)) return r;
-  return null;
+  let soft = null;
+  for (const r of rules) {
+    if (!r.test(ctx)) continue;
+    if (typeof r.soft !== "function" || !r.soft(ctx)) return r;
+    if (soft === null) soft = r;
+  }
+  return soft;
 }

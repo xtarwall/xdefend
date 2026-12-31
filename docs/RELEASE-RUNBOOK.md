@@ -14,8 +14,7 @@ Every version bump lands on `main` through a pull request before anything is tag
    `jvm/pom.xml`, `dotnet/src/Xtarwall.XDefend/Xtarwall.XDefend.csproj` and the PHP package. The Rust crates have their
    own version line (section 3). Exception: when a release changes nothing a registry ships, its manifest keeps the last
    published version and that registry is skipped. 0.1.14 (front door only) bumped `package.json` alone, plus the PHP
-   console's floor, which CI compares with `package.json`. The next release that changes a skipped port brings it to that
-   release's number. The `xdefendVersion` stamp in every `rules.json` copy always follows `package.json`.
+   console's floor, which CI compares with `package.json`. 0.1.15 changes every port, so every manifest is at 0.1.15. The `xdefendVersion` stamp in every `rules.json` copy always follows `package.json`.
 4. Every console's minimum core version (table below) is met by the core version being released.
 
 Pushing a `vX.Y.Z` tag starts two workflows: `php-split` (copies `php/` into `xtarwall/xdefend-php`, which Packagist reads)
@@ -29,11 +28,11 @@ Publish each line in order: the core, wait until the registry serves it, then th
 |---|---|---|---|
 | npm / JSR | `@xtarwall/xdefend` | `@xtarwall/xdefend-console` | peer `^0.1.2` (`console/package.json`) |
 | PyPI | `xdefend` | `xdefend-console` | `xdefend>=0.1.10` (`python/console/pyproject.toml`) |
-| RubyGems | `xdefend` | `xdefend-console` | `>= 0.1.13` (`CORE_REQUIREMENT`, `ruby/console/lib/xdefend/console/version.rb`) |
-| Packagist | `xtarwall/xdefend` (via the `vX.Y.Z` tag and `php-split`) | `xtarwall/xdefend-console` | `>=0.1.14 <0.2` (`php/console/composer.json`) |
-| Maven Central | `com.xtarwall:xdefend` | `com.xtarwall:xdefend-console` | `xdefend.version` 0.1.13 (`jvm/console/pom.xml`; CI fails when it is older than `jvm/pom.xml`) |
+| RubyGems | `xdefend` | `xdefend-console` | `>= 0.1.15` (`CORE_REQUIREMENT`, `ruby/console/lib/xdefend/console/version.rb`) |
+| Packagist | `xtarwall/xdefend` (via the `vX.Y.Z` tag and `php-split`) | `xtarwall/xdefend-console` | `>=0.1.15 <0.2` (`php/console/composer.json`) |
+| Maven Central | `com.xtarwall:xdefend` | `com.xtarwall:xdefend-console` | `xdefend.version` 0.1.15 (`jvm/console/pom.xml`; CI fails when it is older than `jvm/pom.xml`) |
 | NuGet | `Xtarwall.XDefend` | `Xtarwall.XDefend.Console` | `XDefendCoreMinVersion` 0.1.13; the console's ProjectReference packs the core's current `Version` as the dependency |
-| crates.io | `xdefend` | `xdefend-console` | `xdefend = { version = "0.7.0" }` (`rust/console/Cargo.toml`): see section 3 |
+| crates.io | `xdefend` | `xdefend-console` | `xdefend = { version = "0.8.0" }` (`rust/console/Cargo.toml`): see section 3 |
 | Go | `github.com/xtarwall/xdefend/go` | none: `go/console` is a package inside the same module | no ordering step |
 
 The front-door image (`ghcr.io/xtarwall/xdefend-front`) is built from the tag by `release-front-image`; it has no console
@@ -56,7 +55,10 @@ Each console has its own version, which is not bumped along with the core. A con
 The Rust crates are versioned on their own: core `xdefend` 0.6.0 shipped with the 0.1.11 release, and 0.7.0 ships with
 0.1.13 (it was set for 0.1.12 but not published then; steps 1 and 2 below were done in the 0.1.12 version bump).
 
-**Publish order for the next Rust release (0.1.10 list items 10 and 53):**
+0.8.0 ships with 0.1.15: `Options` has the new public field `xss_stored_refuse_routes`. `xdefend-console` 0.1.1 is the same code with
+its dependency at 0.8.0 (`"0.7.0"` never accepts 0.8.0): publish the core, wait, then the console.
+
+**How 0.7.0 was published (kept as the worked example):**
 
 1. Bump the core crate `rust/Cargo.toml` to **0.7.0**. That is the next minor. `## Unreleased` already holds Rust API
    breaks that a patch release cannot carry: the new pub fields on `HookStats` (`rearmed`, `alive`, `saturated`), the new
@@ -73,6 +75,9 @@ The Rust crates are versioned on their own: core `xdefend` 0.6.0 shipped with th
 
 ## 4. After publishing
 
+- `conformance/released.json` holds the answers of the last release. After a release, write it again from the published version
+  (`node conformance/test/gen-released-answers.mjs <path to the unpacked release>`), so the next change is held to that one,
+  and empty `conformance/new-reports.json` (`[]`).
 - Check each registry page shows the new version, and that installing each console in an empty project pulls in the new
   core.
 - Once the image tag `:<major>.<minor>` (for example `:0.1`) exists, the READMEs say to pin it instead of `:0`.

@@ -11,6 +11,11 @@ answers and the file differ. A port passes when it gives every answer below. For
   a JSON value stands for a body the app already parsed into an object or array, a string for raw body text),
   `observe` and `block` (the decision: `respond` null or `{ status, text, headers? }`, and `rule`, the id of the rule
   that matched or null), and `matches` (every rule that fires on its own, in rule order: finds which rule differs).
+- `released.json` (not read by the ports): the block-mode answers of the last release for its own cases, `ordinary.json` and 500
+  generated requests with a fixed seed. `scripts/gen-conformance.mjs` stops when a request the release let through is refused or
+  counted now, or when one it refused is not, and writes the same requests into `cases.json`, so every port answers them.
+  It also stops when a request is reported that the release did not report, in either mode, unless `new-reports.json` lists that
+  exact request with the reason. An entry that no longer applies stops it too.
 - `sequences[]`: stateful runs on ONE guard with a fake clock: `options` (`mode`, `rateLimit` or false, `blockSeconds`,
   `allowBlock`, `disable`, `decoys: true` = the shared decoys) and `steps[]` of `{ at (ms), request, expect }`.
   `ip: null` means the request has no IP.

@@ -295,7 +295,7 @@ public class ConformanceTests
     [Fact]
     public void DollarIsEndOfInputOnly()
     {
-        foreach (var r in new[] { "sqliUnionSelect", "moneyNegativeQuery", "keyFile" })
+        foreach (var r in new[] { "sqliUnionSelect", "moneyNegativeBody", "keyFile" })
         {
             string src = Rules.dotnetPattern(Spec.str(Spec.obj(Spec.at("patterns").get(r)).get("portable")));
             Assert.DoesNotContain("$)", src.Replace("\\$", "", StringComparison.Ordinal), StringComparison.Ordinal);

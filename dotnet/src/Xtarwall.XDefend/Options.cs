@@ -15,6 +15,7 @@ public sealed class Options
     internal global::Xtarwall.XDefend.Mode mode = global::Xtarwall.XDefend.Mode.Observe;
     internal bool allowBlock = true;
     internal readonly List<string> disable = new List<string>();
+    internal readonly List<string> xssStoredRefuseRoutes = new List<string>();
     internal DecoyGuard decoys;
     internal bool contain;
     internal global::Xtarwall.XDefend.Trap trap;
@@ -58,6 +59,19 @@ public sealed class Options
 
     /// <summary>Rule ids that are switched off (also "body.too-large", "body.encoding", "body.uninspectable").</summary>
     public Options Disable(params string[] ids) { if (ids != null) disable.AddRange(ids); return this; }
+
+    /// <summary>request paths that never take any HTML (each starts with "/"): there a stored script is refused in block mode. Default none: report only.</summary>
+    public Options XssStoredRefuseRoutes(params string[] paths)
+    {
+        if (paths != null)
+        {
+            foreach (string p in paths)
+                if (p == null || !p.StartsWith("/", global::System.StringComparison.Ordinal))
+                    throw new global::System.ArgumentException("live guard: xssStoredRefuseRoutes must be request paths starting with \"/\"");
+            xssStoredRefuseRoutes.AddRange(paths);
+        }
+        return this;
+    }
 
     /// <summary>Your decoy routes and canary keys: a touch answers 404 / 401 and, in block mode, blocks the source.</summary>
     public Options Decoys(DecoyGuard d) { decoys = d; return this; }

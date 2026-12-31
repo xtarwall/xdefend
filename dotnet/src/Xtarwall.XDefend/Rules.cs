@@ -217,7 +217,7 @@ internal static class Rules
     internal sealed class Pats
     {
         internal Re sqliTautology, sqliUnionSelect, sqliStackedQuery, sqliTimeDelay, xssScriptOrJsUrl, bearerPrefix, jwtAlgNone,
-                moneyNegativeBody, moneyNegativeQuery, scannerUa, traversal, overlong, metadataNameText, metadataLiteral,
+                storedScript, moneyNegativeBody, moneyNegativeQuery, moneyReportBody, moneyReportKey, moneyReportValue, scannerUa, traversal, overlong, metadataNameText, metadataLiteral,
                 urlStart, authorityEnd, slashlessEnd, hostParseHint, nonAscii, portTail, wsRun, jsonEscape, ipToken, keyFile,
                 handler, backstop;
     }
@@ -238,13 +238,17 @@ internal static class Rules
     {
         internal readonly string id, family, title;
         internal readonly Predicate<Ctx> test;
+        /// <summary>soft (nullable): when the rule matches, true means a report-only hit: reported in both modes, never
+        /// refused, and any other matching rule wins over it.</summary>
+        internal readonly Predicate<Ctx> soft;
 
-        internal Rule(string id, string family, string title, Predicate<Ctx> test)
+        internal Rule(string id, string family, string title, Predicate<Ctx> test, Predicate<Ctx> soft)
         {
             this.id = id;
             this.family = family;
             this.title = title;
             this.test = test;
+            this.soft = soft;
         }
     }
 
@@ -260,10 +264,14 @@ internal static class Rules
         pat.sqliStackedQuery = compile("sqliStackedQuery", false);
         pat.sqliTimeDelay = compile("sqliTimeDelay", false);
         pat.xssScriptOrJsUrl = compile("xssScriptOrJsUrl", false);
+        pat.storedScript = compile("storedScript", false);
         pat.bearerPrefix = compile("bearerPrefix", false);
         pat.jwtAlgNone = compile("jwtAlgNone", false);
         pat.moneyNegativeBody = compile("moneyNegativeBody", false);
         pat.moneyNegativeQuery = compile("moneyNegativeQuery", false);
+        pat.moneyReportBody = compile("moneyReportBody", false);
+        pat.moneyReportKey = compile("moneyReportKey", false);
+        pat.moneyReportValue = compile("moneyReportValue", false);
         pat.scannerUa = compile("scannerUa", false);
         pat.traversal = compile("traversal", false);
         pat.overlong = compile("overlong", false);
@@ -293,6 +301,7 @@ internal static class Rules
         Hosts.init(Spec.at("constants"));
         foreach (string s in Spec.strings(Spec.at("constants").get("dotSegmentOk"))) DOT_SEGMENT_OK.Add(s);
         Dictionary<string, Predicate<Ctx>> tests = Rules.tests();
+        Dictionary<string, Predicate<Ctx>> softs = Rules.softs();
         var rs = new List<Js.JsObject>();
         foreach (object o in Spec.list(Spec.ROOT.get("rules"))) rs.Add(Spec.obj(o));
         rs = rs.OrderBy(r => Spec.num(r.get("order"))).ToList(); // stable, as Java's List.sort
@@ -302,7 +311,7 @@ internal static class Rules
         {
             string id = Spec.str(r.get("id"));
             if (!tests.TryGetValue(id, out Predicate<Ctx> t) || t == null) missing.Add(id);
-            else all.Add(new Rule(id, Spec.str(r.get("family")), Spec.str(r.get("title")), t));
+            else { softs.TryGetValue(id, out Predicate<Ctx> sf); all.Add(new Rule(id, Spec.str(r.get("family")), Spec.str(r.get("title")), t, sf)); }
         }
         if (missing.Count > 0) throw new InvalidOperationException("xdefend: rules.json names rules this version does not implement: " + string.Join(", ", missing));
         ALL = all.AsReadOnly();
@@ -781,9 +790,64 @@ internal static class Rules
         };
         t["authz.jwt-alg-none"] = jwtAlgNone;
         t["encoding.overlong"] = c => c.malformed;
-        t["money.negative-amount"] = c => find(pat.moneyNegativeBody, c.body) || find(pat.moneyNegativeQuery, c.query);
+        t["xss.stored-script"] = storedScriptScan;
+        t["money.negative-amount"] = c => moneyRefused(c) || moneyReported(c);
         t["probe.scanner-ua"] = c => find(pat.scannerUa, c.header("user-agent"));
         return t;
+    }
+
+    /// <summary>the report-only predicate per rule id (rules.js `soft`)</summary>
+    internal static Dictionary<string, Predicate<Ctx>> softs()
+    {
+        var s = new Dictionary<string, Predicate<Ctx>>(StringComparer.Ordinal);
+        s["xss.stored-script"] = c => !c.xssRefuseRoute;
+        s["money.negative-amount"] = c => !moneyRefused(c);
+        return s;
+    }
+
+    // ---- the stored-XSS rule's body walk (rules.js storedScriptScan) ------------------------------------
+    /// <summary>a &lt;script tag OR an inline event handler (the shared xssUnit tokenizer / backstop); NO javascript: branch.</summary>
+    internal static bool storedScriptSig(string s) => find(pat.storedScript, s) || xssUnit(s);
+
+    /// <summary>does any string value in a parsed body carry the signature? Iterative.</summary>
+    internal static bool storedScriptWalk(object root)
+    {
+        var stack = new List<object> { root };
+        while (stack.Count > 0)
+        {
+            object v = stack[stack.Count - 1];
+            stack.RemoveAt(stack.Count - 1);
+            if (v is string s) { if (storedScriptSig(s)) return true; }
+            else if (v is Js.JsObject o) { for (int i = 0; i < o.size(); i++) stack.Add(o.vals[i]); }
+            else if (v is IList x) { foreach (object y in x) stack.Add(y); }
+        }
+        return false;
+    }
+
+    /// <summary>a body the app parsed into a container (bodyObj) is walked whole; otherwise the body TEXT is JSON-parsed
+    /// ONLY when it was read whole (not truncated).</summary>
+    internal static bool storedScriptScan(Ctx c)
+    {
+        object root = null;
+        if (c.bodyObj != null) root = c.bodyObj;
+        else if (!string.IsNullOrEmpty(c.body) && !c.truncated)
+        {
+            try { root = Js.jsonParse(c.body); }
+            catch (Js.NotJson) { root = null; }
+        }
+        return root != null && storedScriptWalk(root);
+    }
+
+    /// <summary>the part of money.negative-amount that refuses in block mode</summary>
+    internal static bool moneyRefused(Ctx c) => find(pat.moneyNegativeBody, c.body) || find(pat.moneyNegativeQuery, c.query);
+
+    /// <summary>the report-only part (rules.js moneyReported): a tip or gratuity</summary>
+    internal static bool moneyReported(Ctx c)
+    {
+        if (find(pat.moneyReportBody, c.body)) return true;
+        foreach (string[] p in c.@params)
+            if (p[1] != null && find(pat.moneyReportValue, p[1]) && find(pat.moneyReportKey, p[0])) return true;
+        return false;
     }
 
     // ---- the request context -----------------------------------------------------------------------------------------
@@ -800,6 +864,8 @@ internal static class Rules
         internal object bodyObj; // a parsed JSON object or array, walked whole by the SSRF rule
         /// <summary>the body text was cut at maxBody, or could not be read as text at all (rules.js requestContext truncated)</summary>
         internal bool truncated;
+        /// <summary>the guard set this for a canonically-matched xss-stored-refuse route (a stored-script hit is refused there)</summary>
+        internal bool xssRefuseRoute;
 
         internal string header(string name)
         {
@@ -914,7 +980,15 @@ internal static class Rules
 
     internal static Rule match(Ctx c, IEnumerable<Rule> rules)
     {
-        foreach (Rule r in rules) if (r.test(c)) return r;
-        return null;
+        // a report-only match never ends the scan: the first hard match wins, and the first report-only one is the answer
+        // only when no hard rule matches
+        Rule soft = null;
+        foreach (Rule r in rules)
+        {
+            if (!r.test(c)) continue;
+            if (r.soft == null || !r.soft(c)) return r;
+            soft ??= r;
+        }
+        return soft;
     }
 }

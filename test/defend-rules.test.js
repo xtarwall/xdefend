@@ -9,6 +9,15 @@ import { FIXTURES, ORDINARY } from "./defend-fixtures.js";
 const ctxOf = (r                                                                                    ) =>
   requestContext({ method: r.method ?? "GET", url: r.url, headers: r.headers ?? {}, body: r.body }, { inspectBody: true });
 
+test("money.negative-amount: soft is false for the refusing patterns and true for the report-only ones", () => {
+  const money = RULES.find((r) => r.id === "money.negative-amount");
+  for (const [info, soft] of [[{ method: "POST", url: "/x", body: { amount: -5 } }, false], [{ url: "/x?total=-5" }, false], [{ method: "POST", url: "/x", body: { tip: -5 } }, true], [{ url: "/x?tip=-1" }, true]]) {
+    const c = ctxOf(info);
+    assert.ok(money.test(c));
+    assert.equal(money.soft(c), soft, JSON.stringify(info));
+  }
+});
+
 /** CPU time of fn on this thread, the least of 3 runs, in ms. Wall-clock time (the old measure) also counted time the
  *  test was not even scheduled, so it failed on a loaded machine; a catastrophic backtrack burns CPU on every run, so
  *  the least of three still catches it, while a one-off GC pause or descheduling cannot fail the test. */
@@ -73,6 +82,24 @@ test("no rule backtracks badly: 50 KB pathological inputs stay fast (direct and 
     const ms = cpuMs(() => matchRules(requestContext({ method: "POST", url: "/x?q=" + encodeURIComponent(s), headers: { "user-agent": s }, body: s }, { inspectBody: true, maxBody: 65_536 })));
     assert.ok(ms < 100, `the whole rule set through the context on ${JSON.stringify(s.slice(0, 12))}… took ${ms.toFixed(1)} ms of CPU`);
   }
+});
+
+test("timing: a 1 MB body and a 10,000-key body decide in linear time (stored-XSS walk + money body regex)", () => {
+  // a 1 MB body AND 10,000 parameters must stay fast. The stored-XSS walk visits every value
+  // iteratively (no recursion, no regex over the key), the money body regex is RE2-safe, and the query money read is
+  // parameter iteration — all linear, so a large body or a parameter flood cannot DoS the guard.
+  const bigObj = {};
+  for (let i = 0; i < 10_000; i++) bigObj["field" + i] = "v" + i; // 10,000 keys: the stored-XSS walk visits each once
+  bigObj.body = "y".repeat(1_000_000);                            // a 1 MB field (no script): one linear scan
+  const ms = cpuMs(() => matchRules(requestContext({ method: "POST", url: "/pay", headers: {}, body: bigObj }, { inspectBody: true, maxBody: 4_000_000 })));
+  assert.ok(ms < 400, `a 1 MB + 10,000-key body took ${ms.toFixed(1)} ms of CPU`);
+  // correctness under load: a <script among 10,000 keys is still found
+  bigObj.name = "<script>x</script>";
+  assert.equal(matchRules(requestContext({ method: "POST", url: "/pay", headers: {}, body: bigObj }, { inspectBody: true, maxBody: 4_000_000 }))?.id, "xss.stored-script");
+  // and a pathological bracket key repeated to the query cap decides in linear time 
+  const patho = "/pay?" + "[tip".repeat(2_000) + "=-5";
+  const ms2 = cpuMs(() => matchRules(requestContext({ method: "GET", url: patho, headers: {} })));
+  assert.ok(ms2 < 50, `a '[tip'*2000 key took ${ms2.toFixed(1)} ms of CPU`);
 });
 
 test("the console may switch off only the toggle list (money.negative-amount)", () => {
