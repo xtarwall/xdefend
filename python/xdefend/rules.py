@@ -1080,9 +1080,10 @@ def _money_refused(c):
 
 
 def _money_reported(c):
-    """the report-only part (rules.js moneyReported): a tip or gratuity"""
+    """the report-only part (rules.js moneyReported): a tip, gratuity or seats"""
     return bool(P["moneyReportBody"].search(c.body)) or any(
-        v is not None and P["moneyReportValue"].search(v) and P["moneyReportKey"].search(k) for k, v in c.params)
+        v is not None and (P["moneyReportValue"].search(v) and P["moneyReportKey"].search(k)
+                           or P["moneyReportSeatsValue"].search(v) and P["moneyReportSeatsKey"].search(k)) for k, v in c.params)
 
 
 _TESTS = {

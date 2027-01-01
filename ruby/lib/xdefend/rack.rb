@@ -49,10 +49,10 @@ module XDefend
         d = @guard.uninspectable_answer(info["ip"]) if info[Adapter::QUERY_DEEP] && d && d["rule"].nil? && d["respond"].nil?
       rescue Rules::TIMEOUT_ERROR => e # a global Regexp.timeout fired inside the guard: never a silent pass
         @guard.on_error(e)
-        d = @guard.uninspectable_answer(info && info["ip"])
-      rescue StandardError => e
+        d = @guard.internal_error(info && info["ip"], timeout: true)
+      rescue StandardError => e # let through unless on_internal_error is "refuse"
         @guard.on_error(e)
-        d = nil
+        d = @guard.internal_error
       end
       unless d && d["respond"]
         files = env[SPOOLS]

@@ -1314,10 +1314,13 @@ module XDefend
       P["moneyNegativeBody"].match?(c.body) || P["moneyNegativeQuery"].match?(c.query)
     end
 
-    # the report-only part (rules.js moneyReported): a tip or gratuity
+    # the report-only part (rules.js moneyReported): a tip, gratuity or seats
     def self.money_reported(c)
       P["moneyReportBody"].match?(c.body) ||
-        c.params.any? { |k, v| !v.nil? && P["moneyReportValue"].match?(v) && P["moneyReportKey"].match?(k) }
+        c.params.any? do |k, v|
+          !v.nil? && ((P["moneyReportValue"].match?(v) && P["moneyReportKey"].match?(k)) ||
+                      (P["moneyReportSeatsValue"].match?(v) && P["moneyReportSeatsKey"].match?(k)))
+        end
     end
 
     TESTS = {

@@ -1,0 +1,178 @@
+{
+ "formatVersion": 1,
+ "about": "onInternalError: a request the guard ITSELF fails on. Each case is a fresh guard, hints off, with the request below. fault 'rule' = the check of a rule throws; 'decoys' = the decoy check throws. option null = not set: the answer is the row of the port's own default (defaults). onError is told in every case. bodies: text bodies (base64, application/json) sent as POST to a block-mode guard with onInternalError 'allow': the rules read every one of them, so each is refused with 403 and onError is not told.",
+ "request": {
+  "method": "GET",
+  "url": "/hello",
+  "headers": {
+   "host": "app.example"
+  },
+  "ip": "203.0.113.7"
+ },
+ "defaults": {
+  "javascript": {
+   "rule": "allow",
+   "decoys": "allow"
+  },
+  "python": {
+   "rule": "allow",
+   "decoys": "allow"
+  },
+  "go": {
+   "rule": "allow",
+   "decoys": "allow"
+  },
+  "rust": {
+   "rule": "allow",
+   "decoys": "allow"
+  },
+  "ruby": {
+   "rule": "allow",
+   "decoys": "allow"
+  },
+  "jvm": {
+   "rule": "allow",
+   "decoys": "allow"
+  },
+  "dotnet": {
+   "rule": "refuse",
+   "decoys": "allow"
+  },
+  "php": {
+   "rule": "refuse",
+   "decoys": "refuse"
+  }
+ },
+ "cases": [
+  {
+   "id": "allow-block",
+   "option": "allow",
+   "mode": "block",
+   "expect": {
+    "respond": null,
+    "rule": null
+   }
+  },
+  {
+   "id": "allow-observe",
+   "option": "allow",
+   "mode": "observe",
+   "expect": {
+    "respond": null,
+    "rule": null
+   }
+  },
+  {
+   "id": "refuse-block",
+   "option": "refuse",
+   "mode": "block",
+   "expect": {
+    "respond": {
+     "status": 403,
+     "text": "Forbidden"
+    },
+    "rule": "body.uninspectable"
+   }
+  },
+  {
+   "id": "refuse-observe",
+   "option": "refuse",
+   "mode": "observe",
+   "expect": {
+    "respond": null
+   }
+  },
+  {
+   "id": "default-block",
+   "option": null,
+   "mode": "block",
+   "expect": {
+    "allow": {
+     "respond": null,
+     "rule": null
+    },
+    "refuse": {
+     "respond": {
+      "status": 403,
+      "text": "Forbidden"
+     },
+     "rule": "body.uninspectable"
+    }
+   }
+  },
+  {
+   "id": "default-observe",
+   "option": null,
+   "mode": "observe",
+   "expect": {
+    "respond": null
+   }
+  }
+ ],
+ "unknown": [
+  "open",
+  "closed",
+  "REFUSE",
+  "refuse ",
+  ""
+ ],
+ "bodies": [
+  {
+   "name": "nul-key-first",
+   "body64": "eyJcdTAwMDBhIjoxLCJwcmljZSI6LTV9"
+  },
+  {
+   "name": "nul-key-last",
+   "body64": "eyJwcmljZSI6LTUsIlx1MDAwMGEiOjF9"
+  },
+  {
+   "name": "nul-key-alone",
+   "body64": "eyJcdTAwMDAiOm51bGwsInByaWNlIjotNX0="
+  },
+  {
+   "name": "nul-key-nested",
+   "body64": "eyJhIjpbeyJcdTAwMDAqXHUwMDAwYiI6eyJcdTAwMDAiOjF9fV0sIm9yZGVyIjp7InByaWNlIjotNX19"
+  },
+  {
+   "name": "nul-key-spaced-and-escaped",
+   "body64": "eyAiXFwwYSIgOiAieFxcXCI6IiwgIlx1MDAwMGEiCjoJIlx1MDAwMCIsICJwcmljZSI6LTUgfQ=="
+  },
+  {
+   "name": "own-property-names",
+   "body64": "eyJfX3Byb3RvX18iOm51bGwsImNvbnN0cnVjdG9yIjoxLCJoYXNPd25Qcm9wZXJ0eSI6MSwidG9KU09OIjoxLCJ0b1N0cmluZyI6MSwibGVuZ3RoIjotMSwicHJpY2UiOi01fQ=="
+  },
+  {
+   "name": "lone-surrogates",
+   "body64": "eyJcdWRjMDBcdWQ4MDAiOiJcdWQ4MDAiLCJwcmljZSI6LTV9"
+  },
+  {
+   "name": "numbers-out-of-range",
+   "body64": "eyJhIjoxZTk5OSwiYiI6LTFlOTk5LCJjIjoxZS05OTksImQiOjk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5LCJwcmljZSI6LTV9"
+  },
+  {
+   "name": "duplicate-keys",
+   "body64": "eyJhIjoxLCJhIjp7fSwiYSI6W10sInByaWNlIjotNX0="
+  },
+  {
+   "name": "nested",
+   "body64": "eyJhIjpbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW11dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dLCJwcmljZSI6LTV9"
+  }
+ ],
+ "unreadRequest": {
+  "about": "the adapter could not read the request at all (not even the headers), block mode, body inspection off. Run by PHP, Python and Ruby. null = not set.",
+  "expect": [
+   [
+    null,
+    null
+   ],
+   [
+    "allow",
+    null
+   ],
+   [
+    "refuse",
+    403
+   ]
+  ]
+ }
+}

@@ -80,11 +80,16 @@ fn money_refused(c: &Ctx) -> bool {
     pat().money_negative_body.is_match(&c.body) || pat().money_negative_query.is_match(&c.query)
 }
 
-/// the report-only part (rules.js moneyReported): a tip or gratuity
+/// the report-only part (rules.js moneyReported): a tip, gratuity or seats
 fn money_reported(c: &Ctx) -> bool {
     let p = pat();
     p.money_report_body.is_match(&c.body)
-        || c.params.iter().any(|x| x.v.as_ref().is_some_and(|v| p.money_report_value.is_match(v)) && p.money_report_key.is_match(&x.k))
+        || c.params.iter().any(|x| {
+            x.v.as_ref().is_some_and(|v| {
+                (p.money_report_value.is_match(v) && p.money_report_key.is_match(&x.k))
+                    || (p.money_report_seats_value.is_match(v) && p.money_report_seats_key.is_match(&x.k))
+            })
+        })
 }
 
 /// sqliTautology through its RE2 route: the re2Portable form anchored at EVERY ' of the text; a hit when group 1 ==

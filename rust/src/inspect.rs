@@ -314,18 +314,22 @@ impl Inspection {
     }
 
     /// The decision, once the body is read: `ended` = the stream ended (read whole), `read_error` = it failed.
-    /// Fails open: a panic inside the guard lets the request through.
+    /// A panic inside the guard lets the request through, unless `on_internal_error` is `Refuse`.
     pub fn finish(&mut self, ended: bool, read_error: bool) -> (Decision, Report) {
         let mode = self.guard.mode();
         let ip_unknown = self.info.ip.is_empty();
         if self.failed {
-            return (Decision::default(), Report { mode, ip_unknown, ..Default::default() });
+            let d = self.guard.internal_error();
+            let rule = d.rule.clone();
+            return (d, Report { rule, mode, ip_unknown, ..Default::default() });
         }
         match catch_unwind(AssertUnwindSafe(|| self.decide(ended, read_error))) {
             Ok(x) => x,
             Err(_) => {
                 self.guard.on_error("xdefend: middleware: panic");
-                (Decision::default(), Report { mode, ip_unknown, ..Default::default() })
+                let d = self.guard.internal_error();
+                let rule = d.rule.clone();
+                (d, Report { rule, mode, ip_unknown, ..Default::default() })
             }
         }
     }

@@ -82,7 +82,7 @@ There is no formatter for the JavaScript. Write like the lines around yours and 
 2. Two spaces, double quotes, semicolons.
 3. No dependency and no network code in the library. A test fails if either gets in.
 4. A rule keys on something an ordinary user never sends. When in doubt, it does not match.
-5. The guard never breaks the app: on an error the request goes through.
+5. The guard never breaks the app: on an error the request goes through (.NET and PHP refuse it in block mode; `onInternalError` sets it in every language).
 6. Every request is hostile input: every pattern, loop and table has a limit.
 7. New behaviour is off, or only reports, until the user switches it on.
 8. Go is formatted with `gofmt`. Rust passes `cargo clippy --all-features --all-targets -- -D warnings`. Comments say why, in plain English.

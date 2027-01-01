@@ -23,6 +23,6 @@ body:
     attributes:
       label: Version, language and system
       description: The XDefend version, the language and framework with their versions, and your operating system.
-      placeholder: XDefend 0.1.15, Python 3.13 with FastAPI, Ubuntu 24.04
+      placeholder: XDefend 0.1.16, Python 3.13 with FastAPI, Ubuntu 24.04
     validations:
       required: true

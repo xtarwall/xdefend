@@ -139,6 +139,11 @@ type Options struct {
 	// Content-Length (chunked, or HTTP/2 with neither header) is treated as not read whole (403, rule body.unscanned):
 	// code that ran before the guard may have read part of it unseen. Does nothing when InspectBody is off.
 	FailClosedUnknownLength bool
+	// OnInternalError: what happens to a request when the guard ITSELF fails on it (a panic in a rule or a decoy check):
+	// AllowOnError lets it through, RefuseOnError answers the normal 403 in Block mode (rule body.uninspectable). Observe
+	// mode never refuses, the error is never shown, and OnError runs either way. "" (not set) = AllowOnError. Any other
+	// value panics in New.
+	OnInternalError InternalError
 	// Hints: Bool(false) = never print the one-time hint line.
 	Hints *bool
 	// Now: the clock in milliseconds (tests). Default: the wall clock.
@@ -441,6 +446,7 @@ type Guard struct {
 	uninspectOn             bool
 	unscannedOn             bool
 	strictUploads           bool            // opt-in, default off: refuse a multipart part the guard could not fully inspect
+	refuseOnError           bool            // OnInternalError is RefuseOnError
 	failClosedUnknownLength bool            // opt-in, default off (0.1.10 item 21): a body with no Content-Length is unread under a slammed body rule
 	xssRefuseRoutes         map[string]bool // the XSSStoredRefuseRoutes, canonicalised with the slam case fold; nil = none
 	proxyHops               int
@@ -476,6 +482,27 @@ type Guard struct {
 	bucketAt float64
 }
 
+// InternalError is the value of Options.OnInternalError.
+type InternalError string
+
+const (
+	AllowOnError  InternalError = "allow"  // a request the guard fails on goes through
+	RefuseOnError InternalError = "refuse" // it is answered 403 in Block mode
+)
+
+// internalError is the decision when the guard itself failed (OnError was told): let through, or with RefuseOnError the
+// normal 403 in Block mode. It never names the error and never counts toward the rate limit.
+func (g *Guard) internalError() Decision {
+	if !g.refuseOnError {
+		return Decision{}
+	}
+	d := Decision{Rule: uninspectableID}
+	if g.Mode() == Block {
+		d.Respond = respond(spec.Guard.Responses.Blocked)
+	}
+	return d
+}
+
 // New returns a guard. It never contacts anything itself: there is no network code in this package (a Reporter you
 // pass is the only part that may).
 func New(o Options) *Guard {
@@ -503,6 +530,13 @@ func New(o Options) *Guard {
 	}
 	if o.Mode == Block {
 		g.localMode = Block
+	}
+	switch o.OnInternalError {
+	case "", AllowOnError:
+	case RefuseOnError:
+		g.refuseOnError = true
+	default:
+		panic(`xdefend: OnInternalError must be "allow" (AllowOnError) or "refuse" (RefuseOnError)`)
 	}
 	g.trip = parseTripwire(o.ResponseTripwire)
 	off := map[string]bool{}
@@ -959,12 +993,13 @@ func (g *Guard) xssRouteHit(path string) bool {
 	return g.xssRefuseRoutes != nil && g.xssRefuseRoutes[CanonPath(path, g.console.slamCase)]
 }
 
-// Decide decides one request. It never panics: any error inside the guard lets the request through (OnError is told).
+// Decide decides one request. It never panics: any error inside the guard lets the request through (OnError is told),
+// or refuses it in Block mode with Options.OnInternalError set to RefuseOnError.
 func (g *Guard) Decide(info Info) (d Decision) {
 	defer func() {
 		if e := recover(); e != nil {
 			g.onError(fmt.Errorf("xdefend: %v", e))
-			d = Decision{}
+			d = g.internalError()
 		}
 	}()
 	R := spec.Guard.Responses
@@ -988,7 +1023,11 @@ func (g *Guard) Decide(info Info) (d Decision) {
 			Headers: map[string]string{R.Limited.RetryAfterHeader: strconv.Itoa(int(math.Ceil(wait / 1000)))}}}
 	}
 	if g.decoys != nil {
-		if hit := g.inspectDecoys(info); hit != nil {
+		hit, failed := g.inspectDecoys(info)
+		if failed && g.refuseOnError && blocking {
+			return g.internalError()
+		}
+		if hit != nil {
 			g.mu.Lock()
 			added := g.blockIP(info.IP, g.blockMs)
 			g.mu.Unlock()
@@ -1328,14 +1367,14 @@ func (g *Guard) note(ip string) {
 	g.noteMatch(ip)
 }
 
-func (g *Guard) inspectDecoys(info Info) (hit *DecoyHit) {
+func (g *Guard) inspectDecoys(info Info) (hit *DecoyHit, failed bool) {
 	defer func() {
 		if e := recover(); e != nil {
 			g.onError(fmt.Errorf("xdefend: decoys: %v", e))
-			hit = nil
+			hit, failed = nil, true
 		}
 	}()
-	return g.decoys.Inspect(info)
+	return g.decoys.Inspect(info), false
 }
 
 // slamIneffective: a slammed body-reading rule covers a request carrying a body (Content-Length > 0 or

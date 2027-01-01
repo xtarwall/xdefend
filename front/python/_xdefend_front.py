@@ -71,6 +71,9 @@ def build_guard(guard, mode, env, guard_options):
         sys.stderr.write('xdefend: XDEFEND_MODE must be observe or block (got "%s"): observing\n' % m)
         m = "observe"
     opts = {"disable": [s.strip() for s in (env.get("XDEFEND_DISABLE") or "").split(",") if s.strip()], "hints": False}
+    on_err = (env.get("XDEFEND_ON_INTERNAL_ERROR") or "").strip().lower()
+    if on_err:
+        opts["on_internal_error"] = on_err  # an unknown value stops at start (create_guard raises)
     opts.update(guard_options)
     if "on_event" not in opts and "onEvent" not in opts and log is not False \
             and (env.get("XDEFEND_LOG") or "").strip().lower() != "off":

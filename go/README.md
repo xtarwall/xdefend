@@ -108,6 +108,40 @@ response, error pages included, before `done` runs (echo: `if err := next(c); er
 (`ProxyHops`, `IPOf`), body limits and every option: the
 [Go section of the main README](https://github.com/xtarwall/xdefend#go) and the doc comments on `Options`.
 
+## When the guard itself fails
+
+A bug or a limit inside the guard can make a check throw. You choose what happens to that one request: `allow` lets it
+through, `refuse` answers the normal 403. The option changes nothing until you set it, and then it means the same in every
+language:
+
+| Language | Nothing set | To let it through | To refuse it |
+|---|---|---|---|
+| JavaScript | goes through | `onInternalError: "allow"` | `onInternalError: "refuse"` |
+| Python | goes through | `on_internal_error="allow"` | `on_internal_error="refuse"` |
+| Go | goes through | `OnInternalError: xdefend.AllowOnError` | `OnInternalError: xdefend.RefuseOnError` |
+| Rust | goes through | `on_internal_error: OnInternalError::Allow` | `on_internal_error: OnInternalError::Refuse` |
+| Java, Kotlin | goes through | `.onInternalError(InternalError.ALLOW)` | `.onInternalError(InternalError.REFUSE)` |
+| Ruby | goes through, but a regex that ran past its time limit is refused | `on_internal_error: "allow"` | `on_internal_error: "refuse"` |
+| .NET | refused, but a decoy check that throws goes on to the rules | `.OnInternalError(InternalError.Allow)` | `.OnInternalError(InternalError.Refuse)` |
+| PHP | refused | `'onInternalError' => 'allow'` | `'onInternalError' => 'refuse'` |
+| Front door | goes through, but the proxy answers 502 when it fails itself | `XDEFEND_ON_INTERNAL_ERROR=allow` | `XDEFEND_ON_INTERNAL_ERROR=refuse` |
+
+- Refusing happens in block mode only. Observe mode never refuses.
+- The answer is the same 403 as for a match, with the rule id `body.uninspectable`. It never shows the error. Your error
+  hook (`onError`) is told either way.
+- Any other value stops your app at start with a clear message. PHP has no start: there every request is a 500 until you
+  correct the value, and the reason is in the PHP error log.
+- **Which one?** `refuse` closes the gap an attacker could use who finds a request that makes a check fail. `allow` keeps a
+  bug in the guard from turning real visitors away. Several languages in one system: set the same value in all of them.
+- In .NET and PHP `allow` is weaker than leaving the option out, because both refuse when nothing is set (.NET except for a
+  decoy check, and both only while `body.uninspectable` is not disabled).
+- Not covered, as before: your own functions (`identityOf`, `ipOf`, `onEvent`, the contain hooks), the response tripwire, and
+  a denial your console ordered (always refused).
+- **A request body whose stream fails while the guard reads it** is not the same in every language. Python and PHP treat it
+  as an error inside the guard, so this option decides. In JavaScript (Worker) and Ruby the request goes through, also with
+  `refuse`. Go, Java, .NET and Rust answer 413 whatever the option says, but in Go, Java and .NET a multipart body whose
+  stream fails goes through.
+
 ## Canary locations (optional)
 
 A canary may carry where it was planted, from a closed list (`env_file, client_bundle, html_comment, api_response,

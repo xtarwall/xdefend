@@ -148,9 +148,9 @@ class XDefendMiddleware(object):
             info = info_from_environ(self.guard, request.META, read_body, read_all)
             info["request"] = request  # handed only to a contain trap's identify()
             d = self.guard.decide(info)
-        except Exception as e:  # fail open
+        except Exception as e:  # let through unless on_internal_error is "refuse"
             self.guard._on_error(e)
-            d = None
+            d = self.guard.internal_error()
         if not d or not d["respond"]:
             trip = self.guard._trip is not None   # gated only on the tripwire: a failed info gets the minimal one
             if trip and info is None:

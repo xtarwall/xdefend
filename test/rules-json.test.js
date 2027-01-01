@@ -67,7 +67,7 @@ test("each portable form matches exactly what the JS regex matches (no i flag ne
     assert.equal(p.js, orig.source); assert.equal(p.flags, orig.flags);
     const flags = /\\[1-9]/.test(p.portable) ? p.flags : withoutI(p.flags);
     const port = new RegExp(p.portable, flags);
-    assert.doesNotMatch(p.portable.replace("[\\d\\D]", ""), /\\[swdSWDu]/, `${name}: the portable form still uses \\s \\w \\d or \\u`);
+    assert.doesNotMatch(p.portable.replaceAll("[\\d\\D]", ""), /\\[swdSWDu]/, `${name}: the portable form still uses \\s \\w \\d or \\u`);
     for (const s of CORPUS) assert.deepEqual(allMatches(port, s), allMatches(new RegExp(orig.source, orig.flags), s), `${name} differs on ${JSON.stringify(s.slice(0, 80))}`);
   }
 });

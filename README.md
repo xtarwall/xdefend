@@ -198,7 +198,7 @@ Every request is checked locally against the rules in `rules.js`. No request bod
 | `xss.stored-script` | injection | a script tag or inline event handler in a request body. Report only, for every field. To refuse it on paths that never take HTML, list them in `xssStoredRefuseRoutes` |
 | `authz.jwt-alg-none` | authz | a bearer token whose header says it is unsigned |
 | `encoding.overlong` | injection | an overlong UTF-8 or legacy %u percent-encoding in the URL (no browser produces one) |
-| `money.negative-amount` | business-logic | a negative amount, price, quantity or total (disable it if your API takes signed adjustments). Report only: a negative tip or gratuity |
+| `money.negative-amount` | business-logic | a negative amount, price, quantity or total (disable it if your API takes signed adjustments). Report only: a negative tip or gratuity, or a negative number of `seats` other than -1 |
 | `probe.scanner-ua` | data-exposure | the user agent of a well-known automated vulnerability scanner |
 
 Every rule keys on something an ordinary user of a web app never sends, and every rule has must-fire and
@@ -230,7 +230,8 @@ The guard never breaks your app:
   `waitUntil` in a Worker), and a plug-in that throws or rejects never stops an answer;
 - the plug-in gives every console call a timeout (`timeoutMs`, default 3 s), runs at most `maxInFlight` (16) at once,
   and folds repeats of one rule and source into one event with a count;
-- any error inside the guard lets the request through and calls your `onError`;
+- any error inside the guard lets the request through and calls your `onError` (this is the JavaScript guard; .NET and PHP
+  refuse, and every language has a switch: [When the guard itself fails](#when-the-guard-itself-fails));
 - a console answer is applied only if its HMAC signature verifies (over the exact body, within 5 minutes, for your
   organization id). An answer that does not verify is ignored, so nobody else can switch your guard to block mode or
   get a user blocked through it.
@@ -242,6 +243,40 @@ and 32.7 µs (Java/Kotlin), with p99 at 1,317.8 µs and 3,960.8 µs. These are f
 benign, attack and decoy requests, including 4 to 108 KB tokens and bodies. Under PHP-FPM the guard and its rules are
 built for every request: about 170 µs at p50 with opcache. Method, every percentile and the commands to re-run it:
 [docs/LATENCY.md](docs/LATENCY.md).
+
+### When the guard itself fails
+
+A bug or a limit inside the guard can make a check throw. You choose what happens to that one request: `allow` lets it
+through, `refuse` answers the normal 403. The option changes nothing until you set it, and then it means the same in every
+language:
+
+| Language | Nothing set | To let it through | To refuse it |
+|---|---|---|---|
+| JavaScript | goes through | `onInternalError: "allow"` | `onInternalError: "refuse"` |
+| Python | goes through | `on_internal_error="allow"` | `on_internal_error="refuse"` |
+| Go | goes through | `OnInternalError: xdefend.AllowOnError` | `OnInternalError: xdefend.RefuseOnError` |
+| Rust | goes through | `on_internal_error: OnInternalError::Allow` | `on_internal_error: OnInternalError::Refuse` |
+| Java, Kotlin | goes through | `.onInternalError(InternalError.ALLOW)` | `.onInternalError(InternalError.REFUSE)` |
+| Ruby | goes through, but a regex that ran past its time limit is refused | `on_internal_error: "allow"` | `on_internal_error: "refuse"` |
+| .NET | refused, but a decoy check that throws goes on to the rules | `.OnInternalError(InternalError.Allow)` | `.OnInternalError(InternalError.Refuse)` |
+| PHP | refused | `'onInternalError' => 'allow'` | `'onInternalError' => 'refuse'` |
+| Front door | goes through, but the proxy answers 502 when it fails itself | `XDEFEND_ON_INTERNAL_ERROR=allow` | `XDEFEND_ON_INTERNAL_ERROR=refuse` |
+
+- Refusing happens in block mode only. Observe mode never refuses.
+- The answer is the same 403 as for a match, with the rule id `body.uninspectable`. It never shows the error. Your error
+  hook (`onError`) is told either way.
+- Any other value stops your app at start with a clear message. PHP has no start: there every request is a 500 until you
+  correct the value, and the reason is in the PHP error log.
+- **Which one?** `refuse` closes the gap an attacker could use who finds a request that makes a check fail. `allow` keeps a
+  bug in the guard from turning real visitors away. Several languages in one system: set the same value in all of them.
+- In .NET and PHP `allow` is weaker than leaving the option out, because both refuse when nothing is set (.NET except for a
+  decoy check, and both only while `body.uninspectable` is not disabled).
+- Not covered, as before: your own functions (`identityOf`, `ipOf`, `onEvent`, the contain hooks), the response tripwire, and
+  a denial your console ordered (always refused).
+- **A request body whose stream fails while the guard reads it** is not the same in every language. Python and PHP treat it
+  as an error inside the guard, so this option decides. In JavaScript (Worker) and Ruby the request goes through, also with
+  `refuse`. Go, Java, .NET and Rust answer 413 whatever the option says, but in Go, Java and .NET a multipart body whose
+  stream fails goes through.
 
 ## How a source is keyed
 
@@ -822,12 +857,12 @@ On Maven Central as `com.xtarwall:xdefend`:
 <dependency>
   <groupId>com.xtarwall</groupId>
   <artifactId>xdefend</artifactId>
-  <version>0.1.15</version>
+  <version>0.1.16</version>
 </dependency>
 ```
 
 ```kotlin
-implementation("com.xtarwall:xdefend:0.1.15") // Gradle
+implementation("com.xtarwall:xdefend:0.1.16") // Gradle
 ```
 
 Or build it from `jvm/` with `mvn install`.
@@ -1362,7 +1397,8 @@ minute caps, a running limit per hook and one tarpit wait per source; the notes 
 | `trap` | none | `{ slam: true }` applies verified slams (see Slam); `caseSensitivePaths: true` if your routes are case-sensitive; the contain hooks and `tarpit` (see Contain) |
 | `contain` | `false` | `true` lets the guard call your contain hooks and tarpit, in your own block mode only (see Contain); opt-in, off by default |
 | `hints` | `true` | local-only mode: one `console.info` line per process on the first match or block (rule id and mode only, never request data); `false` = never |
-| `onError` | none | told about anything that went wrong; the request is served regardless |
+| `onInternalError` | not set (goes through) | `"allow"` or `"refuse"`: what happens to a request the guard itself fails on (see [When the guard itself fails](#when-the-guard-itself-fails)) |
+| `onError` | none | told about anything that went wrong; what happens to the request is `onInternalError` |
 
 The console's own settings (`consoleUrl`, `orgId`, `tripKey`, `pullSeconds`, `timeoutMs`, `maxInFlight`,
 `coalesceMs`, `fetch`) are options of `createConsoleReporter`.
