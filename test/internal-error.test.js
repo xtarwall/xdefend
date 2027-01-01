@@ -42,3 +42,16 @@ test("internal error: express() and worker() answer a plain 403 on refuse and ca
     assert.deepEqual([r.status, await r.text()], out);
   }
 });
+
+test("internal error: bodies the rules must read, with allow", async () => {
+  for (const b of C.bodies) {
+    const errors = [];
+    const g = createLiveGuard({ mode: "block", hints: false, onInternalError: "allow", onError: (e) => errors.push(e) });
+    const text = Buffer.from(b.body64, "base64").toString();
+    for (const body of [text, JSON.parse(text)]) {
+      const d = await g.decide({ method: "POST", url: "/order", headers: { "content-type": "application/json" }, body });
+      assert.equal(d.respond?.status, 403, b.name);
+    }
+    assert.deepEqual(errors, [], b.name);
+  }
+});

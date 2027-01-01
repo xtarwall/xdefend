@@ -1,6 +1,6 @@
 {
  "formatVersion": 1,
- "about": "onInternalError: a request the guard ITSELF fails on. Each case is a fresh guard, hints off, with the request below. fault 'rule' = the check of a rule throws; 'decoys' = the decoy check throws. option null = not set: the answer is the row of the port's own default (defaults). onError is told in every case.",
+ "about": "onInternalError: a request the guard ITSELF fails on. Each case is a fresh guard, hints off, with the request below. fault 'rule' = the check of a rule throws; 'decoys' = the decoy check throws. option null = not set: the answer is the row of the port's own default (defaults). onError is told in every case. bodies: text bodies (base64, application/json) sent as POST to a block-mode guard with onInternalError 'allow': the rules read every one of them, so each is refused with 403 and onError is not told.",
  "request": {
   "method": "GET",
   "url": "/hello",
@@ -115,5 +115,64 @@
   "REFUSE",
   "refuse ",
   ""
- ]
+ ],
+ "bodies": [
+  {
+   "name": "nul-key-first",
+   "body64": "eyJcdTAwMDBhIjoxLCJwcmljZSI6LTV9"
+  },
+  {
+   "name": "nul-key-last",
+   "body64": "eyJwcmljZSI6LTUsIlx1MDAwMGEiOjF9"
+  },
+  {
+   "name": "nul-key-alone",
+   "body64": "eyJcdTAwMDAiOm51bGwsInByaWNlIjotNX0="
+  },
+  {
+   "name": "nul-key-nested",
+   "body64": "eyJhIjpbeyJcdTAwMDAqXHUwMDAwYiI6eyJcdTAwMDAiOjF9fV0sIm9yZGVyIjp7InByaWNlIjotNX19"
+  },
+  {
+   "name": "nul-key-spaced-and-escaped",
+   "body64": "eyAiXFwwYSIgOiAieFxcXCI6IiwgIlx1MDAwMGEiCjoJIlx1MDAwMCIsICJwcmljZSI6LTUgfQ=="
+  },
+  {
+   "name": "own-property-names",
+   "body64": "eyJfX3Byb3RvX18iOm51bGwsImNvbnN0cnVjdG9yIjoxLCJoYXNPd25Qcm9wZXJ0eSI6MSwidG9KU09OIjoxLCJ0b1N0cmluZyI6MSwibGVuZ3RoIjotMSwicHJpY2UiOi01fQ=="
+  },
+  {
+   "name": "lone-surrogates",
+   "body64": "eyJcdWRjMDBcdWQ4MDAiOiJcdWQ4MDAiLCJwcmljZSI6LTV9"
+  },
+  {
+   "name": "numbers-out-of-range",
+   "body64": "eyJhIjoxZTk5OSwiYiI6LTFlOTk5LCJjIjoxZS05OTksImQiOjk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5LCJwcmljZSI6LTV9"
+  },
+  {
+   "name": "duplicate-keys",
+   "body64": "eyJhIjoxLCJhIjp7fSwiYSI6W10sInByaWNlIjotNX0="
+  },
+  {
+   "name": "nested",
+   "body64": "eyJhIjpbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW11dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dLCJwcmljZSI6LTV9"
+  }
+ ],
+ "unreadRequest": {
+  "about": "the adapter could not read the request at all (not even the headers), block mode, body inspection off. Only ports whose adapter can be made to fail this way from a test run it. null = not set.",
+  "expect": [
+   [
+    null,
+    null
+   ],
+   [
+    "allow",
+    null
+   ],
+   [
+    "refuse",
+    403
+   ]
+  ]
+ }
 }

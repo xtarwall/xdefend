@@ -52,6 +52,21 @@ class InternalErrorTest {
     }
 
     @Test
+    void bodiesTheRulesMustRead() throws Exception {
+        List<?> bodies = ConformanceTest.l(ConformanceTest.o(ConformanceTest.load("conformance/internal-error-cases.json")).get("bodies"));
+        assertTrue(bodies.size() >= 10);
+        for (Object x : bodies) {
+            String name = (String) ConformanceTest.o(x).get("name");
+            String body = new String(java.util.Base64.getDecoder().decode((String) ConformanceTest.o(x).get("body64")), java.nio.charset.StandardCharsets.UTF_8);
+            AtomicInteger told = new AtomicInteger();
+            XDefend g = XDefend.create(new Options().mode(Mode.BLOCK).hints(false).onInternalError(InternalError.ALLOW).onError(e -> told.incrementAndGet()));
+            Decision d = g.decide(Info.of("POST", "/order").header("content-type", "application/json").body(body));
+            assertTrue(d.respond() != null && d.respond().status() == 403, name);
+            assertEquals(0, told.get(), name);
+        }
+    }
+
+    @Test
     void nullStopsAtStart() {
         assertTrue(assertThrows(IllegalArgumentException.class, () -> new Options().onInternalError(null)).getMessage().contains("onInternalError must be"));
     }

@@ -40,6 +40,25 @@ class TestInternalError < Minitest::Test
     assert_nil off["respond"], "the disabled rule still turns the default refusal off"
   end
 
+  def test_bodies_the_rules_must_read
+    C["bodies"].each do |b|
+      errors = []
+      g = XDefend.create(mode: "block", hints: false, on_internal_error: "allow", on_error: ->(e) { errors << e })
+      d = g.decide({ "method" => "POST", "url" => "/order", "headers" => { "content-type" => "application/json" }, "body" => b["body64"].unpack1("m").force_encoding("UTF-8") })
+      assert_equal 403, d["respond"] && d["respond"]["status"], b["name"]
+      assert_empty errors, b["name"]
+    end
+  end
+
+  def test_unread_request
+    require "xdefend/rack"
+    C["unreadRequest"]["expect"].each do |option, status|
+      g = XDefend.create(mode: "block", hints: false, inspect_body: false, on_internal_error: option)
+      env = Hash.new { |_h, k| raise "secret detail" unless k == XDefend::Rack::SPOOLS } # reading the request raises
+      assert_equal status || 200, XDefend::Rack.new(->(_e) { [200, {}, ["app"]] }, g).call(env)[0], option.inspect
+    end
+  end
+
   def test_unknown_value_stops_at_start
     (C["unknown"] + [true, 1]).each do |v|
       e = assert_raises(ArgumentError) { XDefend.create(on_internal_error: v) }

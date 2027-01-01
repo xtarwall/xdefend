@@ -52,6 +52,23 @@ public class InternalErrorTests
     }
 
     [Fact]
+    public void BodiesTheRulesMustRead()
+    {
+        var bodies = ConformanceTests.L(ConformanceTests.O(ConformanceTests.Load("conformance/internal-error-cases.json")).get("bodies"));
+        Assert.True(bodies.Count >= 10);
+        foreach (object x in bodies)
+        {
+            string name = (string)ConformanceTests.O(x).get("name");
+            string body = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String((string)ConformanceTests.O(x).get("body64")));
+            int told = 0;
+            XDefend g = XDefend.Create(new Options().Mode(Mode.Block).Hints(false).OnInternalError(InternalError.Allow).OnError(_ => told++));
+            Decision d = g.Decide(Info.Of("POST", "/order").Header("content-type", "application/json").Body(body));
+            Assert.True(d.Respond != null && d.Respond.Status == 403, name);
+            Assert.True(told == 0, name);
+        }
+    }
+
+    [Fact]
     public void UnknownValueStopsAtStart() =>
         Assert.Contains("OnInternalError must be", Assert.Throws<ArgumentException>(() => new Options().OnInternalError((InternalError)7)).Message, StringComparison.Ordinal);
 

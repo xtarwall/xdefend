@@ -2564,6 +2564,17 @@ final class XDefend
         }
     }
 
+    /** a JSON body (or body view) with a key that starts with "\0" */
+    private static function nulKeyBody(array $info): bool
+    {
+        foreach ([$info['body'] ?? null, ...array_values(is_array($info['views'] ?? null) ? $info['views'] : [])] as $b) {
+            if (is_string($b) && Js::jsonNulKey($b)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private function bodyCut(array $info): bool
     {
         if (is_array($info['views'] ?? null) && $info['views']) {
@@ -2852,9 +2863,14 @@ final class XDefend
                 $r = Rules::UNINSPECTABLE;
             }
             $ur = null;
-            if ($ib) {
+            if (!empty($info['requestUnread']) && $this->onInternalError === 'refuse') {
+                $ur = Rules::UNINSPECTABLE; // not even the headers were read: refused whatever inspectBody is
+            } elseif ($ib) {
                 $unread = $info['unread'] ?? null;
                 if (($this->uninspectableOn || (!empty($info['readFailed']) && $this->refusesErrors())) && !empty($info['uninspectable'])) {
+                    $ur = Rules::UNINSPECTABLE;
+                } elseif ($this->uninspectableOn && self::nulKeyBody($info)) {
+                    // the rules read such a body (above), but PHP code may not: a verdict on the request, not an error
                     $ur = Rules::UNINSPECTABLE;
                 } elseif ($unread === 'too-large' && $this->tooLargeOn) {
                     $ur = Rules::TOO_LARGE;

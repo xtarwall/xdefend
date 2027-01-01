@@ -1,7 +1,9 @@
 //! on_internal_error: what happens to a request the guard ITSELF fails on. The rows of
 //! conformance/internal-error-cases.json for a rule that throws (an unknown value does not compile here).
+mod common;
 use std::sync::{Arc, Mutex};
-use xdefend::{Decision, Info, Mode, OnInternalError, Options, Response, XDefend};
+use xdefend::__internals::json_parse;
+use xdefend::{Body, Decision, Info, Mode, OnInternalError, Options, Response, XDefend};
 
 #[test]
 fn internal_error_cases() {
@@ -31,4 +33,28 @@ fn internal_error_cases() {
         assert_eq!(d, want, "{option:?} {mode:?}");
         assert_eq!(*told.lock().unwrap(), 1, "on_error is told");
     }
+}
+
+#[test]
+fn bodies_the_rules_must_read() {
+    let Some(text) = common::repo_file("conformance/internal-error-cases.json") else { return };
+    assert!(json_parse(&text).is_some());
+    let mut n = 0;
+    for part in text.split("\"body64\": \"").skip(1) {
+        let body = String::from_utf8(common::b64decode(part.split('"').next().unwrap())).unwrap();
+        let told = Arc::new(Mutex::new(0));
+        let t = told.clone();
+        let g = XDefend::new(Options {
+            mode: Mode::Block,
+            hints: false,
+            on_internal_error: OnInternalError::Allow,
+            on_error: Some(Arc::new(move |_: &str| *t.lock().unwrap() += 1)),
+            ..Default::default()
+        });
+        let d = g.decide(&Info { method: "POST".into(), url: "/order".into(), body: Body::Text(body.clone()), ..Default::default() });
+        assert_eq!(d.respond.map(|r| r.status), Some(403), "{body}");
+        assert_eq!(*told.lock().unwrap(), 0, "{body}");
+        n += 1;
+    }
+    assert!(n >= 10);
 }

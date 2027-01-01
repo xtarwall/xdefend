@@ -1,4 +1,5 @@
 """on_internal_error: what happens to a request the guard ITSELF fails on (conformance/internal-error-cases.json)."""
+import base64
 import io
 import json
 import os
@@ -59,3 +60,21 @@ def test_wsgi(option, status, where):
     seen = []
     out = g.wsgi(lambda e, s: (s("200 OK", []), [b"app"])[1])(env, lambda s, h, x=None: seen.append(s))
     assert (int(seen[0][:3]), b"".join(out)) == (status, b"app" if status == 200 else b"Forbidden")
+
+
+@pytest.mark.parametrize("b", C.get("bodies", []), ids=lambda b: b["name"])
+def test_body_the_rules_must_read(b):
+    errors = []
+    g = create_guard(mode="block", hints=False, on_internal_error="allow", on_error=errors.append)
+    d = g.decide({"method": "POST", "url": "/order", "headers": {"content-type": "application/json"}, "ip": None, "body": base64.b64decode(b["body64"]).decode()})
+    assert d["respond"] and d["respond"]["status"] == 403
+    assert errors == []
+
+
+@pytest.mark.parametrize("option,status", C.get("unreadRequest", {}).get("expect", []))
+def test_unread_request(option, status):
+    g = create_guard(mode="block", hints=False, inspect_body=False, on_internal_error=option)
+    g.ip_from = boom
+    seen = []
+    g.wsgi(lambda e, s: (s("200 OK", []), [b"app"])[1])({"REQUEST_METHOD": "GET", "PATH_INFO": "/hello", "REMOTE_ADDR": "203.0.113.7", "wsgi.input": io.BytesIO(b"")}, lambda s, h, x=None: seen.append(int(s[:3])))
+    assert seen == [status or 200]

@@ -3,6 +3,7 @@ package xdefend
 // OnInternalError: what happens to a request the guard ITSELF fails on (conformance/internal-error-cases.json).
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -29,6 +30,10 @@ type ieFile struct {
 		Expect   map[string]json.RawMessage
 	}
 	Unknown []string
+	Bodies  []struct {
+		Name   string
+		Body64 []byte
+	}
 }
 
 func ieGuard(o Options) *Guard {
@@ -66,6 +71,19 @@ func TestInternalErrorCases(t *testing.T) {
 		}
 		if told != 1 {
 			t.Errorf("%s: OnError told %d times", c.ID, told)
+		}
+	}
+	if len(f.Bodies) == 0 {
+		t.Error("no bodies")
+	}
+	for _, b := range f.Bodies {
+		g := New(Options{Mode: Block, Hints: Bool(false), OnInternalError: AllowOnError, OnError: func(e error) { t.Errorf("%s: OnError %v", b.Name, e) }})
+		r := httptest.NewRequest("POST", "/order", bytes.NewReader(b.Body64))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		g.Middleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(w, r)
+		if w.Code != 403 {
+			t.Errorf("%s: %d, want 403", b.Name, w.Code)
 		}
 	}
 	for _, v := range f.Unknown {
