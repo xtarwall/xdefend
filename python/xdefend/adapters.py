@@ -905,9 +905,9 @@ def asgi_middleware(guard, app):
             if kind:
                 _mark_length_unknown(info, headers, views, _asgi_h1(scope))
             d = guard.decide(info)
-        except Exception as e:  # fail open
+        except Exception as e:  # let through unless on_internal_error is "refuse"
             guard._on_error(e)
-            d = None
+            d = guard.internal_error()
 
         if not d or not d["respond"]:
             tsend = None
@@ -1021,6 +1021,8 @@ def info_from_environ(guard, env, read_body=None, read_all=None):
             # the body read failed (a reset client, a broken stream): reported to on_error and the body left
             # uninspected (fail open), except under strict uploads, which fail an upload they could not scan closed
             # as body.unscanned; the request info built above is kept, so the response tripwire still runs
+            if guard._refuses_errors():
+                raise  # on_internal_error="refuse" in block mode: the adapter tells on_error and answers 403
             guard._on_error(e)
             whole = False
             unscanned = True  # never scanned whole: unread for a slammed body rule whatever the toggles
@@ -1050,6 +1052,8 @@ def info_from_environ(guard, env, read_body=None, read_all=None):
             try:
                 got = read_body(guard._max_read)
             except Exception as e:  # as above: reported, the body left uninspected (fail open), the request info kept
+                if guard._refuses_errors():
+                    raise
                 guard._on_error(e)
                 got = None
                 unscanned = True  # never scanned: unread for a slammed body rule (nothing changes with no slam)
@@ -1202,9 +1206,9 @@ def wsgi_middleware(guard, app):
                                      lambda scan: _read_wsgi_all(environ, scan))
             info["request"] = environ  # handed only to a contain trap's identify()
             d = guard.decide(info)
-        except Exception as e:  # fail open
+        except Exception as e:  # let through unless on_internal_error is "refuse"
             guard._on_error(e)
-            d = None
+            d = guard.internal_error()
         if not d or not d["respond"]:
             if guard._trip is not None:
                 if info is None:
@@ -1216,7 +1220,7 @@ def wsgi_middleware(guard, app):
         if d.get("tarpit"):
             # TARPIT (contain on): one bounded wait (WSGI cannot see a client hang-up); a sync wait holds a worker, so
             # none on a single-threaded server, one per source, and 1 at once unless max_concurrent is set
-            guard.tarpit(None, info.get("ip"), bool(environ.get("wsgi.multithread")))
+            guard.tarpit(None, (info or {}).get("ip"), bool(environ.get("wsgi.multithread")))
         ct = SPEC["guard"]["responses"]["contentType"]
         start_response("%d %s" % (r["status"], r["text"]), [("content-type", ct)] + [(k, str(v)) for k, v in (r.get("headers") or {}).items()])
         return [r["text"].encode("utf-8")]

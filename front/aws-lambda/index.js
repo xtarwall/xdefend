@@ -13,7 +13,7 @@
 import { createLiveGuard } from "@xtarwall/xdefend";
 import { trapOptionsSync, parseTraps, decoysSync, sha256Hex } from "../traps.js";
 import { fromForwardedFor, cleanIp, stripHopByHop, parseMode, parseList, logDecision, jsonLog, bodyPolicy, bodyText, bodyGate, decideViews, isBlocking,
-  safePath, steeringValue, rewriteForwarding, CLIENT_FORWARDING, MAX_BODY, clampBody } from "../shared.js";
+  failedDecision, internalErrorOption, safePath, steeringValue, rewriteForwarding, CLIENT_FORWARDING, MAX_BODY, clampBody } from "../shared.js";
 
 const STATUS_TEXT = { 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 413: "Content Too Large", 415: "Unsupported Media Type", 429: "Too Many Requests", 502: "Bad Gateway", 504: "Gateway Timeout" };
 /** headers API Gateway / ALB / function URLs set themselves (a client cannot): kept for the handler */
@@ -114,6 +114,7 @@ function guardFrom(opts) {
     mode: parseMode(opts.mode ?? env.XDEFEND_MODE, (m) => console.warn(m)),
     disable: opts.disable ?? parseList(env.XDEFEND_DISABLE),
     hints: false,
+    ...internalErrorOption(env),
     ...trapOptionsSync(env, "function").guardOptions,
     ...(opts.guardOptions || {}),
   });
@@ -150,7 +151,9 @@ export function withXDefend(handler, opts = {}) {
   const policy = bodyPolicy(opts, opts.env ?? process.env);
   return async (event, context) => {
     let c = null;
-    try { c = await check(guard, log, event, policy); } catch { c = null; }   // fail open
+    let failed = null;
+    try { c = await check(guard, log, event, policy); } catch { failed = failedDecision(guard); }   // let through unless onInternalError is "refuse"
+    if (failed?.respond) return toLambdaResponse(eventKind(event), event, failed.respond);
     if (c && c.d.respond) return toLambdaResponse(c.kind, event, c.d.respond);
     if (c) { try { rewriteEvent(event, c.info.ip); } catch { /* fail open */ } }
     return handler(event, context);
@@ -177,7 +180,9 @@ export function createOriginForwarder(opts = {}) {
     // the path never leaves the origin's base: a '.' / '..' segment, however encoded, is refused before anything else
     if (!safePath(path)) return toLambdaResponse(kind, event, { status: 400, text: "Bad Request" });
     let c = null;
-    try { c = await check(guard, log, event, policy); } catch { c = null; }
+    let failed = null;
+    try { c = await check(guard, log, event, policy); } catch { failed = failedDecision(guard); }
+    if (failed?.respond) return toLambdaResponse(kind, event, failed.respond);
     if (c && c.d.respond) return toLambdaResponse(kind, event, c.d.respond);
     const info = c?.info ?? eventInfo(event, { inspectBody: false }).info;
     if (!String(info.url).startsWith("/")) return toLambdaResponse(kind, event, { status: 400, text: "Bad Request" });
@@ -260,7 +265,7 @@ export function createEdgeHandler(opts = {}) {
   // opts.env is read like the other adapters' environment: XDEFEND_MODE, XDEFEND_DISABLE and the body settings
   // (XDEFEND_INSPECT_BODY, XDEFEND_MAX_BODY, XDEFEND_UNINSPECTABLE, XDEFEND_OVERSIZE_BODY); an option in code wins
   const env = opts.env || {};
-  const guard = opts.guard || createLiveGuard({ mode: parseMode(opts.mode ?? env.XDEFEND_MODE, (m) => console.warn(m)), disable: opts.disable ?? parseList(env.XDEFEND_DISABLE), hints: false, ...traps, ...(opts.guardOptions || {}) });
+  const guard = opts.guard || createLiveGuard({ mode: parseMode(opts.mode ?? env.XDEFEND_MODE, (m) => console.warn(m)), disable: opts.disable ?? parseList(env.XDEFEND_DISABLE), hints: false, ...internalErrorOption(env), ...traps, ...(opts.guardOptions || {}) });
   const log = logOf(opts);
   const policy = bodyPolicy(opts, env);   // Lambda@Edge has no environment variables: opts.env stands in for them
   return async (event) => {
@@ -296,7 +301,7 @@ export function createEdgeHandler(opts = {}) {
         return request;
       }
       return edgeAnswer(d.respond);
-    } catch { return request; }   // fail open
+    } catch { const d = failedDecision(guard); return d?.respond ? edgeAnswer(d.respond) : request; }   // let through unless onInternalError is "refuse"
   };
 }
 

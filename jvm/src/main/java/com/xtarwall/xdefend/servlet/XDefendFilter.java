@@ -244,8 +244,16 @@ public class XDefendFilter implements Filter {
         try {
             ins = guard.inspect(toRequest(r, charset, this::bodyConsumedUpstream));
         } catch (RuntimeException e) {
-            // fail open: inspect catches its own errors, so only an adapter bug lands here; never silently
+            // inspect catches its own errors, so only an adapter bug lands here; never silently. Let through (fail open)
+            // unless onInternalError is REFUSE
             guard.onError(e);
+            Response refusal = guard.internalError().respond();
+            if (refusal != null) {
+                w.setStatus(refusal.status());
+                w.setContentType(Response.contentType());
+                w.getOutputStream().write(refusal.text().getBytes(StandardCharsets.UTF_8));
+                return;
+            }
             LOG.log(System.Logger.Level.WARNING, "xdefend: the request was let through uninspected after an adapter error", e);
             chain.doFilter(req, res);
             return;

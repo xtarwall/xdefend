@@ -180,6 +180,10 @@ export interface LiveGuardBaseOptions {
    *  treated as not read whole (403 body.unscanned): an earlier middleware may have consumed part of it unseen. A
    *  Transfer-Encoding header wins over a Content-Length, and a Content-Length that is not plain ASCII digits is unknown. */
   failClosedUnknownLength?: boolean;
+  /** what happens to a request when the guard ITSELF fails on it (a rule or a decoy check that throws): "allow" lets it
+   *  through, "refuse" answers the normal 403 in block mode (rule "body.uninspectable"). Observe mode never refuses, the
+   *  error is never shown, and onError runs either way. Not set = "allow". Any other value throws at start. */
+  onInternalError?: "allow" | "refuse";
   /** slam: true lets a verified console answer deny a path (or switch on a shipped rule) Xtarwall proved for your
    *  organisation, 403 even in observe mode (default off; never with allowBlock: false; at most 100, each for at most a
    *  day per answer; "/", wildcards and query strings refused). caseSensitivePaths: true if your routes are. */
@@ -405,6 +409,9 @@ export interface LiveGuard {
   readonly strictUploads: boolean;
   /** decide one request; never throws */
   decide(info: RequestInfo, bodyOpts?: { inspectBody?: boolean; maxBody?: number }): Promise<Decision>;
+  /** the decision for a request your OWN adapter failed on before decide() could run: let through, or refused when
+   *  onInternalError is "refuse" and the guard is in block mode */
+  internalError(): Decision;
   /** Express / Connect / node:http middleware */
   express(): NodeMiddleware;
   /** Cloudflare Worker: export default { fetch: guard.worker(yourHandler) } */

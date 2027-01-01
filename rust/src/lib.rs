@@ -2,7 +2,8 @@
 //! this crate: console reporting is the opt-in crate `xdefend-console` (a `Reporter`). Every request is checked in your own process against the rules of rules.json. In
 //! observe mode (the default) a match lets the request through and records the rule; in block mode it is answered
 //! 403, a source that keeps matching gets 429 for a while, and a source that touched one of your decoys gets 403 for
-//! `block_seconds`. Any error inside the guard lets the request through (fail open; `on_error` is told).
+//! `block_seconds`. Any error inside the guard lets the request through (fail open; `on_error` is told), unless
+//! `Options::on_internal_error` is `OnInternalError::Refuse`.
 //!
 //! ```
 //! let g = xdefend::XDefend::new(xdefend::Options { mode: xdefend::Mode::Block, hints: false, ..Default::default() });
@@ -76,6 +77,16 @@ impl Mode {
             Mode::Block => "block",
         }
     }
+}
+
+/// What happens to a request when the guard ITSELF fails on it (a panic in a rule or a decoy check).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum OnInternalError {
+    /// the request goes through (the default)
+    #[default]
+    Allow,
+    /// the normal 403 in block mode, rule `body.uninspectable`; observe mode never refuses
+    Refuse,
 }
 
 /// A request body, when body inspection is on.
@@ -253,11 +264,14 @@ pub struct Options {
     /// that is not plain ASCII digits; or a non-empty body with neither header, as HTTP/2 can send) is treated as not read
     /// whole (403, rule body.unscanned): code that ran before the guard may have consumed part of it unseen
     pub fail_closed_unknown_length: bool,
+    /// what happens to a request when the guard itself fails on it: `Allow` (default) lets it through, `Refuse` answers
+    /// the normal 403 in block mode. Observe mode never refuses, the error is never shown, `on_error` runs either way.
+    pub on_internal_error: OnInternalError,
     /// false = never print the one-time hint line
     pub hints: bool,
     /// the clock in milliseconds (tests); default: the wall clock
     pub now: Option<Arc<dyn Fn() -> f64 + Send + Sync>>,
-    /// told about errors the guard swallowed (it always fails open)
+    /// told about errors the guard swallowed (what happens to the request: `on_internal_error`)
     pub on_error: Option<Arc<dyn Fn(&str) + Send + Sync>>,
     /// opt-in, default None: a LOCAL sink called once for each security event the guard produces (a rule match in
     /// observe or block mode, a decoy hit, a body.unscanned refusal under strict uploads, an identity deny), after the
@@ -348,6 +362,7 @@ impl Default for Options {
             max_sources: 0,
             strict_uploads: false,
             fail_closed_unknown_length: false,
+            on_internal_error: OnInternalError::Allow,
             hints: true,
             now: None,
             on_error: None,
@@ -589,6 +604,7 @@ pub struct XDefend {
     pub(crate) unscanned_on: bool,
     pub(crate) strict_uploads: bool,
     pub(crate) fail_closed_unknown_length: bool,
+    refuse_on_error: bool,
     pub(crate) proxy_hops: usize,
     max_sources: f64,
     clock: Option<Arc<dyn Fn() -> f64 + Send + Sync>>,
@@ -785,6 +801,7 @@ impl XDefend {
             unscanned_on: !off(UNSCANNED_ID),
             strict_uploads: o.strict_uploads,
             fail_closed_unknown_length: o.fail_closed_unknown_length,
+            refuse_on_error: o.on_internal_error == OnInternalError::Refuse,
             proxy_hops: clamp_int(o.proxy_hops, g.proxy_hops) as usize,
             max_sources,
             clock: o.now.clone(),
@@ -1207,7 +1224,7 @@ impl XDefend {
     }
 
     /// Decides one request. It never panics: any error inside the guard lets the request through (`on_error` is
-    /// told).
+    /// told), or refuses it in block mode with `OnInternalError::Refuse`.
     pub fn decide(&self, info: &Info) -> Decision {
         self.decide_full(info, false).0
     }
@@ -1490,9 +1507,20 @@ impl XDefend {
             Err(e) => {
                 let msg = e.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| e.downcast_ref::<String>().cloned()).unwrap_or_else(|| "panic".into());
                 self.on_error(&format!("xdefend: {}", msg));
-                (Decision::default(), false)
+                (self.internal_error(), false)
             }
         }
+    }
+
+    /// The decision when the guard itself failed (`on_error` was told): let through, or with `OnInternalError::Refuse` the
+    /// normal 403 in block mode. Never names the error, never counts toward the rate limit. For an adapter of your own.
+    pub fn internal_error(&self) -> Decision {
+        if !self.refuse_on_error {
+            return Decision::default();
+        }
+        let b = &spec().blocked;
+        let respond = (self.mode() == Mode::Block).then(|| Response { status: b.status, text: b.text.clone(), headers: Vec::new() });
+        Decision { respond, rule: Some("body.uninspectable".into()), tarpit: false }
     }
 
     fn decide_inner(&self, info: &Info, body_answered: bool) -> (Decision, bool) {
@@ -1518,10 +1546,16 @@ impl XDefend {
             return (Decision { respond: Some(r), rule: None, tarpit: false }, false);
         }
         if let Some(d) = &self.decoys {
-            let hit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| d.inspect(info))).unwrap_or_else(|_| {
-                self.on_error("xdefend: decoys: panic");
-                None
-            });
+            let hit = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| d.inspect(info))) {
+                Ok(hit) => hit,
+                Err(_) => {
+                    self.on_error("xdefend: decoys: panic");
+                    if self.refuse_on_error && blocking {
+                        return (self.internal_error(), false);
+                    }
+                    None
+                }
+            };
             if let Some(hit) = hit {
                 {
                     let mut st = self.lock();

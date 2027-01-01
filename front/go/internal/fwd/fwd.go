@@ -32,6 +32,9 @@ func Options(o *xdefend.Options, hops int) xdefend.Options {
 			opts.Mode = xdefend.Observe
 		}
 	}
+	if opts.OnInternalError == "" {
+		opts.OnInternalError = xdefend.InternalError(strings.ToLower(strings.TrimSpace(os.Getenv("XDEFEND_ON_INTERNAL_ERROR")))) // an unknown value panics in New
+	}
 	if opts.Disable == nil {
 		for _, s := range strings.Split(os.Getenv("XDEFEND_DISABLE"), ",") {
 			if s = strings.TrimSpace(s); s != "" {

@@ -26,6 +26,13 @@ answers and the file differ. A port passes when it gives every answer below. For
 
 Ports: Python in `python/` runs the whole file in `python/tests/test_conformance.py`; Ruby in `ruby/test/test_conformance.rb`.
 
+# conformance/internal-error-cases.json: a request the guard ITSELF fails on
+
+Written by hand, run by every port. Each case is a fresh guard whose rule check (`fault` "rule") or decoy check ("decoys")
+throws, with `option` (`onInternalError`; null = not set) and `mode`. `expect` is the decision; for the two `default-*` cases
+it is the row that `defaults` names for the port, so a changed default turns the test red. `unknown` lists values that must
+stop at start. Go and Rust run the "rule" fault only; in Rust, Java and .NET the type system refuses most unknown values.
+
 # conformance/http-cases.json: whole HTTP requests through each port's ready-made adapter
 
 `cases.json` holds the guard's decisions on a request already taken apart; `http-cases.json` holds what an ADAPTER

@@ -18,7 +18,7 @@
 //                               honey records and strict uploads need the body or the response: set here, they stop the server
 import { createAuth } from "./auth.js";
 import { trapOptions } from "../traps.js";
-import { parseMode, parseList } from "../shared.js";
+import { parseMode, parseList, internalErrorOption } from "../shared.js";
 
 const env = process.env;
 const num = (v, d) => (v !== undefined && v !== "" && Number.isFinite(Number(v)) ? Number(v) : d);
@@ -34,7 +34,7 @@ try {
     allowHeaders: env.XDEFEND_AUTH_ALLOW_HEADERS || undefined,
     healthPath: env.XDEFEND_HEALTH_PATH || undefined,
     log: /^(?:off|0|false|no)$/i.test(env.XDEFEND_LOG || "") ? false : undefined,
-    guardOptions: { disable: parseList(env.XDEFEND_DISABLE), ...traps.guardOptions },
+    guardOptions: { disable: parseList(env.XDEFEND_DISABLE), ...internalErrorOption(env), ...traps.guardOptions },
     onError: (e) => console.error(`xdefend: ${e && e.message ? e.message : e}`),
   });
 } catch (e) {

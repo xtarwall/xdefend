@@ -40,7 +40,7 @@
 //                               up to MAX_SCAN (open: a marker then cuts the response) or refused 403 (closed)
 import { createProxy } from "./proxy.js";
 import { trapOptions } from "../traps.js";
-import { parseMode, parseTrust, parseList } from "../shared.js";
+import { parseMode, parseTrust, parseList, internalErrorOption } from "../shared.js";
 
 const env = process.env;
 const num = (v, d) => (v !== undefined && v !== "" && Number.isFinite(Number(v)) ? Number(v) : d);
@@ -64,7 +64,7 @@ try {
     healthPath: env.XDEFEND_HEALTH_PATH || undefined,
     timeoutMs: num(env.XDEFEND_UPSTREAM_TIMEOUT, 60) * 1000,
     log: /^(?:off|0|false|no)$/i.test(env.XDEFEND_LOG || "") ? false : undefined,
-    guardOptions: { disable: parseList(env.XDEFEND_DISABLE), ...traps.guardOptions },
+    guardOptions: { disable: parseList(env.XDEFEND_DISABLE), ...internalErrorOption(env), ...traps.guardOptions },
     tripwire: traps.tripwire,
     honey: traps.honey,
     // agent honeytokens: off unless XDEFEND_HONEYTOKEN_SECRET is set (32+ characters); _PREVIOUS = older secrets still honoured

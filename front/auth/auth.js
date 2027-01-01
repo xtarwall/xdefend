@@ -31,7 +31,7 @@
 import http from "node:http";
 import net from "node:net";
 import { createLiveGuard, RULES, requestContext, matchRules } from "@xtarwall/xdefend";
-import { CLIENT_FORWARDING, HOP_BY_HOP, cleanIp, logDecision, jsonLog, safePath, MAX_BODY } from "../shared.js";
+import { CLIENT_FORWARDING, HOP_BY_HOP, cleanIp, logDecision, jsonLog, safePath, failedDecision, MAX_BODY } from "../shared.js";
 
 export const PROXIES = ["nginx", "traefik", "caddy", "envoy"];
 const DEFAULT_HEALTH = "/__xdefend/health";
@@ -273,7 +273,7 @@ export function createAuth(opts = {}) {
         return;
       }
       r = await check(req);
-    } catch (e) { onError(e); r = { status: 200 }; }   // fail open: the guard never takes your site down
+    } catch (e) { onError(e); const d = failedDecision(guard); r = d?.respond ? deny(d.respond) : { status: 200 }; }   // let through unless onInternalError is "refuse"
     const body = r.status === 200 ? "" : String(r.text || "Forbidden");
     const h = { "content-type": "text/plain", "content-length": Buffer.byteLength(body), "cache-control": "no-store", ...(r.headers || {}) };
     if (hasBody(req)) h.connection = "close";   // a body we never read: do not reuse the connection

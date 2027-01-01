@@ -4,7 +4,8 @@ The XDefend in-app request guard for Rust web servers, ported from the JavaScrip
 through the Go port. No network code in this crate (console reporting is the opt-in crate `xdefend-console`; a test greps `src/` for sockets and
 clients; `#![forbid(unsafe_code)]`). Observe mode (the default) records a match and lets the request through; block
 mode answers 403, a source that keeps matching gets 429 for a while, and a source that touched one of your decoys gets
-403 for `block_seconds`. Any error inside the guard lets the request through (fail open; `on_error` is told).
+403 for `block_seconds`. Any error inside the guard lets the request through (`on_error` is told) unless you choose
+otherwise: see "When the guard itself fails".
 
 MSRV: Rust 1.80. The core depends on `regex` only (`getrandom` comes in with the `mint` feature, for `mint_canaries`); the adapters are optional features.
 
@@ -105,6 +106,33 @@ With `Options::response_tripwire` set, the same middleware scans every response 
 Call `XDefend::decide(&Info)` with what you know about the request, or drive `Inspection` (the framework-neutral
 middleware both adapters use): `Inspection::new(guard, head, reader)`, `feed(chunk)`, `finish(ended, read_error)`,
 then hand the app `into_replay()` followed by the rest of the body.
+
+## When the guard itself fails
+
+A bug or a limit inside the guard can make a check throw. You choose what happens to that one request: `allow` lets it
+through, `refuse` answers the normal 403. The option changes nothing until you set it, and then it means the same in every
+language:
+
+| Language | Nothing set | To let it through | To refuse it |
+|---|---|---|---|
+| JavaScript | goes through | `onInternalError: "allow"` | `onInternalError: "refuse"` |
+| Python | goes through | `on_internal_error="allow"` | `on_internal_error="refuse"` |
+| Go | goes through | `OnInternalError: xdefend.AllowOnError` | `OnInternalError: xdefend.RefuseOnError` |
+| Rust | goes through | `on_internal_error: OnInternalError::Allow` | `on_internal_error: OnInternalError::Refuse` |
+| Java, Kotlin | goes through | `.onInternalError(InternalError.ALLOW)` | `.onInternalError(InternalError.REFUSE)` |
+| Ruby | goes through, but a regex that ran past its time limit is refused | `on_internal_error: "allow"` | `on_internal_error: "refuse"` |
+| .NET | refused, but a decoy check that throws goes on to the rules | `.OnInternalError(InternalError.Allow)` | `.OnInternalError(InternalError.Refuse)` |
+| PHP | refused | `'onInternalError' => 'allow'` | `'onInternalError' => 'refuse'` |
+| Front door | goes through, but the proxy answers 502 when it fails itself | `XDEFEND_ON_INTERNAL_ERROR=allow` | `XDEFEND_ON_INTERNAL_ERROR=refuse` |
+
+- Refusing happens in block mode only. Observe mode never refuses.
+- The answer is the same 403 as for a match, with the rule id `body.uninspectable`. It never shows the error. Your error
+  hook (`onError`) is told either way.
+- Any other value stops your app at start with a clear message.
+- **Which one?** `refuse` closes the gap an attacker could use who finds a request that makes a check fail. `allow` keeps a
+  bug in the guard from turning real visitors away. Several languages in one system: set the same value in all of them.
+- Not covered, as before: your own functions (`identityOf`, `ipOf`, `onEvent`, the contain hooks), the response tripwire, a
+  request body that breaks off or that the guard cannot read, and a denial your console ordered (always refused).
 
 ## Events for your log pipeline (opt-in)
 

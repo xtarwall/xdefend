@@ -89,7 +89,7 @@ returns `['respond' => null | ['status', 'text', 'headers'?], 'rule' => null | i
 
 Options (as in JS, camelCase): `mode`, `allowBlock`, `disable`, `decoys` (a `DecoyGuard` or its options array), `blockSeconds`, `rateLimit`
 (`['matches', 'perSeconds', 'holdSeconds']` or `false`), `inspectBody`, `maxBody`, `maxRead` (102,400), `maxUpload`
-(25 MB), `ipOf`, `proxyHops`, `maxSources`, `hints`, `now`, `onError`, `onEvent`, `responseTripwire`, `denyList` +
+(25 MB), `ipOf`, `proxyHops`, `maxSources`, `hints`, `now`, `onInternalError`, `onError`, `onEvent`, `responseTripwire`, `denyList` +
 `identityOf`, `strictUploads`, and PHP's own `sharedState` (below).
 
 ### What is tested and what is not
@@ -127,9 +127,10 @@ there. `Globals::guard()` keeps its decision in `$_SERVER['XDEFEND_DECISION']`, 
 call in the same request (`prepend.php` and then `index.php`) returns the first decision, and a runtime that resets
 `$_SERVER` per request (FrankenPHP) gets a fresh one. Call it inside your request loop, never once at boot.
 
-**Errors fail closed.** A throw while reading the request (a key PHP objects cannot hold, a broken stream, a parser error)
+**Errors fail closed** unless you choose otherwise (see "When the guard itself fails"). A throw while reading the request (a key PHP objects cannot hold, a broken stream, a parser error)
 or inside the decision itself is `body.uninspectable`: 403 in block mode, reported in observe mode, and `onError` is told.
-Only an `XDefend` that cannot be created at all (bad options) lets requests through.
+Only an `XDefend` that cannot be created at all (bad options) lets requests through; a wrong `onInternalError` stops with an
+error instead. On the zero-code path the option is `XDEFEND_ON_INTERNAL_ERROR`.
 
 **Authorization on the zero-code path** is read as Symfony's `ServerBag` reads it: `HTTP_AUTHORIZATION`, else
 `REDIRECT_HTTP_AUTHORIZATION` (Apache + PHP-FPM rewrites), else `PHP_AUTH_USER` / `PHP_AUTH_PW` (mod_php Basic, rebuilt as
@@ -332,6 +333,33 @@ guard object lives across requests there and already keeps the tables.
   or `null`).
 - **Not shared:** the overflow token bucket used only when `maxSources` is full, and decoy blocks made by
   `DecoyGuard::recordRead()` (honey records) when you call it yourself. On several servers each host has its own store.
+
+## When the guard itself fails
+
+A bug or a limit inside the guard can make a check throw. You choose what happens to that one request: `allow` lets it
+through, `refuse` answers the normal 403. The option changes nothing until you set it, and then it means the same in every
+language:
+
+| Language | Nothing set | To let it through | To refuse it |
+|---|---|---|---|
+| JavaScript | goes through | `onInternalError: "allow"` | `onInternalError: "refuse"` |
+| Python | goes through | `on_internal_error="allow"` | `on_internal_error="refuse"` |
+| Go | goes through | `OnInternalError: xdefend.AllowOnError` | `OnInternalError: xdefend.RefuseOnError` |
+| Rust | goes through | `on_internal_error: OnInternalError::Allow` | `on_internal_error: OnInternalError::Refuse` |
+| Java, Kotlin | goes through | `.onInternalError(InternalError.ALLOW)` | `.onInternalError(InternalError.REFUSE)` |
+| Ruby | goes through, but a regex that ran past its time limit is refused | `on_internal_error: "allow"` | `on_internal_error: "refuse"` |
+| .NET | refused, but a decoy check that throws goes on to the rules | `.OnInternalError(InternalError.Allow)` | `.OnInternalError(InternalError.Refuse)` |
+| PHP | refused | `'onInternalError' => 'allow'` | `'onInternalError' => 'refuse'` |
+| Front door | goes through, but the proxy answers 502 when it fails itself | `XDEFEND_ON_INTERNAL_ERROR=allow` | `XDEFEND_ON_INTERNAL_ERROR=refuse` |
+
+- Refusing happens in block mode only. Observe mode never refuses.
+- The answer is the same 403 as for a match, with the rule id `body.uninspectable`. It never shows the error. Your error
+  hook (`onError`) is told either way.
+- Any other value stops your app at start with a clear message.
+- **Which one?** `refuse` closes the gap an attacker could use who finds a request that makes a check fail. `allow` keeps a
+  bug in the guard from turning real visitors away. Several languages in one system: set the same value in all of them.
+- Not covered, as before: your own functions (`identityOf`, `ipOf`, `onEvent`, the contain hooks), the response tripwire, a
+  request body that breaks off or that the guard cannot read, and a denial your console ordered (always refused).
 
 ## Canary locations (optional)
 

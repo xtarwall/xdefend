@@ -118,6 +118,7 @@ build provenance attestation: `gh attestation verify oci://ghcr.io/xtarwall/xdef
 | `XDEFEND_PRESERVE_HOST` | off | `1` sends the client's `Host` upstream; otherwise the upstream's host, with the client's in `X-Forwarded-Host` |
 | `XDEFEND_INSPECT_BODY`, `XDEFEND_MAX_BODY` | on, `65536` | the first bytes of **every** body (any method, any `Content-Type`) are read for the rules, however it is sent; see [Bodies](#bodies-what-the-rules-read-and-what-block-mode-refuses) |
 | `XDEFEND_OVERSIZE_BODY` | `refuse` | block mode, a body longer than `XDEFEND_MAX_BODY`: `refuse` (`413`), `pass-binary` (declared uploads pass), `pass` |
+| `XDEFEND_ON_INTERNAL_ERROR` | not set (goes through) | what happens to a request the guard itself fails on: `allow` or `refuse` (`403` in block mode); any other value stops the front door at start. Also read by the forward-auth service and the function wrappers |
 | `XDEFEND_UNINSPECTABLE` | `refuse` | block mode, a compressed body, an unknown charset or two `Content-Type`s: `refuse` (`415` / `400`) or `pass` |
 | `XDEFEND_TRUST_FORWARDED_HOST` | off | `1` passes your edge's `X-Forwarded-Host` / `-Proto` (needs `XDEFEND_TRUST_PROXY`) |
 | `XDEFEND_TUNNEL_IDLE_SECONDS`, `XDEFEND_MAX_CONNECTIONS` | `300`, no limit | an idle WebSocket tunnel is closed; connections held at once |
@@ -324,7 +325,8 @@ How it answers:
 - A rule match in block mode: Traefik, Caddy and Envoy get the guard's own status (`403`, `404` for a decoy route,
   `429` with `Retry-After` for a source that keeps matching) and pass it to the client. **nginx accepts only 2xx, 401
   and 403 from `auth_request`** (anything else becomes a 500), so behind nginx every deny is `403`.
-- An internal error inside XDefend answers `200` (fail open) and is written to stderr. That covers a bug in a check,
+- An internal error inside XDefend answers `200` (fail open) and is written to stderr; `XDEFEND_ON_INTERNAL_ERROR=refuse`
+  makes it a deny in block mode (see "When the guard itself fails" below). That covers a bug in a check,
   **not** XDefend being down or slow: then your proxy decides, and every example fails closed (below).
 - The health path answers from any address, with `{"ok":true,"front":"auth"}` only: never the mode or the proxy.
 - A connection that sends its headers slower than 5 seconds, or a request not done in 10, is cut off.
@@ -374,6 +376,33 @@ Examples, each a `docker compose` with the proxy, XDefend and a stand-in app, in
 [`examples/front/`](../examples/front/): [nginx](../examples/front/nginx/), [Traefik](../examples/front/traefik/)
 (file provider; a Docker-labels variant too), [Caddy](../examples/front/caddy/), [Envoy](../examples/front/envoy/).
 `bash examples/front/smoke.sh nginx` starts one in block mode and checks the answers through the proxy.
+
+## When the guard itself fails
+
+A bug or a limit inside the guard can make a check throw. You choose what happens to that one request: `allow` lets it
+through, `refuse` answers the normal 403. The option changes nothing until you set it, and then it means the same in every
+language:
+
+| Language | Nothing set | To let it through | To refuse it |
+|---|---|---|---|
+| JavaScript | goes through | `onInternalError: "allow"` | `onInternalError: "refuse"` |
+| Python | goes through | `on_internal_error="allow"` | `on_internal_error="refuse"` |
+| Go | goes through | `OnInternalError: xdefend.AllowOnError` | `OnInternalError: xdefend.RefuseOnError` |
+| Rust | goes through | `on_internal_error: OnInternalError::Allow` | `on_internal_error: OnInternalError::Refuse` |
+| Java, Kotlin | goes through | `.onInternalError(InternalError.ALLOW)` | `.onInternalError(InternalError.REFUSE)` |
+| Ruby | goes through, but a regex that ran past its time limit is refused | `on_internal_error: "allow"` | `on_internal_error: "refuse"` |
+| .NET | refused, but a decoy check that throws goes on to the rules | `.OnInternalError(InternalError.Allow)` | `.OnInternalError(InternalError.Refuse)` |
+| PHP | refused | `'onInternalError' => 'allow'` | `'onInternalError' => 'refuse'` |
+| Front door | goes through, but the proxy answers 502 when it fails itself | `XDEFEND_ON_INTERNAL_ERROR=allow` | `XDEFEND_ON_INTERNAL_ERROR=refuse` |
+
+- Refusing happens in block mode only. Observe mode never refuses.
+- The answer is the same 403 as for a match, with the rule id `body.uninspectable`. It never shows the error. Your error
+  hook (`onError`) is told either way.
+- Any other value stops your app at start with a clear message.
+- **Which one?** `refuse` closes the gap an attacker could use who finds a request that makes a check fail. `allow` keeps a
+  bug in the guard from turning real visitors away. Several languages in one system: set the same value in all of them.
+- Not covered, as before: your own functions (`identityOf`, `ipOf`, `onEvent`, the contain hooks), the response tripwire, a
+  request body that breaks off or that the guard cannot read, and a denial your console ordered (always refused).
 
 ## AWS
 

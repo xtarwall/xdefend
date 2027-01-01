@@ -1,0 +1,119 @@
+{
+ "formatVersion": 1,
+ "about": "onInternalError: a request the guard ITSELF fails on. Each case is a fresh guard, hints off, with the request below. fault 'rule' = the check of a rule throws; 'decoys' = the decoy check throws. option null = not set: the answer is the row of the port's own default (defaults). onError is told in every case.",
+ "request": {
+  "method": "GET",
+  "url": "/hello",
+  "headers": {
+   "host": "app.example"
+  },
+  "ip": "203.0.113.7"
+ },
+ "defaults": {
+  "javascript": {
+   "rule": "allow",
+   "decoys": "allow"
+  },
+  "python": {
+   "rule": "allow",
+   "decoys": "allow"
+  },
+  "go": {
+   "rule": "allow",
+   "decoys": "allow"
+  },
+  "rust": {
+   "rule": "allow",
+   "decoys": "allow"
+  },
+  "ruby": {
+   "rule": "allow",
+   "decoys": "allow"
+  },
+  "jvm": {
+   "rule": "allow",
+   "decoys": "allow"
+  },
+  "dotnet": {
+   "rule": "refuse",
+   "decoys": "allow"
+  },
+  "php": {
+   "rule": "refuse",
+   "decoys": "refuse"
+  }
+ },
+ "cases": [
+  {
+   "id": "allow-block",
+   "option": "allow",
+   "mode": "block",
+   "expect": {
+    "respond": null,
+    "rule": null
+   }
+  },
+  {
+   "id": "allow-observe",
+   "option": "allow",
+   "mode": "observe",
+   "expect": {
+    "respond": null,
+    "rule": null
+   }
+  },
+  {
+   "id": "refuse-block",
+   "option": "refuse",
+   "mode": "block",
+   "expect": {
+    "respond": {
+     "status": 403,
+     "text": "Forbidden"
+    },
+    "rule": "body.uninspectable"
+   }
+  },
+  {
+   "id": "refuse-observe",
+   "option": "refuse",
+   "mode": "observe",
+   "expect": {
+    "respond": null
+   }
+  },
+  {
+   "id": "default-block",
+   "option": null,
+   "mode": "block",
+   "expect": {
+    "allow": {
+     "respond": null,
+     "rule": null
+    },
+    "refuse": {
+     "respond": {
+      "status": 403,
+      "text": "Forbidden"
+     },
+     "rule": "body.uninspectable"
+    }
+   }
+  },
+  {
+   "id": "default-observe",
+   "option": null,
+   "mode": "observe",
+   "expect": {
+    "respond": null
+   }
+  }
+ ],
+ "unknown": [
+  "open",
+  "closed",
+  "REFUSE",
+  "refuse ",
+  ""
+ ]
+}

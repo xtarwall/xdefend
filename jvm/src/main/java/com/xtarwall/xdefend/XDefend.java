@@ -33,7 +33,8 @@ import java.util.function.Supplier;
  * VERIFIED answers applied (mode, console toggles, blocks, slams). Every request is checked in your own process against
  * the rules of rules.json. In observe mode (the default) a match lets the request through and records the rule; in block
  * mode it is answered 403, a source that keeps matching gets 429 for a while, and a source that touched one of your
- * decoys gets 403 for blockSeconds. Any error inside the guard lets the request through (fail open; onError is told).
+ * decoys gets 403 for blockSeconds. Any error inside the guard lets the request through (fail open; onError is told)
+ * unless {@link Options#onInternalError} says REFUSE.
  * Without a reporter nothing ever leaves the process. Safe for concurrent use.
  *
  * <p>Two opt-in, default-OFF extras (both local, no network): {@link Options#onEvent} is a sink called once per
@@ -102,7 +103,7 @@ public final class XDefend {
     // ---- options in force --------------------------------------------------------------------------------------------
 
     final Mode localMode;
-    final boolean allowBlock, hints, inspectBody, rlOn, tooLargeOn, encodingOn, uninspectOn, unscannedOn, strictUploads, failClosedUnknownLength;
+    final boolean allowBlock, hints, inspectBody, rlOn, tooLargeOn, encodingOn, uninspectOn, unscannedOn, strictUploads, failClosedUnknownLength, refuseOnError;
     final List<Rules.Rule> rules = new ArrayList<>();
     final DecoyGuard decoys;
     /** contain hooks (null = off) and the contain tarpit (null = off); see {@link Trap} */
@@ -202,6 +203,7 @@ public final class XDefend {
         unscannedOn = !off.contains(UNSCANNED);
         strictUploads = o.strictUploads;
         failClosedUnknownLength = o.failClosedUnknownLength;
+        refuseOnError = o.onInternalError == InternalError.REFUSE;
         for (Rules.Rule r : Rules.ALL) if (!off.contains(r.id)) rules.add(r);
         rlOn = !o.rateLimitOff;
         rlMatches = clamp(o.rlMatches, RL_MATCHES);
@@ -1355,14 +1357,22 @@ public final class XDefend {
     /** tests: waits up to ms for every contain hook started so far to return */
     boolean drainContain(long ms) throws InterruptedException { return contain == null || contain.drain(ms); }
 
-    /** Decides one request. It never throws: any error inside the guard lets the request through (onError is told). */
+    /** Decides one request. It never throws: any error inside the guard lets the request through (onError is told), or
+     *  refuses it in block mode with {@link Options#onInternalError} set to REFUSE. */
     public Decision decide(Info info) {
         try {
             return decideOrThrow(info);
         } catch (RuntimeException | StackOverflowError e) {
             onError(e);
-            return Decision.PASS;
+            return internalError();
         }
+    }
+
+    /** the decision when the guard itself failed (onError was told): let through, or with onInternalError REFUSE the normal
+     *  403 in block mode. Never names the error, never counts toward the rate limit. For an adapter of your own. */
+    public Decision internalError() {
+        if (!refuseOnError) return Decision.PASS;
+        return new Decision(mode() == Mode.BLOCK ? BLOCKED : null, UNINSPECTABLE);
     }
 
     private Decision decideOrThrow(Info info) {
@@ -1386,6 +1396,7 @@ public final class XDefend {
                 hit = decoys.inspect(info);
             } catch (RuntimeException e) {
                 onError(e);
+                if (refuseOnError && blocking) return internalError();
             }
             if (hit != null) {
                 synchronized (this) {
@@ -1671,6 +1682,7 @@ public final class XDefend {
         boolean whole;
         String kind = "", enc = "", contentType = "", charset;
         boolean read, uninspectable;
+        boolean failed; // the guard failed on the body and onInternalError is REFUSE
         List<BodyPart> parts;
         boolean tarpit;
         boolean partUnscanned; // a multipart part the scanner could not fully inspect, or a read that failed part way
@@ -1865,6 +1877,7 @@ public final class XDefend {
             onError(e); // fail open: the body is put back whatever happened
             bv = null;
             unread = "";
+            ins.failed = refuseOnError; // answer() refuses it in block mode
             // failClosedUnknownLength on (default off): a body the guard failed to read is unread for a slammed body rule
             if (failClosedUnknownLength) info.bodyUnread = true;
         }
@@ -1994,6 +2007,7 @@ public final class XDefend {
     public Response answer(Inspection ins) {
         try {
             Decision d = decide(ins.info);
+            if (ins.failed && d.respond() == null && mode() == Mode.BLOCK) d = internalError();
             Response resp = d.respond();
             ins.tarpit = d.tarpit();
             // body.unscanned (strict uploads): a multipart part the guard could not fully inspect is a rule_match the
@@ -2017,7 +2031,7 @@ public final class XDefend {
             return resp;
         } catch (RuntimeException e) {
             onError(e);
-            return null;
+            return internalError().respond();
         }
     }
 

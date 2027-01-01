@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **One setting for an error inside the guard, in every language:** `onInternalError` (`on_internal_error`, `OnInternalError`,
+  `XDEFEND_ON_INTERNAL_ERROR`) is `allow` or `refuse`. Nothing changes until you set it: JavaScript, Python, Go, Rust, Java,
+  Ruby and the front door let such a request through as before, .NET and PHP refuse it in block mode as before. Observe mode
+  never refuses, and an unknown value stops at start. The README has the table.
+- `money.negative-amount` also reports, never refuses, a negative number of `seats`, in a body or as a plain query name. A
+  plain -1 is not reported, because many apps send it for "no limit" or "any".
+- Documentation: a comment in the .NET source and one in the PHP source said that an error inside the guard lets the request
+  through. In block mode both refuse it, and always did.
 - Java examples only, the guard is unchanged: the Spring Boot example moves from 3.4.1 to 4.1.4 and the Ktor example from
   3.0.3 to 3.6.0 (Kotlin 2.3.21), because the old versions brought libraries with known security advisories.
 

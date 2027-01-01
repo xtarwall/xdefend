@@ -16,7 +16,7 @@
 // X-Forwarded-For / X-Real-IP set to the client IP computed here, so req.ip agrees with the guard.
 import { createLiveGuard } from "@xtarwall/xdefend";
 import { trapOptionsSync } from "../traps.js";
-import { parseMode, parseList, fromForwardedFor, logDecision, jsonLog, bodyPolicy, bodyText, bodyGate, decideViews, isBlocking, rewriteForwarding, MAX_BODY } from "../shared.js";
+import { parseMode, parseList, fromForwardedFor, logDecision, jsonLog, bodyPolicy, bodyText, bodyGate, decideViews, isBlocking, failedDecision, internalErrorOption, rewriteForwarding, MAX_BODY } from "../shared.js";
 
 /**
  * @param {(req: any, res: any) => any} fn  your HTTP function
@@ -35,6 +35,7 @@ export function withXDefend(fn, opts = {}) {
     mode: parseMode(opts.mode ?? env.XDEFEND_MODE, (m) => console.warn(m)),
     disable: parseList(env.XDEFEND_DISABLE),
     hints: false,
+    ...internalErrorOption(env),
     ...trapOptionsSync(env, "function").guardOptions,
     ...(opts.guardOptions || {}),
   });
@@ -65,7 +66,7 @@ export function withXDefend(fn, opts = {}) {
         if (refused) d = { respond: refused };
       }
       if (!d) { d = await decideViews(guard, info, r?.views, { inspectBody: info.body !== undefined, maxBody: MAX_BODY }); logDecision(log, d, info); }
-    } catch { d = null; }   // fail open
+    } catch { d = failedDecision(guard); }   // let through unless onInternalError is "refuse"
     if (!d || !d.respond) {
       try { rewriteForwarding(req.headers, ip, ["x-forwarded-proto"]); } catch { /* fail open */ }
       return fn(req, res);

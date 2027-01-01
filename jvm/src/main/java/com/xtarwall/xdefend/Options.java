@@ -29,6 +29,7 @@ public final class Options {
     int maxSources;
     boolean strictUploads;
     boolean failClosedUnknownLength;
+    InternalError onInternalError; // null = not set
     boolean hints = true;
     DoubleSupplier now;
     Consumer<Throwable> onError;
@@ -129,6 +130,15 @@ public final class Options {
      * treated as not read whole (403, rule body.unscanned): code that ran before the guard may have consumed part of it.
      */
     public Options failClosedUnknownLength(boolean b) { failClosedUnknownLength = b; return this; }
+
+    /** What happens to a request when the guard ITSELF fails on it (a rule or a decoy check that throws): ALLOW lets it
+     *  through, REFUSE answers the normal 403 in block mode (rule body.uninspectable). Observe mode never refuses, the
+     *  error is never shown, and onError runs either way. Not set = ALLOW. */
+    public Options onInternalError(InternalError e) {
+        if (e == null) throw new IllegalArgumentException("live guard: onInternalError must be InternalError.ALLOW or InternalError.REFUSE");
+        onInternalError = e;
+        return this;
+    }
 
     /** false = never print the one-time hint line. */
     public Options hints(boolean b) { hints = b; return this; }

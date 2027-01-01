@@ -13,7 +13,7 @@
 // header removed (Azure's X-Forwarded-Proto kept) and X-Forwarded-For / X-Real-IP set to the client IP computed here.
 import { createLiveGuard } from "@xtarwall/xdefend";
 import { trapOptionsSync } from "../traps.js";
-import { parseMode, parseList, fromForwardedFor, logDecision, jsonLog, bodyPolicy, bodyText, bodyGate, decideViews, isBlocking, readPrefix, rewriteForwarding, MAX_BODY } from "../shared.js";
+import { parseMode, parseList, fromForwardedFor, logDecision, jsonLog, bodyPolicy, bodyText, bodyGate, decideViews, isBlocking, failedDecision, internalErrorOption, readPrefix, rewriteForwarding, MAX_BODY } from "../shared.js";
 
 const headerOf = (headers, name) => (typeof headers?.get === "function" ? headers.get(name) : headers?.[name] ?? headers?.[name.toLowerCase()]) ?? undefined;
 
@@ -33,6 +33,7 @@ export function withXDefend(handler, opts = {}) {
     mode: parseMode(opts.mode ?? env.XDEFEND_MODE, (m) => console.warn(m)),
     disable: parseList(env.XDEFEND_DISABLE),
     hints: false,
+    ...internalErrorOption(env),
     ...trapOptionsSync(env, "function").guardOptions,
     ...(opts.guardOptions || {}),
   });
@@ -58,7 +59,7 @@ export function withXDefend(handler, opts = {}) {
       const d = await decideViews(guard, info, r?.views, { inspectBody: info.body !== undefined, maxBody: MAX_BODY });
       logDecision(log, d, info);
       return { d, ip };
-    } catch { return null; }
+    } catch { const d = failedDecision(guard); return d?.respond ? { d, ip: undefined } : null; }
   }
   const bytesOf = (raw) => { const bytes = Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw), "utf8"); return { bytes, more: bytes.length > policy.maxBody }; };
 
