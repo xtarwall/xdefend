@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- New option `neverHold` (`never_hold`, `NeverHold`): IPv4 and IPv6 addresses and CIDR ranges, at most 256, that are
+  never given the 429 hold. Every request is still looked at, and a match is still refused in block mode and still
+  reported, with a mark that the source was not held. A wrong entry stops the app at start.
+
 ## 0.1.16 (2 January 2027)
 
 **Security release. If you use the Ruby gem or the PHP package, update.** Every registry: npm, JSR, PyPI, RubyGems, Packagist, Maven

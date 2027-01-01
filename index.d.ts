@@ -158,6 +158,9 @@ export interface LiveGuardBaseOptions {
   blockSeconds?: number;
   /** block mode: a source past `matches` in `perSeconds` gets 429 for `holdSeconds`; false = off */
   rateLimit?: { matches?: number; perSeconds?: number; holdSeconds?: number } | false;
+  /** addresses and CIDR ranges (at most 256) that are never given the 429 hold. Every request is still looked at;
+   *  a match is still refused in block mode and still reported. A wrong entry throws at start. */
+  neverHold?: string[];
   /** check the parsed body in Node (default true) */
   inspectBody?: boolean;
   /** check a JSON body up to maxBody in a Worker (default false) */
@@ -310,6 +313,8 @@ export interface GuardEvent {
   /** the path, without its query string */
   path: string;
   ip?: string;
+  /** present and true only on a rule match from an address in neverHold: the match was reported, the source was not held */
+  neverHold?: boolean;
   asn?: number;
   country?: string;
   userAgent?: string;
