@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Java examples only, the guard is unchanged: the Spring Boot example moves from 3.4.1 to 4.1.4 and the Ktor example from
+  3.0.3 to 3.6.0 (Kotlin 2.3.21), because the old versions brought libraries with known security advisories.
+
 ## 0.1.15 (31 December 2026)
 
 Every registry: npm, JSR, PyPI, RubyGems, Packagist, Maven Central, NuGet, crates.io (`xdefend` 0.8.0, with `xdefend-console`
