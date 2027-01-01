@@ -400,10 +400,17 @@ func (g *Guard) Check(w http.ResponseWriter, r *http.Request) (pass bool) {
 
 // check is Check that also hands back the request's Info (ok = it was built), for the response tripwire.
 func (g *Guard) check(w http.ResponseWriter, r *http.Request) (pass bool, info Info) {
+	answering := false // the guard's own answer is on its way: a failure from here on never adds a second one
 	defer func() {
 		if e := recover(); e != nil {
 			g.onError(errorString("xdefend: middleware: " + strings.TrimSpace(strings.Split(toString(e), "\n")[0])))
 			pass = true
+			if d := g.internalError(); d.Respond != nil { // OnInternalError: RefuseOnError, Block mode
+				pass = false
+				if !answering {
+					writeAnswer(w, d.Respond)
+				}
+			}
 		}
 	}()
 	info, unread := g.InfoFrom(r)
@@ -447,6 +454,13 @@ func (g *Guard) check(w http.ResponseWriter, r *http.Request) (pass bool, info I
 	if d.Tarpit && resp == d.Respond {
 		g.Tarpit(r.Context(), info.IP) // TARPIT (contain on): one bounded wait; a client that hangs up ends it and frees its slot
 	}
+	answering = true
+	writeAnswer(w, resp)
+	return false, built
+}
+
+// writeAnswer sends the guard's own answer.
+func writeAnswer(w http.ResponseWriter, resp *Response) {
 	h := w.Header()
 	h.Set("Content-Type", spec.Guard.Responses.ContentType)
 	for k, v := range resp.Headers {
@@ -454,7 +468,6 @@ func (g *Guard) check(w http.ResponseWriter, r *http.Request) (pass bool, info I
 	}
 	w.WriteHeader(resp.Status)
 	_, _ = io.WriteString(w, resp.Text)
-	return false, built
 }
 
 func toString(e any) string {

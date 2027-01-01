@@ -199,6 +199,7 @@ module XDefend
     "max_sources" => :max_sources, "maxSources" => :max_sources, "strict_uploads" => :strict_uploads,
     "strictUploads" => :strict_uploads, "fail_closed_unknown_length" => :fail_closed_unknown_length,
     "failClosedUnknownLength" => :fail_closed_unknown_length, "hints" => :hints, "now" => :now, "on_error" => :on_error,
+    "on_internal_error" => :on_internal_error, "onInternalError" => :on_internal_error,
     "onError" => :on_error, "on_event" => :on_event, "onEvent" => :on_event, "deny_list" => :deny_list,
     "denyList" => :deny_list, "identity_of" => :identity_of, "identityOf" => :identity_of,
     "event_identity" => :event_identity, "eventIdentity" => :event_identity,
@@ -289,6 +290,13 @@ module XDefend
       @strict_uploads = o[:strict_uploads] == true # opt-in, default off
       # opt-in, default off (0.1.10 item 21): under a slammed body-reading rule, a body with no Content-Length is unread
       @fail_closed_unknown_length = o[:fail_closed_unknown_length] == true
+      # an error INSIDE the guard: "allow" lets the request through, "refuse" answers 403 in block mode. Not set = as
+      # always: let through, except a regex that ran past its timeout (body.uninspectable)
+      oie = o[:on_internal_error]
+      unless oie.nil? || ((oie.is_a?(String) || oie.is_a?(Symbol)) && %w[allow refuse].include?(oie.to_s))
+        raise ArgumentError, 'live guard: on_internal_error must be "allow" or "refuse"'
+      end
+      @on_internal_error = oie&.to_s
       @decoys = o[:decoys]
       @block_ms = XDefend.clamp(o[:block_seconds], G["blockSeconds"]) * 1000
       rl = o[:rate_limit]
@@ -535,6 +543,7 @@ module XDefend
           raise # a regex that ran too long (a global Regexp.timeout): answered as body.uninspectable below
         rescue StandardError => e
           on_error(e)
+          return internal_error if blocking && @on_internal_error == "refuse"
           nil
         end
         if hit
@@ -620,7 +629,8 @@ module XDefend
         on_error(e)
         # a slammed rule covers this request: a timeout (in ANY rule) fails CLOSED (REVIEW-XD-PR97 LOW 1)
         return slam_uninspectable(ip, blocking) if slam_covers
-        r = @uninspectable_on ? UNINSPECTABLE_RULE : nil # a rule that ran too long on this input: never a silent pass
+        # a rule that ran too long on this input: never a silent pass, unless on_internal_error is "allow"
+        r = refuse_timeouts? ? UNINSPECTABLE_RULE : nil
         forced = forced_body && !r.nil?
       end
       ur = ib ? unread_rule(info) : nil
@@ -672,10 +682,19 @@ module XDefend
       # a timeout outside the rules (Rules.request_context in the slam stage, the body checks, a decoy under a global
       # Regexp.timeout) while slams are active: fails CLOSED as one inside the rules does (REVIEW-XD-PR113 MEDIUM 1)
       return slam_uninspectable(ip, blocking) if slam_closed
-      uninspectable_answer(ip)
+      internal_error(ip, timeout: true)
     rescue StandardError => e
       on_error(e)
-      { "respond" => nil, "rule" => nil }
+      internal_error
+    end
+
+    # the decision when the guard itself failed (on_error was told). on_internal_error "allow": let through; "refuse": the
+    # normal 403 in block mode, rule body.uninspectable; not set: let through, but a regex timeout is body.uninspectable.
+    # Never names the error; only a timeout counts toward the rate limit, as it always did.
+    def internal_error(ip = nil, timeout: false)
+      return { "respond" => nil, "rule" => nil } unless @on_internal_error == "refuse" || (timeout && refuse_timeouts?)
+      return uninspectable_answer(ip) if timeout && @uninspectable_on
+      { "respond" => mode == "block" ? R["blocked"].dup : nil, "rule" => UNINSPECTABLE_ID }
     end
 
     # the answer for a request the guard could not inspect (a regex timeout outside the rules, a structure deeper than
@@ -694,6 +713,10 @@ module XDefend
     end
 
     private
+
+    def refuse_timeouts?
+      @on_internal_error == "refuse" || (@on_internal_error.nil? && @uninspectable_on)
+    end
 
     # true when a slam is live (trap slam on, a reporter that may block, an unexpired slam); never raises
     def slams_active?

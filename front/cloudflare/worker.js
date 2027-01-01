@@ -9,7 +9,7 @@
 // as a string: no request can pick another host.
 import { createLiveGuard } from "@xtarwall/xdefend";
 import { parseTraps, decoysAsync } from "../traps-core.js";
-import { parseMode, parseList, stripHopByHop, logDecision, jsonLog, logPath as logPathOf, bodyPolicy, bodyText, bodyGate, decideViews, readPrefix, isBlocking, safePath, cleanIp, CLIENT_FORWARDING, MAX_BODY } from "../shared.js";
+import { parseMode, parseList, stripHopByHop, logDecision, jsonLog, logPath as logPathOf, bodyPolicy, bodyText, bodyGate, decideViews, readPrefix, isBlocking, failedDecision, internalErrorOption, safePath, cleanIp, CLIENT_FORWARDING, MAX_BODY } from "../shared.js";
 
 const plainAnswer = (r) => new Response(r.text, { status: r.status, headers: { "content-type": "text/plain", ...(r.headers || {}) } });
 
@@ -36,6 +36,7 @@ export function createOriginWorker(opts = {}) {
       mode: parseMode(env?.XDEFEND_MODE, (m) => console.warn(m)),
       disable: parseList(env?.XDEFEND_DISABLE),
       hints: false,
+      ...internalErrorOption(env),
       ...traps.guardOptions,
       ...(decoys ? { decoys } : {}),
       ...(opts.guardOptions || {}),
@@ -130,7 +131,7 @@ export function createOriginWorker(opts = {}) {
         d = await decideViews(guard, info, r?.views, { inspectBody: info.body !== undefined, maxBody: MAX_BODY });
         logDecision(log, d, info);
         if (d.tasks.length && ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(Promise.all(d.tasks));
-      } catch { d = null; }
+      } catch { d = failedDecision(guard); }   // let through unless onInternalError is "refuse"
       if (!d || !d.respond) return tripped ? tripped(request, _env, ctx) : forward(request, u);
       return plainAnswer(d.respond);
     };

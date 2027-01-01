@@ -185,7 +185,10 @@ export const FIXTURES                                               = {
       { url: "/api/order/tip", method: "POST", body: { base: 100, tip: -60 } }, { url: "/api/order", method: "POST", body: { gratuity: -5 } },
       { url: "/api/order", method: "POST", body: { order: { charges: { tip: -3 } } } }, { url: "/api/order", method: "POST", body: { tip: ["0", "-5"] } },
       { url: "/api/order", method: "POST", body: { tip: "-5" } }, { url: "/api/order", method: "POST", body: { tip: "-1e2" } }, { url: "/api/order", method: "POST", body: { tip: "\t-5\n" } },
-      { url: "/api/order/tip?tip=-5" }, { url: "/api/order?x=1&Gratuity=-0.5" }],
+      { url: "/api/order/tip?tip=-5" }, { url: "/api/order?x=1&Gratuity=-0.5" },
+      // report only: a negative number of seats, except a plain -1 (see safe)
+      { url: "/api/seats", method: "POST", body: { seats: -2, unit: 50 } }, { url: "/api/seats", method: "POST", body: { plan: { seats: "-10" } } },
+      { url: "/api/seats", method: "POST", body: { seats: [1, -3] } }, { url: "/api/seats", method: "POST", body: { seats: -1.5 } }, { url: "/api/seats?x=1&Seats=-12" }],
     safe: [{ url: "/api/cart", method: "POST", body: { items: [{ sku: "A-1", quantity: 3 }], note: "-1 day" } }, { url: "/api/pay?amount=100&offset=-1" },
       // an API that takes signed values uses its own names; a near name is not the name (the key part must be whole)
       { url: "/api/order", method: "POST", body: { tip_adjustment: -1, seat_delta: -2 } }, { url: "/api/wallet", method: "POST", body: { balance_change: -500, adjustment: -20 } },
@@ -195,7 +198,9 @@ export const FIXTURES                                               = {
       { url: "/api/seats?seats[]=-2" }, { url: "/api/pay?amount[0]=-5" }, { url: "/api/cart?items[0][quantity]=-5" }, { url: "/api/cart?cart[items][price]=-5" },
       { url: "/api/products?sort[price]=-1" }, { url: "/api/products?sort.price=-1" }, { url: "/api/products?filter[total]=-5" }, { url: "/api/list?sort[tip]=-1" },
       { url: "/api/products?sort[price]=-1", method: "OPTIONS" }, { url: "/search?sort[price]=-1", method: "POST" },
-      // a seat count of -1 (no limit, or any)
+      // a seat count of -1 (no limit, or any), ordinary counts, and text that starts with a minus
+      { url: "/api/seats", method: "POST", body: { seats: "-1" } }, { url: "/api/seats", method: "POST", body: { seats: [4, -1] } }, { url: "/api/seats", method: "POST", body: { seats: 12 } },
+      { url: "/api/seats", method: "POST", body: { seats: "-2 rows from the stage" } }, { url: "/api/seats?seats=-2%20rows" }, { url: "/api/seats?from=-5&seats=3" },
       { url: "/api/seats", method: "POST", body: { seats: -1, unit: 50 } }, { url: "/api/cars?seats=-1" }, { url: "/api/plan", method: "POST", body: { seat_count: -1 } },
       // ordinary text in one of the report-only names
       { url: "/api/notes", method: "POST", body: { tip: "- 1 cup flour, then stir" } }, { url: "/api/notes", method: "POST", body: { gratuity: "- 2 stars, avoid" } },

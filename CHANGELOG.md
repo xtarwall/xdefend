@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+## 0.1.16 (2 January 2027)
+
+**Security release. If you use the Ruby gem or the PHP package, update.** Every registry: npm, JSR, PyPI, RubyGems, Packagist, Maven
+Central, NuGet, crates.io (`xdefend` 0.9.0, with `xdefend-console` 0.1.2), Go and the front-door image. You can update without changing your app.
+
+- **Security, Ruby and PHP, with the default settings:** some crafted request bodies could keep the guard, and the process that
+  handles the request, busy for several seconds. In PHP it could last until PHP's own time limit, 30 seconds by default.
+- **Security, Ruby:** other crafted bodies ended in an error inside the guard. On Linux (Ruby 3.2, 3.3, 3.4 and 4.0) that one
+  request got a 500 and the process kept running. On a Mac with Homebrew's Ruby 4.0.10 the process ended.
+- **Security, PHP:** only if you switched the rule `body.uninspectable` off: some bodies were then not checked by the other
+  rules. Now they are. With the default settings nothing was missed. One kind of signed token that PHP refused by mistake now passes.
+- After the update restart your Ruby app, or reload PHP-FPM.
+- Rust: `Options` has a new public field (`on_internal_error`), so the crate goes to 0.9.0. Code that ends its options with
+  `..Default::default()` needs no change. With the console plug-in, move to `xdefend-console` 0.1.2 in the same step.
+- **One setting for an error inside the guard, in every language:** `onInternalError` (`on_internal_error`, `OnInternalError`,
+  `XDEFEND_ON_INTERNAL_ERROR`) is `allow` or `refuse`. Nothing changes until you set it: JavaScript, Python, Go, Rust, Java,
+  Ruby and the front door let such a request through as before, .NET and PHP refuse it in block mode as before. Observe mode
+  never refuses, and an unknown value stops at start (in PHP: a 500 on each request). The README has the table.
+- `money.negative-amount` also reports, never refuses, a negative number of `seats`, in a body or as a plain query name. A
+  plain -1 is not reported, because many apps send it for "no limit" or "any".
+- Documentation: a comment in the .NET source and one in the PHP source said that an error inside the guard lets the request
+  through. In block mode both refuse it, and always did.
 - Java examples only, the guard is unchanged: the Spring Boot example moves from 3.4.1 to 4.1.4 and the Ktor example from
   3.0.3 to 3.6.0 (Kotlin 2.3.21), because the old versions brought libraries with known security advisories.
 

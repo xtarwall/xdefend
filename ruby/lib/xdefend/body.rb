@@ -134,7 +134,17 @@ module XDefend
     end
 
     def self.add_view(views, v)
-      views << v if !v.nil? && v != "" && !views.include?(v)
+      views << v if !v.nil? && v != "" && (deep?(v) || !views.include?(v))
+    end
+
+    # nested more than 64 levels: kept without the comparison
+    def self.deep?(v)
+      level = [v]
+      64.times do
+        level = level.flat_map { |x| x.is_a?(Hash) ? x.values : (x.is_a?(Array) ? x : []) }.select { |x| x.is_a?(Hash) || x.is_a?(Array) }
+        return false if level.empty?
+      end
+      true
     end
 
     def self.form_views(d)
@@ -596,7 +606,8 @@ module XDefend
               @bad = true
               return
             end
-            vs.each { |x| x.is_a?(String) ? (texts << x unless texts.include?(x)) : Body.add_view(@docs, x) }
+            # a document is kept as it is: comparing each one with all others costs more than reading it twice
+            vs.each { |x| x.is_a?(String) ? (texts << x unless texts.include?(x)) : @docs << x }
             next
           end
           t = Body.one_text(v, ["utf-8"] + @declared + Body.declared_charsets(p[:ct]), whole)

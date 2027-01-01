@@ -594,6 +594,7 @@ class Guard(object):
         known = {"mode", "allow_block", "allowBlock", "disable", "rules", "decoys", "block_seconds", "blockSeconds", "rate_limit", "rateLimit",
                  "inspect_body", "inspectBody", "max_body", "maxBody", "max_read", "maxRead", "max_upload", "maxUpload", "ip_of", "ipOf", "proxy_hops", "proxyHops", "max_sources", "maxSources",
                  "strict_uploads", "strictUploads", "fail_closed_unknown_length", "failClosedUnknownLength", "hints", "now", "on_error", "onError",
+                 "on_internal_error", "onInternalError",
                  "on_event", "onEvent", "deny_list", "denyList", "identity_of", "identityOf", "identity_timeout_ms", "identityTimeoutMs", "event_identity", "eventIdentity",
                  "response_tripwire", "responseTripwire", "contain", "trap", "reporter",
                  "identity_list", "identityList", "quarantine", "quarantine_identity", "quarantineIdentity",
@@ -630,6 +631,11 @@ class Guard(object):
         self._strict_uploads = _opt(o, "strict_uploads", "strictUploads") is True  # opt-in, default off
         # opt-in, default off (0.1.10 item 21): under a slammed body-reading rule, a body with no Content-Length is unread
         self._fail_closed_unknown_length = _opt(o, "fail_closed_unknown_length", "failClosedUnknownLength") is True
+        # an error INSIDE the guard: "allow" (also when not set) lets the request through, "refuse" answers 403 in block mode
+        oie = _opt(o, "on_internal_error", "onInternalError")
+        if not (oie is None or (isinstance(oie, str) and oie in ("allow", "refuse"))):
+            raise ValueError('live guard: on_internal_error must be "allow" or "refuse"')
+        self._refuse_on_error = oie == "refuse"
         self._decoys = _opt(o, "decoys")
         self._block_ms = _clamp(_opt(o, "block_seconds", "blockSeconds"), G["blockSeconds"]) * 1000
         rl = _opt(o, "rate_limit", "rateLimit")
@@ -1327,6 +1333,8 @@ class Guard(object):
                     hit = self._decoys.inspect(info)
                 except Exception as e:
                     self._on_error(e)
+                    if self._refuse_on_error and blocking:
+                        return self.internal_error()
                 if hit:
                     try:
                         with self._lock:
@@ -1566,7 +1574,18 @@ class Guard(object):
             return {"respond": dict(R["blocked"]), "rule": r.id}
         except Exception as e:
             self._on_error(e)
+            return self.internal_error()
+
+    def _refuses_errors(self):
+        """True when a request the guard fails on is refused right now (on_internal_error="refuse", block mode)."""
+        return self._refuse_on_error and self.mode() == "block"
+
+    def internal_error(self):
+        """the decision when the guard itself failed (on_error was told): let through, or with on_internal_error="refuse"
+        the normal 403 in block mode, rule body.uninspectable. Never names the error, never counts toward the rate limit."""
+        if not self._refuse_on_error:
             return {"respond": None, "rule": None}
+        return {"respond": dict(R["blocked"]) if self.mode() == "block" else None, "rule": UNINSPECTABLE_ID}
 
     # ---- contain (opt-in, OFF by default) -------------------------------------------------------------------------
     def _contain_for(self, reason, info, decoy_id, kind, basic=False):

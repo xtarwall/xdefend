@@ -4,7 +4,7 @@ The XDefend guard inside ASP.NET Core apps: the same rules and the same answers 
 guards (`conformance/cases.json`, 100%), checked on raw HTTP bytes through a real Kestrel (`conformance/http-cases.json`).
 Observe mode by default (a match is reported, the request goes on); block mode answers 403 / 429 / 404 / 401 / 413 / 415
 itself. An error inside the guard never lets a request through silently: it is answered 403 in block mode and reported
-as `body.uninspectable` in observe mode (`OnError` is told). No network code (console reporting is a separate, opt-in
+as `body.uninspectable` in observe mode (`OnError` is told). To change that, see "When the guard itself fails". No network code (console reporting is a separate, opt-in
 plug-in: see below).
 
 Targets .NET 8, .NET 10 (LTS) and .NET 11. Package id `Xtarwall.XDefend`, on NuGet (or build from `dotnet/`):
@@ -74,7 +74,7 @@ adds the guard where it is called: call it before `UseRouting` and `UseAuthentic
 
 `Mode`, `AllowBlock`, `Disable`, `Decoys` (`DecoyGuard.Builder()`), `BlockSeconds`, `RateLimit` / `RateLimitOff`,
 `InspectBody`, `MaxBody`, `MaxRead`, `MaxUpload`, `BodyReadSeconds`, `ProxyHops` (X-Forwarded-For read from the right, only
-for proxies you run), `IpOf`, `MaxSources`, `Hints`, `OnError`. Behind a reverse proxy, set `ProxyHops` (or `IpOf`):
+for proxies you run), `IpOf`, `MaxSources`, `Hints`, `OnInternalError`, `OnError`. Behind a reverse proxy, set `ProxyHops` (or `IpOf`):
 otherwise every client has the proxy's address and the block and rate-limit tables treat them as one source. The guard
 runs before `UseForwardedHeaders`, so it reads the peer and `X-Forwarded-For` itself. On a Unix socket there is no peer
 address: without `ProxyHops` / `IpOf` nothing is blocked or rate-limited by source (rules still answer 403). The core without ASP.NET: `XDefend.Create(options).Decide(Info.Of("GET",
@@ -82,6 +82,40 @@ address: without `ProxyHops` / `IpOf` nothing is blocked or rate-limited by sour
 
 Regexes run on .NET's linear-time `RegexOptions.NonBacktracking` engine; the patterns it cannot read are small code checks,
 as in the Go port. Tests: `dotnet test` in `dotnet/`.
+
+## When the guard itself fails
+
+A bug or a limit inside the guard can make a check throw. You choose what happens to that one request: `allow` lets it
+through, `refuse` answers the normal 403. The option changes nothing until you set it, and then it means the same in every
+language:
+
+| Language | Nothing set | To let it through | To refuse it |
+|---|---|---|---|
+| JavaScript | goes through | `onInternalError: "allow"` | `onInternalError: "refuse"` |
+| Python | goes through | `on_internal_error="allow"` | `on_internal_error="refuse"` |
+| Go | goes through | `OnInternalError: xdefend.AllowOnError` | `OnInternalError: xdefend.RefuseOnError` |
+| Rust | goes through | `on_internal_error: OnInternalError::Allow` | `on_internal_error: OnInternalError::Refuse` |
+| Java, Kotlin | goes through | `.onInternalError(InternalError.ALLOW)` | `.onInternalError(InternalError.REFUSE)` |
+| Ruby | goes through, but a regex that ran past its time limit is refused | `on_internal_error: "allow"` | `on_internal_error: "refuse"` |
+| .NET | refused, but a decoy check that throws goes on to the rules | `.OnInternalError(InternalError.Allow)` | `.OnInternalError(InternalError.Refuse)` |
+| PHP | refused | `'onInternalError' => 'allow'` | `'onInternalError' => 'refuse'` |
+| Front door | goes through, but the proxy answers 502 when it fails itself | `XDEFEND_ON_INTERNAL_ERROR=allow` | `XDEFEND_ON_INTERNAL_ERROR=refuse` |
+
+- Refusing happens in block mode only. Observe mode never refuses.
+- The answer is the same 403 as for a match, with the rule id `body.uninspectable`. It never shows the error. Your error
+  hook (`onError`) is told either way.
+- Any other value stops your app at start with a clear message. PHP has no start: there every request is a 500 until you
+  correct the value, and the reason is in the PHP error log.
+- **Which one?** `refuse` closes the gap an attacker could use who finds a request that makes a check fail. `allow` keeps a
+  bug in the guard from turning real visitors away. Several languages in one system: set the same value in all of them.
+- In .NET and PHP `allow` is weaker than leaving the option out, because both refuse when nothing is set (.NET except for a
+  decoy check, and both only while `body.uninspectable` is not disabled).
+- Not covered, as before: your own functions (`identityOf`, `ipOf`, `onEvent`, the contain hooks), the response tripwire, and
+  a denial your console ordered (always refused).
+- **A request body whose stream fails while the guard reads it** is not the same in every language. Python and PHP treat it
+  as an error inside the guard, so this option decides. In JavaScript (Worker) and Ruby the request goes through, also with
+  `refuse`. Go, Java, .NET and Rust answer 413 whatever the option says, but in Go, Java and .NET a multipart body whose
+  stream fails goes through.
 
 ## Decoy routes and case (ASP.NET: turn IgnoreCase on)
 

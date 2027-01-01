@@ -16,8 +16,9 @@ namespace Xtarwall.XDefend;
 /// Xtarwall.XDefend.Console once it ships, the only code that talks to the network) matches are reported and the console's VERIFIED
 /// answers applied (mode, console toggles, blocks, slams). Every request is checked in your own process against the rules of rules.json. In observe mode (the
 /// default) a match lets the request through and records the rule; in block mode it is answered 403, a source that keeps
-/// matching gets 429 for a while, and a source that touched one of your decoys gets 403 for blockSeconds. Any error
-/// inside the guard lets the request through (fail open; OnError is told). Without a reporter nothing ever leaves the
+/// matching gets 429 for a while, and a source that touched one of your decoys gets 403 for blockSeconds. An error
+/// inside the guard is body.uninspectable: 403 in block mode, reported in observe mode (OnError is told);
+/// <see cref="Options.OnInternalError"/> changes that. Without a reporter nothing ever leaves the
 /// process. Safe for concurrent use.
 /// </summary>
 /// <example><code>
@@ -85,7 +86,7 @@ public sealed partial class XDefend
     // ---- options in force --------------------------------------------------------------------------------------------
 
     internal readonly Mode localMode;
-    internal readonly bool allowBlock, hints, inspectBody, rlOn, tooLargeOn, encodingOn, uninspectOn, unscannedOn, strictUploads, failClosedUnknownLength;
+    internal readonly bool allowBlock, hints, inspectBody, rlOn, tooLargeOn, encodingOn, uninspectOn, unscannedOn, strictUploads, failClosedUnknownLength, allowOnError, refuseOnError;
     internal readonly List<Rules.Rule> rules = new List<Rules.Rule>();
     internal readonly DecoyGuard decoys;
     /// <summary>contain hooks (null = off) and the contain tarpit (null = off); see <see cref="Trap"/></summary>
@@ -163,6 +164,8 @@ public sealed partial class XDefend
         unscannedOn = !off.Contains(UNSCANNED);
         strictUploads = o.strictUploads;
         failClosedUnknownLength = o.failClosedUnknownLength;
+        allowOnError = o.onInternalError == InternalError.Allow;
+        refuseOnError = o.onInternalError == InternalError.Refuse;
         foreach (Rules.Rule r in global::Xtarwall.XDefend.Rules.ALL) if (!off.Contains(r.id)) rules.Add(r);
         rlOn = !o.rateLimitOff;
         bodyReadMs = o.bodyReadSeconds < 0 || double.IsNaN(o.bodyReadSeconds) ? 0 : o.bodyReadSeconds * 1000;
@@ -1096,7 +1099,8 @@ public sealed partial class XDefend
 
     /// <summary>
     /// Decides one request. It never throws: an error inside the guard makes the request uninspectable (OnError is told):
-    /// 403 in block mode, reported as body.uninspectable in observe mode. It never turns into a silent pass.
+    /// 403 in block mode, reported as body.uninspectable in observe mode. It never turns into a silent pass
+    /// (<see cref="Options.OnInternalError"/> set to Allow lets it through, and OnError is still told).
     /// </summary>
     public Decision Decide(Info info)
     {
@@ -1111,9 +1115,11 @@ public sealed partial class XDefend
         }
     }
 
-    /// <summary>the decision when the guard itself failed: never a silent pass</summary>
+    /// <summary>the decision when the guard itself failed: never a silent pass, unless OnInternalError is Allow</summary>
     internal Decision failClosed()
     {
+        if (allowOnError) return new Decision(null, null);
+        if (refuseOnError) return new Decision(Mode == Mode.Block ? BLOCKED : null, UNINSPECTABLE);
         return new Decision(Mode == Mode.Block && uninspectOn ? BLOCKED : null, UNINSPECTABLE);
     }
 
@@ -1154,6 +1160,7 @@ public sealed partial class XDefend
             catch (Exception e)
             {
                 OnError(e);
+                if (refuseOnError && blocking) return failClosed();
             }
             if (hit != null)
             {
@@ -1280,6 +1287,7 @@ public sealed partial class XDefend
         internal bool whole;
         internal string kind = "", enc = "", contentType = "", charset;
         internal bool read, uninspectable;
+        internal bool failed; // the guard failed on the body and OnInternalError is Refuse
         internal IReadOnlyList<BodyPart> parts;
         internal Decision decision; // decided once per request: the report and the answer share it
         internal int unscannedEmitted; // body.unscanned reaches OnEvent once per request, however often Answer runs
@@ -1553,7 +1561,9 @@ public sealed partial class XDefend
         {
             // never a silent pass: what could not be inspected is uninspectable (403 in block mode, reported in observe)
             OnError(e);
-            bv = new BodyViews(null, true);
+            bv = allowOnError ? null : new BodyViews(null, true);
+            if (allowOnError) info.bodyUnread = true; // a slammed body-reading rule still refuses it
+            ins.failed = refuseOnError;
             ins.head = null;
             ins.parts = null;
             unread = "";
@@ -1780,7 +1790,11 @@ public sealed partial class XDefend
     /// <summary>the one decision for this inspection (made on first use, then shared by the report and the answer)</summary>
     internal Decision decisionOf(Inspection ins)
     {
-        if (ins.decision == null) ins.decision = Decide(ins.info);
+        if (ins.decision == null)
+        {
+            Decision d = Decide(ins.info);
+            ins.decision = ins.failed && d.Respond == null && Mode == Mode.Block ? failClosed() : d;
+        }
         return ins.decision;
     }
 

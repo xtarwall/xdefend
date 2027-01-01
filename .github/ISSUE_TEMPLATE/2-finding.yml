@@ -34,7 +34,7 @@ body:
     id: version
     attributes:
       label: Version and language
-      placeholder: XDefend 0.1.15, JavaScript with Express
+      placeholder: XDefend 0.1.16, JavaScript with Express
     validations:
       required: true
   - type: textarea

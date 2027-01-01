@@ -217,7 +217,7 @@ internal static class Rules
     internal sealed class Pats
     {
         internal Re sqliTautology, sqliUnionSelect, sqliStackedQuery, sqliTimeDelay, xssScriptOrJsUrl, bearerPrefix, jwtAlgNone,
-                storedScript, moneyNegativeBody, moneyNegativeQuery, moneyReportBody, moneyReportKey, moneyReportValue, scannerUa, traversal, overlong, metadataNameText, metadataLiteral,
+                storedScript, moneyNegativeBody, moneyNegativeQuery, moneyReportBody, moneyReportKey, moneyReportValue, moneyReportSeatsKey, moneyReportSeatsValue, scannerUa, traversal, overlong, metadataNameText, metadataLiteral,
                 urlStart, authorityEnd, slashlessEnd, hostParseHint, nonAscii, portTail, wsRun, jsonEscape, ipToken, keyFile,
                 handler, backstop;
     }
@@ -272,6 +272,8 @@ internal static class Rules
         pat.moneyReportBody = compile("moneyReportBody", false);
         pat.moneyReportKey = compile("moneyReportKey", false);
         pat.moneyReportValue = compile("moneyReportValue", false);
+        pat.moneyReportSeatsKey = compile("moneyReportSeatsKey", false);
+        pat.moneyReportSeatsValue = compile("moneyReportSeatsValue", false);
         pat.scannerUa = compile("scannerUa", false);
         pat.traversal = compile("traversal", false);
         pat.overlong = compile("overlong", false);
@@ -841,12 +843,13 @@ internal static class Rules
     /// <summary>the part of money.negative-amount that refuses in block mode</summary>
     internal static bool moneyRefused(Ctx c) => find(pat.moneyNegativeBody, c.body) || find(pat.moneyNegativeQuery, c.query);
 
-    /// <summary>the report-only part (rules.js moneyReported): a tip or gratuity</summary>
+    /// <summary>the report-only part (rules.js moneyReported): a tip, gratuity or seats</summary>
     internal static bool moneyReported(Ctx c)
     {
         if (find(pat.moneyReportBody, c.body)) return true;
         foreach (string[] p in c.@params)
-            if (p[1] != null && find(pat.moneyReportValue, p[1]) && find(pat.moneyReportKey, p[0])) return true;
+            if (p[1] != null && (find(pat.moneyReportValue, p[1]) && find(pat.moneyReportKey, p[0])
+                    || find(pat.moneyReportSeatsValue, p[1]) && find(pat.moneyReportSeatsKey, p[0]))) return true;
         return false;
     }
 

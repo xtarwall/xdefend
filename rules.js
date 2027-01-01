@@ -133,7 +133,7 @@ export const RULES = [
   {
     id: "money.negative-amount", family: "business-logic",
     title: "a negative amount, price, quantity, total or tip (disable it if your API takes signed adjustments)",
-    // Two parts. moneyRefused refuses in block mode. moneyReported (a tip or gratuity) is report only.
+    // Two parts. moneyRefused refuses in block mode. moneyReported (a tip, gratuity or number of seats) is report only.
     test: (c) => moneyRefused(c) || moneyReported(c),
     soft: (c) => !moneyRefused(c),
   },
@@ -550,11 +550,15 @@ function travelView(v) {
 // The field names of the report-only part of money.negative-amount; the body and the query patterns are built from them.
 const MONEY_NAMES = ["tip", "gratuity"].join("|");
 const NEG_NUMBER = "-[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?";   // a whole negative number: -5, -0.5, -1e2
+// for "seats": the same without a plain -1, which many apps send for "no limit" or "any"
+const NEG_SEATS = "(?:-(?:[02-9][0-9.]*|1[0-9.]+)(?:[eE][+-]?[0-9]+)?|-1[eE][+-]?[0-9]+)";
+/** a JSON value that is this number, as a number or a string, or an element of a flat array (linear, see moneyNegativeBody) */
+const jsonNumber = (n) => `\\s*:\\s*(?:\\[\\s*(?:(?:"(?:[^"\\\\]|\\\\[\\s\\S])*"|[^"\\[\\]{},\\s]+)\\s*,\\s*)*)?(?:${n}\\s*[,}\\]]|"(?:\\s|\\\\[tnrf])*${n}(?:\\s|\\\\[tnrf])*")`;
 /** the part of money.negative-amount that refuses in block mode */
 const moneyRefused = (c) => P.moneyNegativeBody.test(c.body) || P.moneyNegativeQuery.test(c.query);
 /** the report-only part: a listed name whose whole value is a negative number, in the body or as a whole query name */
 const moneyReported = (c) => P.moneyReportBody.test(c.body)
-  || c.params.some(([k, v]) => v !== null && P.moneyReportValue.test(v) && P.moneyReportKey.test(k));
+  || c.params.some(([k, v]) => v !== null && ((P.moneyReportValue.test(v) && P.moneyReportKey.test(k)) || (P.moneyReportSeatsValue.test(v) && P.moneyReportSeatsKey.test(k))));
 
 const P = {
   sqliTautology: /'\s*(?:or|and)\s+(['"]?)(\w{1,12})\1\s*=\s*(['"]?)\2(?!\w)/i,
@@ -574,9 +578,11 @@ const P = {
   moneyNegativeQuery: /(?:^|&)(?:amount|price|quantity|qty|total)=-\s*\d/i,
   // report only: the whole value is a negative number, bare up to its JSON delimiter or quoted (white space around it may
   // be written as a JSON escape). Every repeat runs over characters the next part cannot start with, so it is linear.
-  moneyReportBody: new RegExp(`"(?:${MONEY_NAMES})"\\s*:\\s*(?:\\[\\s*(?:(?:"(?:[^"\\\\]|\\\\[\\s\\S])*"|[^"\\[\\]{},\\s]+)\\s*,\\s*)*)?(?:${NEG_NUMBER}\\s*[,}\\]]|"(?:\\s|\\\\[tnrf])*${NEG_NUMBER}(?:\\s|\\\\[tnrf])*")`, "i"),
+  moneyReportBody: new RegExp(`"(?:${MONEY_NAMES})"${jsonNumber(NEG_NUMBER)}|"seats"${jsonNumber(NEG_SEATS)}`, "i"),
   moneyReportKey: new RegExp(`^(?:${MONEY_NAMES})$`, "i"),
   moneyReportValue: new RegExp(`^\\s*"?${NEG_NUMBER}"?\\s*$`),
+  moneyReportSeatsKey: /^seats$/i,
+  moneyReportSeatsValue: new RegExp(`^\\s*"?${NEG_SEATS}"?\\s*$`),
   scannerUa: /\b(?:sqlmap|nikto|nuclei|masscan|zgrab|wpscan|gobuster|dirbuster|ffuf)\b|nmap scripting engine/i,
 };
 export const PATTERNS = Object.freeze({

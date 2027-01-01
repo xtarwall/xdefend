@@ -15,7 +15,7 @@
     <kotlin.version>2.3.21</kotlin.version>
     <ktor.version>3.6.0</ktor.version>
     <!-- the version in jvm/pom.xml (CI passes -Dxdefend.version from it) -->
-    <xdefend.version>0.1.15</xdefend.version>
+    <xdefend.version>0.1.16</xdefend.version>
   </properties>
 
   <dependencies>

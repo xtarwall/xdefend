@@ -31,6 +31,7 @@ public sealed class Options
     internal int maxSources;
     internal bool strictUploads;
     internal bool failClosedUnknownLength;
+    internal InternalError? onInternalError; // null = not set
     internal double bodyReadSeconds = 300;
     internal double minBodyRate = 240; // bytes/second, matching Kestrel's own MinRequestBodyDataRate default
     internal double bodyRateGraceSeconds = 5;
@@ -154,6 +155,21 @@ public sealed class Options
     /// treated as not read whole (403, rule body.unscanned): code that ran before the guard may have consumed part of it.
     /// </summary>
     public Options FailClosedUnknownLength(bool b) { failClosedUnknownLength = b; return this; }
+
+    /// <summary>
+    /// What happens to a request when the guard ITSELF fails on it (an exception in a rule, in the body reader or in the
+    /// adapter): Allow lets it through, Refuse answers the normal 403 in block mode (rule body.uninspectable), also for a
+    /// decoy check that throws and with body.uninspectable disabled. Observe mode never refuses, the error is never shown,
+    /// and OnError runs either way. Not set = as Refuse, except that a decoy check that throws goes on to the rules and
+    /// a disabled body.uninspectable lets the request through.
+    /// </summary>
+    public Options OnInternalError(InternalError e)
+    {
+        if (e != InternalError.Allow && e != InternalError.Refuse)
+            throw new global::System.ArgumentException("live guard: OnInternalError must be InternalError.Allow or InternalError.Refuse");
+        onInternalError = e;
+        return this;
+    }
 
     /// <summary>
     /// Block mode, ASP.NET middleware: the longest the guard waits for the next bytes of the body it inspects (default

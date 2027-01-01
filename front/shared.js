@@ -254,6 +254,11 @@ export async function readPrefix(stream, max) {
 /** whether the guard is in block mode right now (the console can switch it while running) */
 export const isBlocking = (guard) => { try { return typeof guard?.mode === "function" && guard.mode() === "block"; } catch { return false; } };
 
+/** the decision when the front door or the guard itself failed: the guard's onInternalError option (not set = let through) */
+export const failedDecision = (guard) => { try { return typeof guard?.internalError === "function" ? guard.internalError() : null; } catch { return null; } };
+/** XDEFEND_ON_INTERNAL_ERROR as guard options: unset or empty = not given (let through); the guard refuses an unknown value at start */
+export const internalErrorOption = (env) => { const v = String(env?.XDEFEND_ON_INTERNAL_ERROR ?? "").trim().toLowerCase(); return v ? { onInternalError: v } : {}; };
+
 /* ---------- paths ---------- */
 
 /** a request path the front door may append to its upstream base: starts with '/', and no segment is '.' or '..'

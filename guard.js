@@ -1016,6 +1016,10 @@ export function createLiveGuard(opts = {}) {
   // opt-in, default off (0.1.10 item 21): under a slammed body-reading rule, a body with no Content-Length (chunked, or
   // HTTP/2 with neither header) is treated as not read whole: an earlier reader may have consumed part of it unseen
   const failClosedUnknownLength = o.failClosedUnknownLength === true;
+  // an error INSIDE the guard: "allow" lets the request through (what this guard does when nothing is set), "refuse"
+  // answers 403 in block mode. Observe mode never refuses. Anything else is an error at start, never a silent default
+  if (o.onInternalError !== undefined && o.onInternalError !== null && o.onInternalError !== "allow" && o.onInternalError !== "refuse") throw new Error('live guard: onInternalError must be "allow" or "refuse"');
+  const refuseOnError = o.onInternalError === "refuse";
   const off = new Set(o.disable || []);
   const rules = (o.rules || RULES).filter((r) => !off.has(r.id));
   // xss.stored-script per-route opt-in (default none): the request paths where a stored-script hit is refused in block
@@ -1542,7 +1546,7 @@ export function createLiveGuard(opts = {}) {
       if (wait > 0) return { respond: respond(R.limited, { [R.limited.retryAfterHeader]: String(Math.ceil(wait / 1000)) }), tasks, rule: null };
       if (decoys && !slamOnly) {
         let hit = null;
-        try { hit = await decoys.inspect(info); } catch (e) { onError(e); }
+        try { hit = await decoys.inspect(info); } catch (e) { onError(e); if (refuseOnError && blocking) return { ...internalError(), tasks }; }
         if (hit) {
           blockIp(info.ip, blockMs);
           // decoy runs before requestContext, so build the same minimal fields (path without query) lazily in the
@@ -1713,7 +1717,13 @@ export function createLiveGuard(opts = {}) {
       }
       if (blocking) noteMatch(info.ip);
       return { respond: respond(R.blocked), tasks, rule: r.id };
-    } catch (e) { onError(e); return { respond: null, tasks, rule: null }; }
+    } catch (e) { onError(e); return { ...internalError(), tasks }; }
+  }
+  /** the decision when the guard itself failed (onError was told): let through, or with onInternalError: "refuse" the
+   *  normal 403 in block mode, rule body.uninspectable. Never names the error, never counts toward the rate limit. */
+  function internalError() {
+    if (!refuseOnError) return { respond: null, tasks: [], rule: null };
+    return { respond: mode() === "block" ? respond(R.blocked) : null, tasks: [], rule: "body.uninspectable" };
   }
 
   // ---- RESPONSE TRIPWIRE: emit + response wrapping (only when responseTripwireOn) --------------------------------------
@@ -2181,7 +2191,7 @@ export function createLiveGuard(opts = {}) {
         // must not let the runtime cancel an evict or a rotate
         if (d.tasks.length && ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(Promise.all(d.tasks));
         if (d.tarpit) await pause(request.signal, info.ip);  // TARPIT: one bounded delay; a client that hangs up frees its slot
-      } catch (e) { onError(e); d = null; }
+      } catch (e) { onError(e); d = internalError(); }
       if (d && d.respond) return new Response(d.respond.text, { status: d.respond.status, headers: { "content-type": R.contentType, ...(d.respond.headers || {}) } });
       // the handler runs OUTSIDE the tripwire try/catch: an app exception propagates exactly as it does today.
       // block mode: the handler gets a Request without Range / If-Range / Accept-Charset, no charset in Accept and
@@ -2195,7 +2205,7 @@ export function createLiveGuard(opts = {}) {
   }
   /** wait for every report the reporter still has queued or in flight (tests; a graceful shutdown). */
   async function drain() { if (reporter) { try { await reporter.drain(); } catch (e) { onError(e); } } }
-  return { local, strictUploads, decide, express, worker, mode, isBlocked, honeyRead,
+  return { local, strictUploads, decide, internalError, express, worker, mode, isBlocked, honeyRead,
     /** a decision with tarpit: true (decide() callers on other frameworks): await this before answering. */
     tarpit: (signal, source) => pause(signal, source),
     contain: () => ({ on: !!contain, tarpit: tarpit ? tarpit.stats() : null, hooks: contain ? contain.stats() : null }), consoleDisabled: () => [...consoleOff], pull: () => (reporter ? fire(() => reporter.pull()) : null), drain,
