@@ -134,7 +134,28 @@ module XDefend
     end
 
     def self.add_view(views, v)
-      views << v if !v.nil? && v != "" && !views.include?(v)
+      views << v if !v.nil? && v != "" && views.none? { |w| same?(w, v) }
+    end
+
+    # a == b for parsed bodies, without recursion
+    def self.same?(a, b)
+      todo = [[a, b]]
+      until todo.empty?
+        x, y = todo.pop
+        if x.is_a?(Hash) && y.is_a?(Hash)
+          return false unless x.size == y.size
+          x.each do |k, v|
+            return false unless y.key?(k)
+            todo << [v, y[k]]
+          end
+        elsif x.is_a?(Array) && y.is_a?(Array)
+          return false unless x.size == y.size
+          x.each_with_index { |v, i| todo << [v, y[i]] }
+        elsif x != y
+          return false
+        end
+      end
+      true
     end
 
     def self.form_views(d)
