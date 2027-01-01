@@ -201,11 +201,18 @@ language:
 - Refusing happens in block mode only. Observe mode never refuses.
 - The answer is the same 403 as for a match, with the rule id `body.uninspectable`. It never shows the error. Your error
   hook (`onError`) is told either way.
-- Any other value stops your app at start with a clear message.
+- Any other value stops your app at start with a clear message. PHP has no start: there every request is a 500 until you
+  correct the value, and the reason is in the PHP error log.
 - **Which one?** `refuse` closes the gap an attacker could use who finds a request that makes a check fail. `allow` keeps a
   bug in the guard from turning real visitors away. Several languages in one system: set the same value in all of them.
-- Not covered, as before: your own functions (`identityOf`, `ipOf`, `onEvent`, the contain hooks), the response tripwire, a
-  request body that breaks off or that the guard cannot read, and a denial your console ordered (always refused).
+- In .NET and PHP `allow` is weaker than leaving the option out, because both refuse when nothing is set (.NET except for a
+  decoy check, and both only while `body.uninspectable` is not disabled).
+- Not covered, as before: your own functions (`identityOf`, `ipOf`, `onEvent`, the contain hooks), the response tripwire, and
+  a denial your console ordered (always refused).
+- **A request body whose stream fails while the guard reads it** is not the same in every language. Python and PHP treat it
+  as an error inside the guard, so this option decides. In JavaScript (Worker) and Ruby the request goes through, also with
+  `refuse`. Go, Java, .NET and Rust answer 413 whatever the option says, but in Go, Java and .NET a multipart body whose
+  stream fails goes through.
 
 ## Canary locations (optional)
 

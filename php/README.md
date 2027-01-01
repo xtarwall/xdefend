@@ -127,7 +127,7 @@ there. `Globals::guard()` keeps its decision in `$_SERVER['XDEFEND_DECISION']`, 
 call in the same request (`prepend.php` and then `index.php`) returns the first decision, and a runtime that resets
 `$_SERVER` per request (FrankenPHP) gets a fresh one. Call it inside your request loop, never once at boot.
 
-**Errors fail closed** unless you choose otherwise (see "When the guard itself fails"). A throw while reading the request (a key PHP objects cannot hold, a broken stream, a parser error)
+**Errors fail closed** unless you choose otherwise (see "When the guard itself fails"). A throw while reading the request (a broken stream, a parser error)
 or inside the decision itself is `body.uninspectable`: 403 in block mode, reported in observe mode, and `onError` is told.
 Only an `XDefend` that cannot be created at all (bad options) lets requests through; a wrong `onInternalError` stops with an
 error instead. On the zero-code path the option is `XDEFEND_ON_INTERNAL_ERROR`.
@@ -143,8 +143,9 @@ back. `php://input` itself still holds an urlencoded body. So an app that parses
 should use the Symfony, Laravel or PSR-15 adapter instead of the zero-code path, or read `php://input`. Nothing reaches the
 app uninspected either way (tested in `FixRoundTest`).
 
-**JSON keys starting with `\0`:** JavaScript parses `{"\u0000": 1}`, PHP objects cannot hold such a key, so such a raw
-JSON body is `body.uninspectable` (403 in block mode). Keys in forms, multipart and parsed bodies that start with `\0` are
+**JSON keys starting with `\0`:** JavaScript parses `{"\u0000": 1}`, PHP objects cannot hold such a key. The rules
+read such a raw JSON body like any other, and it is also `body.uninspectable` (403 in block mode, whatever
+`onInternalError` says). Keys in forms, multipart and parsed bodies that start with `\0` are
 inspected (written `\0…` in the views).
 
 **Decoy blocks and rate limits across requests: the shared store (on by default where requests start fresh).**
@@ -355,11 +356,18 @@ language:
 - Refusing happens in block mode only. Observe mode never refuses.
 - The answer is the same 403 as for a match, with the rule id `body.uninspectable`. It never shows the error. Your error
   hook (`onError`) is told either way.
-- Any other value stops your app at start with a clear message.
+- Any other value stops your app at start with a clear message. PHP has no start: there every request is a 500 until you
+  correct the value, and the reason is in the PHP error log.
 - **Which one?** `refuse` closes the gap an attacker could use who finds a request that makes a check fail. `allow` keeps a
   bug in the guard from turning real visitors away. Several languages in one system: set the same value in all of them.
-- Not covered, as before: your own functions (`identityOf`, `ipOf`, `onEvent`, the contain hooks), the response tripwire, a
-  request body that breaks off or that the guard cannot read, and a denial your console ordered (always refused).
+- In .NET and PHP `allow` is weaker than leaving the option out, because both refuse when nothing is set (.NET except for a
+  decoy check, and both only while `body.uninspectable` is not disabled).
+- Not covered, as before: your own functions (`identityOf`, `ipOf`, `onEvent`, the contain hooks), the response tripwire, and
+  a denial your console ordered (always refused).
+- **A request body whose stream fails while the guard reads it** is not the same in every language. Python and PHP treat it
+  as an error inside the guard, so this option decides. In JavaScript (Worker) and Ruby the request goes through, also with
+  `refuse`. Go, Java, .NET and Rust answer 413 whatever the option says, but in Go, Java and .NET a multipart body whose
+  stream fails goes through.
 
 ## Canary locations (optional)
 

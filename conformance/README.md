@@ -33,6 +33,11 @@ throws, with `option` (`onInternalError`; null = not set) and `mode`. `expect` i
 it is the row that `defaults` names for the port, so a changed default turns the test red. `unknown` lists values that must
 stop at start. Go and Rust run the "rule" fault only; in Rust, Java and .NET the type system refuses most unknown values.
 
+- `bodies`: JSON bodies (base64) that an ordinary parser reads and that carry a negative price. Every port runs each as a POST in
+  block mode with `onInternalError` "allow": the answer is 403 and the error hook is not told.
+- `unreadRequest`: the adapter could not read the request at all, not even its headers, with body inspection off. Rows are
+  `[option, status]`, status null = the request goes through. Run by PHP, Python and Ruby.
+
 # conformance/http-cases.json: whole HTTP requests through each port's ready-made adapter
 
 `cases.json` holds the guard's decisions on a request already taken apart; `http-cases.json` holds what an ADAPTER

@@ -159,7 +159,7 @@
   }
  ],
  "unreadRequest": {
-  "about": "the adapter could not read the request at all (not even the headers), block mode, body inspection off. Only ports whose adapter can be made to fail this way from a test run it. null = not set.",
+  "about": "the adapter could not read the request at all (not even the headers), block mode, body inspection off. Run by PHP, Python and Ruby. null = not set.",
   "expect": [
    [
     null,

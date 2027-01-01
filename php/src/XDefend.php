@@ -2846,7 +2846,7 @@ final class XDefend
                     $r = $this->matchInfo($mi, $ib, $rules, $mctx);
                 }
             } catch (\Throwable $e) {
-                // any engine error on request input (PCRE limit, a key PHP cannot hold, a TypeError): never a pass
+                // any engine error on request input (PCRE limit, a TypeError): never a pass
                 $this->onError($e);
                 if ($this->slamCovered) {
                     // a slammed rule covers this request: 403 whatever the toggles and the mode (a slam only denies more).

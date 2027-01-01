@@ -246,7 +246,7 @@ final class Globals
         try {
             return self::withBody($g, $info, $headers, $post, $files, $openInput, $noBody);
         } catch (\Throwable $e) {
-            // a throw while reading the body (a key PHP cannot hold, a broken stream, a parser error): never a pass
+            // a throw while reading the body (a broken stream, a parser error): never a pass
             $g->onError($e);
             $info['uninspectable'] = true;
             $info['readFailed'] = true; // XDefend::decide applies onInternalError to it
