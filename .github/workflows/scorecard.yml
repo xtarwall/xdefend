@@ -1,6 +1,7 @@
-# OpenSSF Scorecard: an outside tool that grades how this repository is looked after. The result is public:
-# https://scorecard.dev/viewer/?uri=github.com/xtarwall/xdefend
-# Never on a pull request. It reads the repository; id-token only signs the result it sends to scorecard.dev.
+# OpenSSF Scorecard: an outside tool that grades how this repository is looked after. Never on a pull request, and it only reads.
+# No id-token: JSR lets any job of this repository that has one publish our package.
+# So the grade does not go to scorecard.dev. It is in each run: Actions, OpenSSF Scorecard, the file "scorecard" (needs a GitHub sign-in).
+# Anyone can also measure it: scorecard --repo=github.com/xtarwall/xdefend
 name: OpenSSF Scorecard
 on:
   push:
@@ -15,7 +16,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-      id-token: write        # publish_results: proves to scorecard.dev which repository the result is for
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -24,4 +24,9 @@ jobs:
         with:
           results_file: results.json
           results_format: json
-          publish_results: true
+          publish_results: false
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scorecard
+          path: results.json
+          if-no-files-found: error

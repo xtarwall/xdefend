@@ -100,6 +100,13 @@ environment. While the variable is off, publish by hand as in sections 2 and 3.
 | Maven Central | no: it offers no sign-in from a workflow, only tokens | publish by hand |
 | Packagist, Go | nothing to upload: a Git tag is the release | |
 
-A failed registry job can be re-run on its own ("Re-run failed jobs"). Publishing that one package by hand works too. To check a
-file: `gh attestation verify FILE --repo xtarwall/xdefend` (a `.nupkg` downloaded from NuGet carries NuGet's own signature on
+A failed registry job can be re-run on its own ("Re-run failed jobs"): it skips what is already out with the same content, publishes
+what is missing, and stops when a version is out with other content (`scripts/release/already_there.py`). NuGet shows a new version only
+after its own checks; a re-run before that stops with "409 Conflict", so run it again later. Publishing one package by hand works too. If
+its file is not byte for byte the one from the run, use "Re-run all jobs" after it: that plans again and leaves every published version alone.
+
+JSR trusts every workflow of this repository, not only `publish.yml` in `release`: it has no field for a workflow or an environment. So a
+job gets `id-token: write` only when it cannot work without it.
+
+To check a file: `gh attestation verify FILE --repo xtarwall/xdefend` (a `.nupkg` downloaded from NuGet carries NuGet's own signature on
 top, so its checksum is another one).
