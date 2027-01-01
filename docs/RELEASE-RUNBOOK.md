@@ -86,7 +86,7 @@ its dependency at 0.8.0 (`"0.7.0"` never accepts 0.8.0): publish the core, wait,
 
 On a `vX.Y.Z` tag that sits on `main`, the workflow builds every package whose version its registry does not have yet
 (`scripts/release/plan.py`), compares each file with the tag (`scripts/release/check_package.py`) and attaches two files to the
-GitHub Release: `xdefend-X.Y.Z.cdx.json` (the SBOM) and `xdefend-X.Y.Z.intoto.jsonl` (the signed statement of where the packages
+GitHub Release: `xdefend-X.Y.Z.cdx.json` (the SBOM of every package) and `xdefend-X.Y.Z.intoto.jsonl` (the signed statement of where they
 were built). It makes the GitHub Release when there is none.
 
 Then, when the repository variable `TRUSTED_PUBLISH` is `on`, one job per registry waits for an approval in the environment

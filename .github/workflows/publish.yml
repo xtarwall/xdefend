@@ -116,6 +116,7 @@ jobs:
           plan="$RUNNER_TEMP/plan.tsv"
           if [ "$GITHUB_EVENT_NAME" = "push" ]; then python3 -I scripts/release/plan.py --tag "$GITHUB_REF_NAME" > "$plan"; else python3 -I scripts/release/plan.py > "$plan"; fi
           cat "$plan"
+          python3 -I scripts/release/plan.py > "$RUNNER_TEMP/all.tsv"   # the SBOM names every package, published before or not
           mkdir release
           scripts/release/build.sh release < "$plan"
           # cargo only resolves versions here (a copy of rust/, so the checkout stays clean); no crate's code runs
@@ -123,9 +124,9 @@ jobs:
           cargo=()
           while IFS=$'\t' read -r registry _ _ folder; do
             if [ "$registry" = "crates" ]; then cargo generate-lockfile --quiet --manifest-path "$RUNNER_TEMP/$folder/Cargo.toml"; cargo+=(--cargo "$RUNNER_TEMP/$folder"); fi
-          done < "$plan"
+          done < "$RUNNER_TEMP/all.tsv"
           python3 -I scripts/release/sbom.py --name xdefend --version "$(node -p 'require("./package.json").version')" --repo xtarwall/xdefend \
-            --packages "$plan" --files release "${cargo[@]}" > "$RUNNER_TEMP/sbom.cdx.json"
+            --packages "$RUNNER_TEMP/all.tsv" --files release "${cargo[@]}" > "$RUNNER_TEMP/sbom.cdx.json"
           mv "$RUNNER_TEMP/sbom.cdx.json" release/sbom.cdx.json
           {
             echo "plan=$(cut -f1-3 "$plan" | tr '\t\n' ' ;')"
@@ -146,7 +147,7 @@ jobs:
   attest:
     name: SBOM and origin on the GitHub Release
     needs: [gate, build]
-    if: github.event_name == 'push' && needs.build.outputs.plan != ''
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
