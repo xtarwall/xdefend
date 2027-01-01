@@ -70,5 +70,17 @@
   {"method":"POST","url":"/api/xbroqmr","body":{"tip":-63.1,"note":"ok"}},
   {"method":"POST","url":"/api/ougqp","body":{"_vfffs":{"columns":{"gratuity":"-1","note":"ok"}}}},
   {"method":"PATCH","url":"/api/fcpqj","body":{"aggs":{"gratuity":-702,"note":"ok"}}}
+]},
+{"rule": "money.negative-amount", "reason": "a plain query name seats with a negative number other than -1", "requests": [
+  {"method":"GET","url":"/lccc?seats=-20.95&page=8"},
+  {"method":"POST","url":"/hmnfg?seats=-3e2&page=5"},
+  {"method":"GET","url":"/lx?limit=20&seats=-965"},
+  {"method":"PATCH","url":"/vp?limit=20&seats=-73.94"}
+]},
+{"rule": "money.negative-amount", "reason": "seats in the body with a negative number other than -1", "requests": [
+  {"method":"DELETE","url":"/api/cklf_","body":{"tjbcai":{"filter":{"sortBy":{"epnixi":{"seats":[1,-720],"note":"ok"}}}}}},
+  {"method":"DELETE","url":"/api/hsdaip","body":{"seats":"-337","note":"ok"}},
+  {"method":"PUT","url":"/api/mqro","body":{"fnoc":{"filters":{"hgpuz":{"seats":[1,-3000],"note":"ok"}}}}},
+  {"method":"POST","url":"/api/gcvrguy","body":{"wabstic":{"seats":-16.92,"note":"ok"}}}
 ]}
 ]

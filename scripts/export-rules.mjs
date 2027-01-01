@@ -147,7 +147,7 @@ const PROCEDURE = {
   "xss.stored-script": "storedScript || xssUnit on every string value of the parsed body (bodyObj walked whole, else the body text parsed as JSON only when it was read whole). Report only (soft) unless the request path is in xssStoredRefuseRoutes.",
   "authz.jwt-alg-none": "the authorization header: bearerPrefix, jwtSegment, length cap, forgiving base64 (atob) to a latin-1 string, jwtAlgNone or JSON alg == none",
   "encoding.overlong": "context.malformed (overlong on the raw path or raw query)",
-  "money.negative-amount": "refused = moneyNegativeBody on body || moneyNegativeQuery on query. reported = moneyReportBody on body || any query param whose value matches moneyReportValue and whose whole key matches moneyReportKey. The rule matches on either; it is report only (soft) when not refused.",
+  "money.negative-amount": "refused = moneyNegativeBody on body || moneyNegativeQuery on query. reported = moneyReportBody on body || any query param whose value matches moneyReportValue and whose whole key matches moneyReportKey, or whose value matches moneyReportSeatsValue and whose whole key matches moneyReportSeatsKey. The rule matches on either; it is report only (soft) when not refused.",
   "probe.scanner-ua": "scannerUa on the user-agent header",
 };
 

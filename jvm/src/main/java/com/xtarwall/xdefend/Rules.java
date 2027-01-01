@@ -21,7 +21,7 @@ final class Rules {
 
     static final class Pats {
         Pattern sqliTautology, sqliUnionSelect, sqliStackedQuery, sqliTimeDelay, xssScriptOrJsUrl, bearerPrefix, jwtAlgNone,
-                storedScript, moneyNegativeBody, moneyNegativeQuery, moneyReportBody, moneyReportKey, moneyReportValue, scannerUa, traversal, overlong, metadataNameText, metadataLiteral,
+                storedScript, moneyNegativeBody, moneyNegativeQuery, moneyReportBody, moneyReportKey, moneyReportValue, moneyReportSeatsKey, moneyReportSeatsValue, scannerUa, traversal, overlong, metadataNameText, metadataLiteral,
                 urlStart, authorityEnd, slashlessEnd, hostParseHint, nonAscii, portTail, wsRun, jsonEscape, ipToken, keyFile,
                 handler, backstop;
     }
@@ -71,6 +71,8 @@ final class Rules {
         pat.moneyReportBody = compile("moneyReportBody", false);
         pat.moneyReportKey = compile("moneyReportKey", false);
         pat.moneyReportValue = compile("moneyReportValue", false);
+        pat.moneyReportSeatsKey = compile("moneyReportSeatsKey", false);
+        pat.moneyReportSeatsValue = compile("moneyReportSeatsValue", false);
         pat.scannerUa = compile("scannerUa", false);
         pat.traversal = compile("traversal", false);
         pat.overlong = compile("overlong", false);
@@ -570,11 +572,12 @@ final class Rules {
         return find(pat.moneyNegativeBody, c.body) || find(pat.moneyNegativeQuery, c.query);
     }
 
-    /** the report-only part (rules.js moneyReported): a tip or gratuity */
+    /** the report-only part (rules.js moneyReported): a tip, gratuity or seats */
     static boolean moneyReported(Ctx c) {
         if (find(pat.moneyReportBody, c.body)) return true;
         for (String[] p : c.params) {
-            if (p[1] != null && find(pat.moneyReportValue, p[1]) && find(pat.moneyReportKey, p[0])) return true;
+            if (p[1] != null && (find(pat.moneyReportValue, p[1]) && find(pat.moneyReportKey, p[0])
+                    || find(pat.moneyReportSeatsValue, p[1]) && find(pat.moneyReportSeatsKey, p[0]))) return true;
         }
         return false;
     }

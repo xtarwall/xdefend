@@ -93,7 +93,7 @@ var spec struct {
 // the compiled patterns the code uses (portable forms, or the RE2 routes)
 var pat struct {
 	sqliTautology, sqliUnionSelect, sqliStackedQuery, sqliTimeDelay, xssScriptOrJsUrl, bearerPrefix, jwtAlgNone,
-	storedScript, moneyNegativeBody, moneyNegativeQuery, moneyReportBody, moneyReportKey, moneyReportValue, scannerUa, traversal, overlong, metadataNameText, metadataLiteral,
+	storedScript, moneyNegativeBody, moneyNegativeQuery, moneyReportBody, moneyReportKey, moneyReportValue, moneyReportSeatsKey, moneyReportSeatsValue, scannerUa, traversal, overlong, metadataNameText, metadataLiteral,
 	urlStart, authorityEnd, slashlessEnd, hostParseHint, nonASCII, portTail, wsRun, jsonEscape, ipToken, keyFile,
 	handler, backstop, decOctet *regexp.Regexp
 }
@@ -135,13 +135,14 @@ func moneyRefused(c *requestContext) bool {
 	return pat.moneyNegativeBody.MatchString(c.body) || pat.moneyNegativeQuery.MatchString(c.query)
 }
 
-// moneyReported is the report-only part (rules.js moneyReported): a tip or gratuity.
+// moneyReported is the report-only part (rules.js moneyReported): a tip, gratuity or seats.
 func moneyReported(c *requestContext) bool {
 	if pat.moneyReportBody.MatchString(c.body) {
 		return true
 	}
 	for _, p := range c.params {
-		if p.hasV && pat.moneyReportValue.MatchString(p.v) && pat.moneyReportKey.MatchString(p.k) {
+		if p.hasV && (pat.moneyReportValue.MatchString(p.v) && pat.moneyReportKey.MatchString(p.k) ||
+			pat.moneyReportSeatsValue.MatchString(p.v) && pat.moneyReportSeatsKey.MatchString(p.k)) {
 			return true
 		}
 	}
@@ -210,6 +211,8 @@ func init() {
 	pat.moneyReportBody = compilePattern("moneyReportBody", false)
 	pat.moneyReportKey = compilePattern("moneyReportKey", false)
 	pat.moneyReportValue = compilePattern("moneyReportValue", false)
+	pat.moneyReportSeatsKey = compilePattern("moneyReportSeatsKey", false)
+	pat.moneyReportSeatsValue = compilePattern("moneyReportSeatsValue", false)
 	pat.scannerUa = compilePattern("scannerUa", false)
 	pat.traversal = compilePattern("traversal", false)
 	pat.overlong = compilePattern("overlong", false)
