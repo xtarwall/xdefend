@@ -1,0 +1,372 @@
+# XDefend's packages, published from GitHub with short-lived sign-in (OIDC, "trusted publishing") on npm, JSR, PyPI, RubyGems, NuGet
+# and crates.io: no registry token exists anywhere. docs/RELEASE-RUNBOOK.md section 5 has the whole picture.
+#
+#   pull_request (these paths)  build every package and compare each with the commit. Read-only token, no secret, nothing leaves.
+#   push of a tag vX.Y.Z        the tag must match package.json and sit on main; only versions their registry lacks are built
+#                               (scripts/release/plan.py). Then
+#                               1. attest: the SBOM (CycloneDX) and the signed statement of origin go on the GitHub Release;
+#                               2. one job per registry waits for a person in the environment "release" (one approval
+#                                  covers them all), then publishes: the core first, its console second.
+#
+# The publish jobs stay off until the repository variable TRUSTED_PUBLISH is "on", and they refuse to start when the
+# environment "release" does not ask for a reviewer or accepts any branch. Until then a release by hand works as before; a version
+# that is already on a registry is left alone. Never rename this file or the environment: the registries trust them by name.
+#
+# Packages are built in a job with no rights. The jobs that may publish run no code of this repository's packages or of a dependency.
+# Not here: Maven Central (offers no OIDC sign-in), Packagist (php-split.yml), Go (a tag is the release), the front-door image
+# (release-front-image.yml).
+name: Publish packages
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]   # never the moving v1 tag of the check action
+  pull_request:
+    paths:
+      - package.json
+      - console/package.json
+      - jsr.json
+      - python/**/pyproject.toml
+      - python/pyproject.toml
+      - ruby/**/*.gemspec
+      - ruby/**/version.rb
+      - dotnet/src/**/*.csproj
+      - rust/Cargo.toml
+      - rust/console/Cargo.toml
+      - scripts/release/**
+      - .github/workflows/publish.yml
+permissions: {}
+concurrency:
+  group: xdefend-publish-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  NODE_VERSION: "26.15.0"
+jobs:
+  gate:
+    name: tag on main, environment guarded
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read        # read the rules of the environment "release"
+    outputs:
+      publish: ${{ steps.gate.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SWITCH: ${{ vars.TRUSTED_PUBLISH }}
+        run: |
+          set -euo pipefail
+          echo "publish=false" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" != "push" ]; then echo "pull request: build and compare only"; exit 0; fi
+          [ "$GITHUB_REF" = "refs/tags/v$(node -p 'require("./package.json").version')" ] || { echo "::error::$GITHUB_REF does not match package.json"; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main || { echo "::error::$GITHUB_REF_NAME is not on main"; exit 1; }
+          if [ "$SWITCH" != "on" ]; then echo "::notice::TRUSTED_PUBLISH is not on: nothing is published from here, publish by hand"; exit 0; fi
+          # a job that names an environment nobody made gets one without rules, so look before any job names it
+          gh api "repos/$GITHUB_REPOSITORY/environments/release" --jq '
+            ([.protection_rules[] | select(.type == "required_reviewers") | .reviewers | length] | add // 0) > 0
+            and .deployment_branch_policy.custom_branch_policies == true' | grep -qx true \
+            || { echo "::error::the environment release must ask for a reviewer and accept selected tags only"; exit 1; }
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: build, compare with the commit, SBOM
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    outputs:
+      plan: ${{ steps.pack.outputs.plan }}
+      sums: ${{ steps.pack.outputs.sums }}
+      npm: ${{ steps.pack.outputs.npm }}
+      jsr: ${{ steps.pack.outputs.jsr }}
+      pypi: ${{ steps.pack.outputs.pypi }}
+      rubygems: ${{ steps.pack.outputs.rubygems }}
+      nuget: ${{ steps.pack.outputs.nuget }}
+      crates: ${{ steps.pack.outputs.crates }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+            11.0.x
+      - run: |
+          pip install --quiet --only-binary=:all: --require-hashes -r scripts/release/python-build-requirements.txt
+      - id: pack
+        env:
+          DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+          DOTNET_NOLOGO: "1"
+        run: |
+          set -euo pipefail
+          plan="$RUNNER_TEMP/plan.tsv"
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then python3 -I scripts/release/plan.py --tag "$GITHUB_REF_NAME" > "$plan"; else python3 -I scripts/release/plan.py > "$plan"; fi
+          cat "$plan"
+          mkdir release
+          scripts/release/build.sh release < "$plan"
+          # cargo only resolves versions here (a copy of rust/, so the checkout stays clean); no crate's code runs
+          cp -r rust "$RUNNER_TEMP/rust"
+          cargo=()
+          while IFS=$'\t' read -r registry _ _ folder; do
+            if [ "$registry" = "crates" ]; then cargo generate-lockfile --quiet --manifest-path "$RUNNER_TEMP/$folder/Cargo.toml"; cargo+=(--cargo "$RUNNER_TEMP/$folder"); fi
+          done < "$plan"
+          python3 -I scripts/release/sbom.py --name xdefend --version "$(node -p 'require("./package.json").version')" --repo xtarwall/xdefend \
+            --packages "$plan" --files release "${cargo[@]}" > "$RUNNER_TEMP/sbom.cdx.json"
+          mv "$RUNNER_TEMP/sbom.cdx.json" release/sbom.cdx.json
+          {
+            echo "plan=$(cut -f1-3 "$plan" | tr '\t\n' ' ;')"
+            for r in npm jsr pypi rubygems nuget crates; do echo "$r=$(awk -F'\t' -v r="$r" '$1 == r { printf "%s%s=%s", s, $2, $3; s = " " }' "$plan")"; done
+            echo "sums<<END_OF_SUMS"; (cd release && find . -type f | LC_ALL=C sort | xargs sha256sum); echo "END_OF_SUMS"
+          } | tee -a "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages
+          path: release/
+          if-no-files-found: error
+          retention-days: 30
+      - name: The Rust core compiles from its packed form
+        # last, and after the upload: this is the one step that compiles other people's code
+        if: contains(steps.pack.outputs.crates, 'xdefend=')
+        run: cd rust && cargo package --quiet
+
+  attest:
+    name: SBOM and origin on the GitHub Release
+    needs: [gate, build]
+    if: github.event_name == 'push' && needs.build.outputs.plan != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write        # make the tag's GitHub Release when there is none, and attach files to it
+      id-token: write        # sign the attestations
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: release
+      - name: The files are the ones the build job made
+        env:
+          SUMS: ${{ needs.build.outputs.sums }}
+        run: cd release && printf '%s\n' "$SUMS" | sha256sum --strict -c -
+      - id: origin
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/**/*.*
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/**/*.*
+          sbom-path: release/sbom.cdx.json
+      - name: Attach to the GitHub Release of this tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.origin.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          stem="xdefend-${GITHUB_REF_NAME#v}"
+          mkdir attach && cp release/sbom.cdx.json "attach/$stem.cdx.json" && cp "$BUNDLE" "attach/$stem.intoto.jsonl"
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false --title "$GITHUB_REF_NAME" \
+                 --notes "What changed: see the changelog or README in the repository. Attached: the SBOM (CycloneDX) and the signed statement of where the packages were built."
+          have="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+          for f in "$stem.cdx.json" "$stem.intoto.jsonl"; do
+            if printf '%s\n' "$have" | grep -qxF "$f"; then echo "$f is already on the release; left as it is"; continue; fi
+            gh release upload "$GITHUB_REF_NAME" "attach/$f" --repo "$GITHUB_REPOSITORY"
+          done
+
+  npm:
+    needs: [gate, build]
+    if: github.event_name == 'push' && needs.gate.outputs.publish == 'true' && needs.build.outputs.npm != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: release
+      url: https://www.npmjs.com/package/@xtarwall/xdefend
+    permissions:
+      id-token: write        # sign in to the registry as this workflow
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: release
+      - name: The files are the ones the build job made
+        env:
+          SUMS: ${{ needs.build.outputs.sums }}
+        run: cd release && printf '%s\n' "$SUMS" | sha256sum --strict -c -
+      - name: Publish to npm (signed provenance)
+        env:
+          PACKAGES: ${{ needs.build.outputs.npm }}
+        run: |
+          set -euo pipefail
+          cd release/npm
+          for p in $PACKAGES; do
+            name="${p%=*}"; file="${name#@}"; file="${file/\//-}-${p##*=}.tgz"
+            npm publish "./$file" --ignore-scripts --provenance --access public
+          done
+
+  jsr:
+    needs: [gate, build]
+    if: github.event_name == 'push' && needs.gate.outputs.publish == 'true' && needs.build.outputs.jsr != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: release
+      url: https://jsr.io/@xtarwall/xdefend
+    permissions:
+      contents: read
+      id-token: write        # sign in to the registry as this workflow
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: 2.9.10
+      # JSR takes the source files of the tag itself. Deno refuses a changed checkout.
+      - run: deno publish --no-check
+
+  pypi:
+    needs: [gate, build]
+    if: github.event_name == 'push' && needs.gate.outputs.publish == 'true' && needs.build.outputs.pypi != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: release
+      url: https://pypi.org/project/xdefend/
+    permissions:
+      id-token: write        # sign in to the registry as this workflow
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: release
+      - name: The files are the ones the build job made
+        env:
+          SUMS: ${{ needs.build.outputs.sums }}
+        run: cd release && printf '%s\n' "$SUMS" | sha256sum --strict -c -
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: release/pypi
+
+  rubygems:
+    needs: [gate, build]
+    if: github.event_name == 'push' && needs.gate.outputs.publish == 'true' && needs.build.outputs.rubygems != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: release
+      url: https://rubygems.org/gems/xdefend
+    permissions:
+      id-token: write        # sign in to the registry as this workflow
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: release
+      - name: The files are the ones the build job made
+        env:
+          SUMS: ${{ needs.build.outputs.sums }}
+        run: cd release && printf '%s\n' "$SUMS" | sha256sum --strict -c -
+      - uses: rubygems/configure-rubygems-credentials@c6ca7f4bac0e29c9bde8eeae0a0a986b27efa05f # v2.2.0
+      - name: Publish to RubyGems
+        env:
+          PACKAGES: ${{ needs.build.outputs.rubygems }}
+        run: |
+          set -euo pipefail
+          cd release/rubygems
+          for p in $PACKAGES; do gem push "${p%=*}-${p##*=}.gem"; done
+
+  nuget:
+    needs: [gate, build]
+    if: github.event_name == 'push' && needs.gate.outputs.publish == 'true' && needs.build.outputs.nuget != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: release
+      url: https://www.nuget.org/packages/Xtarwall.XDefend
+    permissions:
+      id-token: write        # sign in to the registry as this workflow
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: release
+      - name: The files are the ones the build job made
+        env:
+          SUMS: ${{ needs.build.outputs.sums }}
+        run: cd release && printf '%s\n' "$SUMS" | sha256sum --strict -c -
+      - id: login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        with:
+          user: bhaweshtibrewal   # the public profile name that owns the packages
+      - name: Publish to NuGet
+        env:
+          KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+          PACKAGES: ${{ needs.build.outputs.nuget }}
+          DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+          DOTNET_NOLOGO: "1"
+        run: |
+          set -euo pipefail
+          cd release/nuget
+          for p in $PACKAGES; do dotnet nuget push "${p%=*}.${p##*=}.nupkg" --api-key "$KEY" --source https://api.nuget.org/v3/index.json; done
+
+  crates:
+    needs: [gate, build]
+    if: github.event_name == 'push' && needs.gate.outputs.publish == 'true' && needs.build.outputs.crates != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: release
+      url: https://crates.io/crates/xdefend
+    permissions:
+      contents: read
+      id-token: write        # sign in to the registry as this workflow
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # cargo packs again when it uploads, so the crates are packed here from the tag. --no-verify: nothing is compiled, so no
+      # dependency's build script runs next to the token (the build job compiled the same files). cargo waits for the core.
+      - id: login
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - name: Pack xdefend and compare it with the tag
+        if: contains(needs.build.outputs.crates, 'xdefend=')
+        run: |
+          set -euo pipefail
+          (cd rust && cargo package --no-verify --quiet)
+          v="$(cargo metadata --no-deps --format-version 1 --manifest-path rust/Cargo.toml | jq -er '.packages[0].version')"
+          python3 -I scripts/release/check_package.py --tree rust --name xdefend --version "$v" "rust/target/package/xdefend-$v.crate"
+      - name: Publish xdefend
+        if: contains(needs.build.outputs.crates, 'xdefend=')
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.login.outputs.token }}
+        run: cd rust && cargo publish --no-verify
+      - name: Pack xdefend-console and compare it with the tag
+        if: contains(needs.build.outputs.crates, 'xdefend-console=')
+        run: |
+          set -euo pipefail
+          (cd rust/console && cargo package --no-verify --quiet)
+          v="$(cargo metadata --no-deps --format-version 1 --manifest-path rust/console/Cargo.toml | jq -er '.packages[0].version')"
+          python3 -I scripts/release/check_package.py --tree rust/console --name xdefend-console --version "$v" "rust/console/target/package/xdefend-console-$v.crate"
+      - name: Publish xdefend-console
+        if: contains(needs.build.outputs.crates, 'xdefend-console=')
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.login.outputs.token }}
+        run: cd rust/console && cargo publish --no-verify

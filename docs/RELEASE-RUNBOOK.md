@@ -17,8 +17,8 @@ Every version bump lands on `main` through a pull request before anything is tag
    console's floor, which CI compares with `package.json`. 0.1.15 changes every port, so every manifest is at 0.1.15. The `xdefendVersion` stamp in every `rules.json` copy always follows `package.json`.
 4. Every console's minimum core version (table below) is met by the core version being released.
 
-Pushing a `vX.Y.Z` tag starts two workflows: `php-split` (copies `php/` into `xtarwall/xdefend-php`, which Packagist reads)
-and `release-front-image` (builds and pushes the front-door image). Tag only after step 1 is done.
+Pushing a `vX.Y.Z` tag starts three workflows: `php-split` (copies `php/` into `xtarwall/xdefend-php`, which Packagist reads),
+`release-front-image` (builds and pushes the front-door image) and `publish` (section 5). Tag only after step 1 is done.
 
 ## 2. Publish order
 
@@ -81,3 +81,25 @@ its dependency at 0.8.0 (`"0.7.0"` never accepts 0.8.0): publish the core, wait,
 - Check each registry page shows the new version, and that installing each console in an empty project pulls in the new
   core.
 - Once the image tag `:<major>.<minor>` (for example `:0.1`) exists, the READMEs say to pin it instead of `:0`.
+
+## 5. Publishing from GitHub (`.github/workflows/publish.yml`)
+
+On a `vX.Y.Z` tag that sits on `main`, the workflow builds every package whose version its registry does not have yet
+(`scripts/release/plan.py`), compares each file with the tag (`scripts/release/check_package.py`) and attaches two files to the
+GitHub Release: `xdefend-X.Y.Z.cdx.json` (the SBOM) and `xdefend-X.Y.Z.intoto.jsonl` (the signed statement of where the packages
+were built). It makes the GitHub Release when there is none.
+
+Then, when the repository variable `TRUSTED_PUBLISH` is `on`, one job per registry waits for an approval in the environment
+`release` and publishes in the order of section 2. No registry token is stored: each registry trusts this workflow file in this
+environment. While the variable is off, publish by hand as in sections 2 and 3.
+
+| Registry | From GitHub | Shown on the registry |
+|---|---|---|
+| npm, JSR, PyPI | yes | provenance (the commit and the run) |
+| RubyGems, NuGet, crates.io | yes | the version; its origin is attested on GitHub (crates.io packs again on upload, so its file has no attestation) |
+| Maven Central | no: it offers no sign-in from a workflow, only tokens | publish by hand |
+| Packagist, Go | nothing to upload: a Git tag is the release | |
+
+A failed registry job can be re-run on its own ("Re-run failed jobs"). Publishing that one package by hand works too. To check a
+file: `gh attestation verify FILE --repo xtarwall/xdefend` (a `.nupkg` downloaded from NuGet carries NuGet's own signature on
+top, so its checksum is another one).
