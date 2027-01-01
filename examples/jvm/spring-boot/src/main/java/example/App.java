@@ -25,7 +25,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.context.request.async.DeferredResult;
 import org.springframework.web.multipart.MultipartFile;
 
-/** A minimal Spring Boot 3 app with XDefend in front of it, wired as jvm/README.md shows. */
+/** A minimal Spring Boot 4 app with XDefend in front of it, wired as jvm/README.md shows. */
 @SpringBootApplication
 @RestController
 public class App {

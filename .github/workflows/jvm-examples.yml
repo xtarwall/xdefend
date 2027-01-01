@@ -1,5 +1,5 @@
 # jvm-examples: builds the JVM guard from jvm/ and runs the two example apps in examples/jvm/ against it, each on its
-# REAL server (Spring Boot 3 on embedded Tomcat, Ktor 3 on Netty, random ports, real HTTP, no mocks): attack probe
+# REAL server (Spring Boot 4 on embedded Tomcat, Ktor 3 on Netty, random ports, real HTTP, no mocks): attack probe
 # refused (block) or recorded (observe), clean 200, multipart within limits, response tripwire (Spring: a leaking page,
 # the /error page, a DeferredResult), decoy. JDK 21. pull_request only, never pull_request_target; read-only token,
 # no secrets.
@@ -41,7 +41,7 @@ jobs:
           mvn -B -ntp -q install -DskipTests || { sleep 15; mvn -B -ntp -q -U install -DskipTests; }
           v=$(sed -n 's:^  <version>\(.*\)</version>$:\1:p' pom.xml | head -1)
           test -n "$v" && echo "XDEFEND_VERSION=$v" >> "$GITHUB_ENV" && echo "xdefend $v"
-      - name: Spring Boot 3 (embedded Tomcat) smoke
+      - name: Spring Boot 4 (embedded Tomcat) smoke
         working-directory: examples/jvm/spring-boot
         run: mvn -B -ntp verify -Dxdefend.version="$XDEFEND_VERSION" || { sleep 15; mvn -B -ntp -U verify -Dxdefend.version="$XDEFEND_VERSION"; }
       - name: Ktor 3 (Netty) smoke
