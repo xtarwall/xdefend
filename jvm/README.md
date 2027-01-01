@@ -74,7 +74,7 @@ public class Main {
 
 `GET /?file=../../../../etc/passwd` is answered `403`; a page that writes `AKIA_CANARY_7f3a9b2c4d` is refused with
 `403`; a decoy route's first touch is an ordinary `404` and the source that touched it gets `403` on its next requests
-(block mode). Spring Boot 3, the same filter (run in a real Spring Boot 3.4 app on embedded Tomcat:
+(block mode). Spring Boot 3 and 4, the same filter (run in a real Spring Boot 4.1 app on embedded Tomcat:
 `examples/jvm/spring-boot/` in the repo, whose smoke test runs in CI):
 
 ```java

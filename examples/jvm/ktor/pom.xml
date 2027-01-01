@@ -12,8 +12,8 @@
 
   <properties>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-    <kotlin.version>2.1.0</kotlin.version>
-    <ktor.version>3.0.3</ktor.version>
+    <kotlin.version>2.3.21</kotlin.version>
+    <ktor.version>3.6.0</ktor.version>
     <!-- the version in jvm/pom.xml (CI passes -Dxdefend.version from it) -->
     <xdefend.version>0.1.15</xdefend.version>
   </properties>
