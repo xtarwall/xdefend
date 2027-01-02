@@ -71,6 +71,9 @@ type Event struct {
 	// Expires: on a "response" event for an action with a time limit (identity_quarantine) only, when the guard lets go
 	// (ms since the epoch); nil otherwise. ToAVAD exports it as action.expires, the feeds as the response expiry.
 	Expires *float64 `json:",omitempty"`
+	// NeverHold: present and true only on a rule match from an address in Options.NeverHold: the match was reported,
+	// the source was not held.
+	NeverHold bool `json:",omitempty"`
 
 	HasRuleID bool `json:",omitempty"` // omitempty: json.Marshal of a guard-built event stays as before
 	HasRef    bool `json:",omitempty"`
