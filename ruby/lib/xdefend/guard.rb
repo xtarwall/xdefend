@@ -87,6 +87,135 @@ module XDefend
     k && k[0]
   end
 
+  NEVER_HOLD_MAX = 256
+  NEVER_HOLD_PREF = /\A(?:0|[1-9]\d{0,2})\z/.freeze
+
+  def self.never_hold_v4(s)
+    return -1 unless s.is_a?(String) && V4_RE.match?(s)
+    o = s.split(".").map(&:to_i)
+    return -1 if o.any? { |x| x > 255 }
+    ((o[0] << 24) | (o[1] << 16) | (o[2] << 8) | o[3]) & 0xFFFFFFFF
+  end
+
+  def self.never_hold_v6(groups)
+    n = 0
+    groups.each { |g| n = (n << 16) | g }
+    n
+  end
+
+  def self.never_hold_mapped_v4(groups)
+    return -1 unless groups[0, 5].all? { |x| x == 0 } && groups[5] == 0xFFFF
+    ((groups[6] << 16) | groups[7]) & 0xFFFFFFFF
+  end
+
+  # the request address as a number: IPv4, IPv4-mapped IPv6 as that IPv4, else IPv6. Same address the hold uses.
+  def self.never_hold_addr(ip)
+    return nil unless ip.is_a?(String) && IP_RE.match?(ip)
+    s = ip.downcase
+    unless s.include?(":")
+      n = never_hold_v4(s)
+      return n < 0 ? nil : [:v4, n]
+    end
+    m = MAPPED_RE.match(s)
+    if m
+      n = never_hold_v4(m[1])
+      return n < 0 ? nil : [:v4, n]
+    end
+    g = Rules.parse_v6(s)
+    return nil unless g
+    v4 = never_hold_mapped_v4(g)
+    return [:v4, v4] if v4 >= 0
+    [:v6, never_hold_v6(g)]
+  end
+
+  def self.never_hold_mask4(prefix)
+    prefix == 0 ? 0 : ((0xFFFFFFFF << (32 - prefix)) & 0xFFFFFFFF)
+  end
+
+  def self.never_hold_mask6(prefix)
+    prefix == 0 ? 0 : (((1 << 128) - 1) ^ ((1 << (128 - prefix)) - 1))
+  end
+
+  def self.never_hold_fail(msg)
+    raise ArgumentError, "live guard: #{msg}"
+  end
+
+  # parse never_hold at start: at most 256 IPv4 / IPv6 addresses or CIDR ranges. A wrong entry stops the app.
+  def self.parse_never_hold(list)
+    return nil if list.nil?
+    never_hold_fail("never_hold must be an array of IPv4 or IPv6 addresses or CIDR ranges") unless list.is_a?(Array)
+    never_hold_fail("never_hold takes at most #{NEVER_HOLD_MAX} entries") if list.length > NEVER_HOLD_MAX
+    out = []
+    list.each do |raw|
+      never_hold_fail("never_hold entry #{raw.inspect} is not an IPv4 or IPv6 address or CIDR range") unless raw.is_a?(String) && raw != ""
+      slash = raw.index("/")
+      addr = slash.nil? ? raw : raw[0, slash]
+      pref = slash.nil? ? nil : raw[(slash + 1)..]
+      if !slash.nil? && (pref.empty? || raw.index("/", slash + 1) || !NEVER_HOLD_PREF.match?(pref))
+        never_hold_fail("never_hold entry #{raw.inspect} is not an IPv4 or IPv6 address or CIDR range")
+      end
+      a = nil
+      mapped = false
+      if addr.is_a?(String) && IP_RE.match?(addr)
+        s = addr.downcase
+        unless s.include?(":")
+          n = never_hold_v4(s)
+          a = [:v4, n] if n >= 0
+        else
+          m = MAPPED_RE.match(s)
+          if m
+            n = never_hold_v4(m[1])
+            if n >= 0
+              a = [:v4, n]
+              mapped = true
+            end
+          else
+            g = Rules.parse_v6(s)
+            if g
+              v4 = never_hold_mapped_v4(g)
+              if v4 >= 0
+                a = [:v4, v4]
+                mapped = true
+              else
+                a = [:v6, never_hold_v6(g)]
+              end
+            end
+          end
+        end
+      end
+      never_hold_fail("never_hold entry #{raw.inspect} is not an IPv4 or IPv6 address or CIDR range") if a.nil?
+      if a[0] == :v4
+        prefix = pref.nil? ? 32 : pref.to_i
+        if mapped && !pref.nil?
+          never_hold_fail("never_hold entry #{raw.inspect} is not an IPv4 or IPv6 address or CIDR range") if prefix > 128 || prefix < 96
+          prefix -= 96
+        elsif prefix > 32
+          never_hold_fail("never_hold entry #{raw.inspect} is not an IPv4 or IPv6 address or CIDR range")
+        end
+        never_hold_fail("never_hold range #{raw.inspect} is wider than /8 (IPv4) or /32 (IPv6)") if prefix < 8
+        mask = never_hold_mask4(prefix)
+        out << [:v4, a[1] & mask, mask]
+      else
+        prefix = pref.nil? ? 128 : pref.to_i
+        never_hold_fail("never_hold entry #{raw.inspect} is not an IPv4 or IPv6 address or CIDR range") if prefix > 128
+        never_hold_fail("never_hold range #{raw.inspect} is wider than /8 (IPv4) or /32 (IPv6)") if prefix < 32
+        mask = never_hold_mask6(prefix)
+        out << [:v6, a[1] & mask, mask]
+      end
+    end
+    out.empty? ? nil : out
+  end
+
+  def self.in_never_hold(ranges, ip)
+    return false if ranges.nil? || ranges.empty?
+    a = never_hold_addr(ip)
+    return false unless a
+    ranges.any? do |fam, net, mask|
+      next false unless fam == a[0]
+      (a[1] & mask) == net
+    end
+  end
+
   JS_WS = Rules::WS_EDGE
   RADIX = { "0x" => 16, "0o" => 8, "0b" => 2 }.freeze
 
@@ -193,7 +322,8 @@ module XDefend
   OPTION_NAMES = {
     "mode" => :mode, "allow_block" => :allow_block, "allowBlock" => :allow_block, "disable" => :disable, "rules" => :rules,
     "decoys" => :decoys, "block_seconds" => :block_seconds, "blockSeconds" => :block_seconds, "rate_limit" => :rate_limit,
-    "rateLimit" => :rate_limit, "inspect_body" => :inspect_body, "inspectBody" => :inspect_body, "max_body" => :max_body,
+    "rateLimit" => :rate_limit, "never_hold" => :never_hold, "neverHold" => :never_hold,
+    "inspect_body" => :inspect_body, "inspectBody" => :inspect_body, "max_body" => :max_body,
     "maxBody" => :max_body, "max_read" => :max_read, "maxRead" => :max_read, "max_upload" => :max_upload,
     "maxUpload" => :max_upload, "ip_of" => :ip_of, "ipOf" => :ip_of, "proxy_hops" => :proxy_hops, "proxyHops" => :proxy_hops,
     "max_sources" => :max_sources, "maxSources" => :max_sources, "strict_uploads" => :strict_uploads,
@@ -311,6 +441,8 @@ module XDefend
           hold_ms: XDefend.clamp(rl.key?("hold_seconds") ? rl["hold_seconds"] : rl["holdSeconds"], lim["holdSeconds"]) * 1000
         }
       end
+      # never_hold: addresses and ranges that are never given the 429 hold. Parsed once at start; a wrong entry raises.
+      @never_hold = XDefend.parse_never_hold(o[:never_hold])
       @inspect_body = o[:inspect_body] != false
       @max_body = o[:max_body]
       mr = XDefend.js_number_of(o[:max_read])
@@ -831,6 +963,8 @@ module XDefend
         id = identity_for_event(info)
         e["identity"] = id if id
       end
+      # a match from a never_hold address is still reported, with a mark that the source was not held
+      e["neverHold"] = true if type == "rule_match" && @never_hold && XDefend.in_never_hold(@never_hold, info["ip"])
       e
     end
 
@@ -1142,6 +1276,7 @@ module XDefend
       keys = XDefend.source_keys(ip)
       rl = @rl
       return if !rl || !keys
+      return if @never_hold && XDefend.in_never_hold(@never_hold, ip) # still reported; never counted toward a hold
       t = now
       k = keys[0]
       purge_holds(t)
@@ -1202,13 +1337,17 @@ module XDefend
       t = now
       h = @holds[k]
       unless h.nil?
-        return h - t if h > t
+        if h > t
+          return 0 if @never_hold && XDefend.in_never_hold(@never_hold, ip) # this address is never given the hold
+          return h - t
+        end
         @holds.delete(k)
       end
       return 0 if @counts.key?(k)
       return 0 if @holds.size < @max_sources
       purge_holds(t)
       return 0 if @holds.size < @max_sources
+      return 0 if @never_hold && XDefend.in_never_hold(@never_hold, ip) # overflow 429 is still a hold of the source
       tokens = refill(t)
       tokens >= 1 ? 0 : (((1 - tokens) * rl[:per_ms]) / rl[:matches]).ceil
     end
