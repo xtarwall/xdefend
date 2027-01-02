@@ -403,6 +403,9 @@ module XDefend
     attr_reader :proxy_hops, :max_read, :max_upload, :rules
 
     def initialize(**given)
+      if given.key?(:never_hold) && given.key?(:neverHold)
+        raise ArgumentError, "xdefend: never_hold and neverHold were both given; use one name"
+      end
       o = {}
       given.each do |k, v|
         k = k.to_s
@@ -1287,9 +1290,9 @@ module XDefend
       keys = XDefend.source_keys(ip)
       rl = @rl
       return if !rl || !keys
-      return if @never_hold && XDefend.in_never_hold(@never_hold, ip) # still reported; never counted toward a hold
+      listed = @never_hold && XDefend.in_never_hold(@never_hold, ip)
       t = now
-      k = keys[0]
+      k = listed && keys[0].end_with?("/64") ? "nh:#{ip.downcase}" : keys[0]
       purge_holds(t)
       h = @holds[k]
       unless h.nil?
@@ -1334,7 +1337,7 @@ module XDefend
       end
       w[2] += 1
       inside = [1, [0, 1 - (t - w[0]) / rl[:per_ms].to_f].max].min
-      return unless w[1] * inside + w[2] >= rl[:matches]
+      return unless !listed && w[1] * inside + w[2] >= rl[:matches]
       uncount(k)
       @holds.delete(k)
       @holds[k] = t + rl[:hold_ms]

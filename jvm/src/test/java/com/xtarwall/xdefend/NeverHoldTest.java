@@ -36,6 +36,13 @@ class NeverHoldTest {
                 Decision d = g.decide(ConformanceTest.info(ConformanceTest.o(st.get("request"))));
                 assertTrue(ConformanceTest.same(d, ConformanceTest.o(st.get("expect"))),
                         s.get("id") + " step " + i + ": got " + ConformanceTest.show(d) + " want " + Js.jsonStringify(st.get("expect")));
+                Object srcWant = ConformanceTest.o(st.get("expect")).get("sources");
+                if (srcWant != null) {
+                    Js.JsObject want = ConformanceTest.o(srcWant);
+                    java.util.Map<String, Number> src = g.sources();
+                    assertEquals(Spec.num(want.get("counting")), src.get("counting").intValue(), s.get("id") + " step " + i + " counting");
+                    assertEquals(Spec.num(want.get("held")), src.get("held").intValue(), s.get("id") + " step " + i + " held");
+                }
             }
         }
     }

@@ -21,6 +21,11 @@ def test_sequence(seq):
         d = g.decide(dict(st["request"]))
         assert d["respond"] == st["expect"]["respond"], "%s step %d respond" % (seq["id"], i)
         assert d["rule"] == st["expect"]["rule"], "%s step %d rule" % (seq["id"], i)
+        want = st["expect"].get("sources")
+        if want:
+            src = g.sources()
+            assert src["counting"] == want["counting"], "%s step %d counting" % (seq["id"], i)
+            assert src["held"] == want["held"], "%s step %d held" % (seq["id"], i)
 
 
 @pytest.mark.parametrize("rep", C["reports"], ids=lambda r: r["id"])
@@ -71,3 +76,11 @@ def test_address_is_the_one_the_hold_already_uses_with_proxy_hops():
     assert run(other, env("/.env", spoof)) == 403
     assert run(other, env("/.env", spoof)) == 403
     assert run(other, env("/", spoof)) == 429
+
+
+def test_both_never_hold_names_are_refused_at_start():
+    with pytest.raises((ValueError, TypeError), match="never_hold") as e:
+        create_guard(never_hold=["203.0.113.10"], neverHold=["203.0.113.10"])
+    msg = str(e.value)
+    assert "neverHold" in msg
+    assert "both" in msg.lower() or "and" in msg

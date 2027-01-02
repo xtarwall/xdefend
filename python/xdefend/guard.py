@@ -752,6 +752,8 @@ class Guard(object):
         unknown = [k for k in o if k not in known]
         if unknown:
             raise TypeError("xdefend: unknown option(s): " + ", ".join(sorted(unknown)))
+        if "never_hold" in o and "neverHold" in o:
+            raise ValueError("xdefend: never_hold and neverHold were both given; use one name")
         self.local = self._reporter is None
         self._console_mode = None      # the mode from the last VERIFIED console answer
         self._console_off = frozenset()  # the rules the org switched off in its console (CONSOLE_TOGGLES only)
@@ -1391,9 +1393,9 @@ class Guard(object):
         rl = self._rl
         if not rl or not keys:
             return
-        if self._never_hold and in_never_hold(self._never_hold, ip):
-            return  # still reported; never counted toward a hold
-        t, k = self._now(), keys[0]
+        listed = bool(self._never_hold and in_never_hold(self._never_hold, ip))
+        t = self._now()
+        k = ("nh:" + ip.lower()) if listed and keys[0].endswith("/64") else keys[0]
         self._purge_holds(t)
         h = self._holds.get(k)
         if h is not None:
@@ -1430,7 +1432,7 @@ class Guard(object):
             w[1], w[2], w[0] = w[2], 0, w[0] + rl["per_ms"]
         w[2] += 1
         inside = min(1, max(0, 1 - (t - w[0]) / rl["per_ms"]))
-        if w[1] * inside + w[2] >= rl["matches"]:
+        if not listed and w[1] * inside + w[2] >= rl["matches"]:
             self._uncount(k)
             self._holds.pop(k, None)
             self._holds[k] = t + rl["hold_ms"]

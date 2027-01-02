@@ -83,6 +83,11 @@ fn sequences() {
             *now.lock().unwrap() = st.get("at").and_then(|x| x.as_f64()).unwrap_or(0.0);
             let d = g.decide(&info(st.get("request").expect("request")));
             assert!(same(&d, st.get("expect").expect("expect")), "{} step {i}: got {d:?} want {:?}", s(sq, "id"), st.get("expect"));
+            if let Some(want) = st.get("expect").and_then(|e| e.get("sources")) {
+                let src = g.sources();
+                assert_eq!(src.counting as f64, want.get("counting").and_then(|x| x.as_f64()).unwrap_or(-1.0), "{} step {i} counting", s(sq, "id"));
+                assert_eq!(src.held as f64, want.get("held").and_then(|x| x.as_f64()).unwrap_or(-1.0), "{} step {i} held", s(sq, "id"));
+            }
         }
     }
 }

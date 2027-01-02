@@ -135,14 +135,15 @@ internal static class NeverHold
     static IList Items(object list)
     {
         if (list is string) { Fail("NeverHold must be an array of IPv4 or IPv6 addresses or CIDR ranges"); return null; }
-        if (list is string[] sa) return sa;
-        if (list is object[] oa) return oa;
-        if (list is IList il) return il;
-        if (list is IEnumerable en)
+        if (list is Array arr)
         {
-            var copy = new List<object>();
-            foreach (object x in en) copy.Add(x);
-            return copy;
+            if (arr.Length > MAX) Fail("NeverHold takes at most " + MAX + " entries");
+            return arr;
+        }
+        if (list is IList il && !(list is IDictionary))
+        {
+            if (il.Count > MAX) Fail("NeverHold takes at most " + MAX + " entries");
+            return il;
         }
         Fail("NeverHold must be an array of IPv4 or IPv6 addresses or CIDR ranges");
         return null;

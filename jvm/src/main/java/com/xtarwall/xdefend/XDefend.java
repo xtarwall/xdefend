@@ -783,9 +783,9 @@ public final class XDefend {
     private void noteMatch(String ip) {
         List<String> keys = sourceKeys(ip);
         if (!rlOn || keys == null) return;
-        if (NeverHold.contains(neverHold, ip)) return; // still reported; never counted toward a hold
+        boolean listed = NeverHold.contains(neverHold, ip);
         double t = now();
-        String k = keys.get(0);
+        String k = listed && keys.get(0).endsWith("/64") ? "nh:" + ip.toLowerCase(java.util.Locale.ROOT) : keys.get(0);
         purgeHolds(t);
         Double h = holds.get(k);
         if (h != null) {
@@ -832,7 +832,7 @@ public final class XDefend {
         }
         w.cur++;
         double inside = Math.min(1, Math.max(0, 1 - (t - w.ws) / rlPerMs));
-        if (w.prev * inside + w.cur >= rlMatches) {
+        if (!listed && w.prev * inside + w.cur >= rlMatches) {
             uncount(k);
             holds.remove(k);
             holds.put(k, t + rlHoldMs);

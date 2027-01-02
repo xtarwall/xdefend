@@ -23,6 +23,12 @@ class TestNeverHold < Minitest::Test
         else
           assert_equal st["expect"]["rule"], d["rule"], "#{s['id']} step #{i} rule"
         end
+        want = st["expect"]["sources"]
+        if want
+          src = g.sources
+          assert_equal want["counting"], src["counting"], "#{s['id']} step #{i} counting"
+          assert_equal want["held"], src["held"], "#{s['id']} step #{i} held"
+        end
       end
     end
   end
@@ -70,5 +76,11 @@ class TestNeverHold < Minitest::Test
     assert_equal 403, run.call(other, "/.env", spoof)
     assert_equal 403, run.call(other, "/.env", spoof)
     assert_equal 429, run.call(other, "/", spoof)
+  end
+
+  def test_both_never_hold_names_are_refused_at_start
+    err = assert_raises(ArgumentError) { XDefend.create(never_hold: ["203.0.113.10"], neverHold: ["203.0.113.10"]) }
+    assert_match(/never_hold/, err.message)
+    assert_match(/neverHold/, err.message)
   end
 end

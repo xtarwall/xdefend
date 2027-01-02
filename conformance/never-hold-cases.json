@@ -1,6 +1,6 @@
 {
  "formatVersion": 1,
- "about": "neverHold: addresses and ranges that are never given the 429 hold. Each sequence is one guard in block mode with the shared rateLimit, hints off, a fake clock in ms. A match is still 403. After enough matches a listed source is not held: the next ordinary request goes through. A source not on the list is still held. reports: a match from a listed address is still reported, with neverHold true. refused: a wrong entry stops the guard at start.",
+ "about": "neverHold: addresses and ranges that are never given the 429 hold. Each sequence is one guard in block mode with the shared rateLimit, hints off, a fake clock in ms. A match is still 403. After enough matches a listed source is not held: the next ordinary request goes through. A source not on the list is still held. A match from a listed address is counted in sources.counting, and is never promoted to a hold, also not later when the count is over the limit. A listed IPv6 address keeps its count apart from other addresses of the same /64 that are not listed. expect.sources, when present, is counting and held after that step. reports: a match from a listed address is still reported, with neverHold true. refused: a wrong entry stops the guard at start.",
  "rateLimit": { "matches": 2, "perSeconds": 60, "holdSeconds": 60 },
  "sequences": [
   {
@@ -72,6 +72,30 @@
     { "at": 1, "request": { "method": "GET", "url": "/.env", "headers": {}, "ip": "203.0.113.11" }, "expect": { "respond": { "status": 403, "text": "Forbidden" }, "rule": "probe.secret-file" } },
     { "at": 2, "request": { "method": "GET", "url": "/", "headers": {}, "ip": "203.0.113.11" }, "expect": { "respond": { "status": 429, "text": "Too Many Requests", "headers": { "retry-after": "60" } }, "rule": null } },
     { "at": 3, "request": { "method": "GET", "url": "/", "headers": {}, "ip": "203.0.113.10" }, "expect": { "respond": null, "rule": null } }
+   ]
+  },
+  {
+   "id": "listed-match-is-counted",
+   "neverHold": ["203.0.113.10"],
+   "steps": [
+    { "at": 0, "request": { "method": "GET", "url": "/.env", "headers": {}, "ip": "203.0.113.10" }, "expect": { "respond": { "status": 403, "text": "Forbidden" }, "rule": "probe.secret-file", "sources": { "counting": 1, "held": 0 } } },
+    { "at": 1, "request": { "method": "GET", "url": "/.env", "headers": {}, "ip": "203.0.113.10" }, "expect": { "respond": { "status": 403, "text": "Forbidden" }, "rule": "probe.secret-file", "sources": { "counting": 1, "held": 0 } } },
+    { "at": 2, "request": { "method": "GET", "url": "/.env", "headers": {}, "ip": "203.0.113.10" }, "expect": { "respond": { "status": 403, "text": "Forbidden" }, "rule": "probe.secret-file", "sources": { "counting": 1, "held": 0 } } },
+    { "at": 3, "request": { "method": "GET", "url": "/", "headers": {}, "ip": "203.0.113.10" }, "expect": { "respond": null, "rule": null, "sources": { "counting": 1, "held": 0 } } }
+   ]
+  },
+  {
+   "id": "ipv6-64-count-apart",
+   "neverHold": ["2001:db8:aa:bb::1"],
+   "steps": [
+    { "at": 0, "request": { "method": "GET", "url": "/.env", "headers": {}, "ip": "2001:db8:aa:bb::1" }, "expect": { "respond": { "status": 403, "text": "Forbidden" }, "rule": "probe.secret-file", "sources": { "counting": 1, "held": 0 } } },
+    { "at": 1, "request": { "method": "GET", "url": "/.env", "headers": {}, "ip": "2001:db8:aa:bb::1" }, "expect": { "respond": { "status": 403, "text": "Forbidden" }, "rule": "probe.secret-file", "sources": { "counting": 1, "held": 0 } } },
+    { "at": 2, "request": { "method": "GET", "url": "/", "headers": {}, "ip": "2001:db8:aa:bb::1" }, "expect": { "respond": null, "rule": null, "sources": { "counting": 1, "held": 0 } } },
+    { "at": 3, "request": { "method": "GET", "url": "/.env", "headers": {}, "ip": "2001:db8:aa:bb::2" }, "expect": { "respond": { "status": 403, "text": "Forbidden" }, "rule": "probe.secret-file", "sources": { "counting": 2, "held": 0 } } },
+    { "at": 4, "request": { "method": "GET", "url": "/", "headers": {}, "ip": "2001:db8:aa:bb::2" }, "expect": { "respond": null, "rule": null, "sources": { "counting": 2, "held": 0 } } },
+    { "at": 5, "request": { "method": "GET", "url": "/.env", "headers": {}, "ip": "2001:db8:aa:bb::2" }, "expect": { "respond": { "status": 403, "text": "Forbidden" }, "rule": "probe.secret-file", "sources": { "counting": 1, "held": 1 } } },
+    { "at": 6, "request": { "method": "GET", "url": "/", "headers": {}, "ip": "2001:db8:aa:bb::2" }, "expect": { "respond": { "status": 429, "text": "Too Many Requests", "headers": { "retry-after": "60" } }, "rule": null, "sources": { "counting": 1, "held": 1 } } },
+    { "at": 7, "request": { "method": "GET", "url": "/", "headers": {}, "ip": "2001:db8:aa:bb::1" }, "expect": { "respond": null, "rule": null, "sources": { "counting": 1, "held": 1 } } }
    ]
   }
  ],

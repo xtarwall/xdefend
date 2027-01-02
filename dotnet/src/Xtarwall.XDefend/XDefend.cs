@@ -795,9 +795,9 @@ public sealed partial class XDefend
     {
         List<string> keys = SourceKeys(ip);
         if (!rlOn || keys == null) return;
-        if (NeverHold.Contains(neverHold, ip)) return; // still reported; never counted toward a hold
+        bool listed = NeverHold.Contains(neverHold, ip);
         double t = now();
-        string k = keys[0];
+        string k = listed && keys[0].EndsWith("/64", StringComparison.Ordinal) ? "nh:" + ip.ToLowerInvariant() : keys[0];
         purgeHolds(t);
         if (holds.tryGet(k, out double h))
         {
@@ -861,7 +861,7 @@ public sealed partial class XDefend
         }
         w.cur++;
         double inside = Math.Min(1, Math.Max(0, 1 - (t - w.ws) / rlPerMs));
-        if (w.prev * inside + w.cur >= rlMatches)
+        if (!listed && w.prev * inside + w.cur >= rlMatches)
         {
             uncount(k);
             holds.remove(k);

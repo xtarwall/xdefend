@@ -21,7 +21,14 @@ type neverHoldFile struct {
 		Steps     []struct {
 			At      float64
 			Request confRequest
-			Expect  confDecision
+			Expect  struct {
+				Respond *confRespond `json:"respond"`
+				Rule    *string      `json:"rule"`
+				Sources *struct {
+					Counting int `json:"counting"`
+					Held     int `json:"held"`
+				} `json:"sources"`
+			}
 		}
 	}
 	Reports []struct {
@@ -92,6 +99,12 @@ func TestNeverHoldSequences(t *testing.T) {
 				}
 				if d.Rule != wantRule {
 					t.Fatalf("step %d rule: got %q want %q", i, d.Rule, wantRule)
+				}
+				if st.Expect.Sources != nil {
+					src := g.Sources()
+					if src.Counting != st.Expect.Sources.Counting || src.Held != st.Expect.Sources.Held {
+						t.Fatalf("step %d sources: counting %d held %d want counting %d held %d", i, src.Counting, src.Held, st.Expect.Sources.Counting, st.Expect.Sources.Held)
+					}
 				}
 			}
 		})

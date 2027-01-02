@@ -23,6 +23,11 @@ T::test('neverHold: the shared sequences', static function () use ($neverHoldCas
             $d = $g->decide($st['request']);
             T::eq($st['expect']['respond'], $d['respond'], $s['id'] . " step $i respond");
             T::eq($st['expect']['rule'], $d['rule'], $s['id'] . " step $i rule");
+            if (isset($st['expect']['sources'])) {
+                $src = $g->sources();
+                T::eq($st['expect']['sources']['counting'], $src['counting'], $s['id'] . " step $i counting");
+                T::eq($st['expect']['sources']['held'], $src['held'], $s['id'] . " step $i held");
+            }
         }
     }
 });
@@ -150,17 +155,25 @@ T::test('neverHold: the event mark uses the same address as the hold', static fu
     T::eq(false, !empty($ev['neverHold']), 'forwarded ip is not the hold address, so no mark');
 });
 
-T::test('neverHold: a listed address does not take the shared-state lock on a match', static function () use ($neverHoldCases): void {
+T::test('neverHold: a listed match is stored in the shared counters', static function () use ($neverHoldCases): void {
     $c = $neverHoldCases();
     $dir = sys_get_temp_dir() . '/xdefend-neverhold-' . bin2hex(random_bytes(4));
     mkdir($dir, 0700);
-    $g = XDefend::create(['mode' => 'block', 'hints' => false, 'rateLimit' => $c['rateLimit'], 'neverHold' => ['8.8.8.8'],
-        'sharedState' => ['backend' => 'file', 'dir' => $dir, 'namespace' => 'nh']]);
+    $opts = ['mode' => 'block', 'hints' => false, 'rateLimit' => $c['rateLimit'], 'neverHold' => ['8.8.8.8'],
+        'sharedState' => ['backend' => 'file', 'dir' => $dir, 'namespace' => 'nh']];
+    $g = XDefend::create($opts);
     $g->decide(['method' => 'GET', 'url' => '/.env', 'headers' => [], 'ip' => '8.8.8.8']);
-    $locks = glob($dir . '/*.lock') ?: [];
+    $g->decide(['method' => 'GET', 'url' => '/.env', 'headers' => [], 'ip' => '8.8.8.8']);
+    $g->decide(['method' => 'GET', 'url' => '/.env', 'headers' => [], 'ip' => '8.8.8.8']);
+    $other = XDefend::create($opts);
+    $other->decide(['method' => 'GET', 'url' => '/', 'headers' => [], 'ip' => '8.8.8.8']);
+    $src = $other->sources();
     foreach (glob($dir . '/*') ?: [] as $f) {
         @unlink($f);
     }
     @rmdir($dir);
-    T::eq([], $locks, 'no shared-state lock for a neverHold match');
+    T::eq(1, $src['counting'], 'stored counting includes the listed address');
+    T::eq(0, $src['held'], 'stored listed address is not held');
+    $d = $other->decide(['method' => 'GET', 'url' => '/', 'headers' => [], 'ip' => '8.8.8.8']);
+    T::eq(null, $d['respond'], 'listed ordinary still goes through after stored matches over the limit');
 });

@@ -1380,12 +1380,16 @@ export function createLiveGuard(opts = {}) {
     if (t > bucket.at) { bucket.tokens = Math.min(rl.matches, bucket.tokens + ((t - bucket.at) * rl.matches) / rl.perMs); bucket.at = t; }
     return bucket.tokens;
   }
+  /** a listed IPv6 address shares its /64 hold key with neighbours, so its count is kept apart. */
+  function listedCountKey(ip, keys) {
+    return keys[0].endsWith("/64") ? "nh:" + String(ip).toLowerCase() : keys[0];
+  }
   /** block mode: note one match for ip; once ITS sliding-window count reaches rl.matches it is held for holdMs. */
   function noteMatch(ip) {
     const keys = sourceKeys(ip);
     if (!rl || !keys) return;
-    if (neverHold && inNeverHold(neverHold, ip)) return;  // still reported; never counted toward a hold
-    const t = now(), k = keys[0];
+    const listed = !!(neverHold && inNeverHold(neverHold, ip));
+    const t = now(), k = listed ? listedCountKey(ip, keys) : keys[0];
     purgeHolds(t);
     const h = holds.get(k);
     if (h !== undefined) { if (h > t) return; holds.delete(k); }  // still held: nothing to count (decide answers 429 first)
@@ -1411,7 +1415,7 @@ export function createLiveGuard(opts = {}) {
     else if (d >= rl.perMs) { w.prev = w.cur; w.cur = 0; w.ws += rl.perMs; }
     w.cur++;
     const inside = Math.min(1, Math.max(0, 1 - (t - w.ws) / rl.perMs));
-    if (w.prev * inside + w.cur >= rl.matches) { uncount(k); holds.delete(k); holds.set(k, t + rl.holdMs); }  // HELD now (same slot)
+    if (!listed && w.prev * inside + w.cur >= rl.matches) { uncount(k); holds.delete(k); holds.set(k, t + rl.holdMs); }  // HELD now (same slot)
   }
   /** ms this source must wait (0 = not limited): its own hold (never its network's), or, only while every entry is
    *  HELD, the overflow bucket's wait for a source that is not in the table. */

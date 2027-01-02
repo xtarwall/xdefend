@@ -887,10 +887,11 @@ func (g *Guard) noteMatch(ip string) {
 	if !g.rlOn || keys == nil {
 		return
 	}
-	if len(g.neverHold) > 0 && inNeverHold(g.neverHold, ip) {
-		return // still reported; never counted toward a hold
-	}
+	listed := len(g.neverHold) > 0 && inNeverHold(g.neverHold, ip)
 	t, k := g.now(), keys[0]
+	if listed && strings.HasSuffix(keys[0], "/64") {
+		k = "nh:" + strings.ToLower(ip)
+	}
 	g.purgeHolds(t)
 	if h, ok := g.holds.get(k); ok {
 		if h > t {
@@ -947,7 +948,7 @@ func (g *Guard) noteMatch(ip string) {
 	}
 	w.cur++
 	inside := math.Min(1, math.Max(0, 1-(t-w.ws)/g.rlPerMs))
-	if w.prev*inside+w.cur >= g.rlMatches {
+	if !listed && w.prev*inside+w.cur >= g.rlMatches {
 		g.uncount(k)
 		g.holds.del(k)
 		g.holds.set(k, t+g.rlHoldMs)

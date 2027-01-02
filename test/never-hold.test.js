@@ -15,6 +15,11 @@ for (const s of C.sequences) test(`neverHold: ${s.id}`, async () => {
     const d = await g.decide({ ...st.request });
     assert.deepEqual(d.respond, st.expect.respond, `${s.id} step ${i} respond`);
     assert.equal(d.rule, st.expect.rule, `${s.id} step ${i} rule`);
+    if (st.expect.sources) {
+      const src = g.sources();
+      assert.equal(src.counting, st.expect.sources.counting, `${s.id} step ${i} counting`);
+      assert.equal(src.held, st.expect.sources.held, `${s.id} step ${i} held`);
+    }
   }
 });
 

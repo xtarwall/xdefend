@@ -1130,11 +1130,15 @@ impl XDefend {
             Some(k) if self.rl_on => k,
             _ => return,
         };
-        if never_hold::contains(&self.never_hold, ip) {
-            return; // still reported; never counted toward a hold
-        }
+        let listed = never_hold::contains(&self.never_hold, ip);
         let t = self.now(st);
-        let k = keys[0].as_str();
+        let listed_key;
+        let k = if listed && keys[0].ends_with("/64") {
+            listed_key = format!("nh:{}", ip.to_lowercase());
+            listed_key.as_str()
+        } else {
+            keys[0].as_str()
+        };
         Self::purge_holds(st, t);
         if let Some(&h) = st.holds.get(k) {
             if h > t {
@@ -1193,7 +1197,7 @@ impl XDefend {
             }
             None => false,
         };
-        if hit {
+        if hit && !listed {
             Self::uncount(st, k);
             st.holds.del(k);
             st.holds.set(k, t + self.rl_hold_ms);

@@ -34,6 +34,14 @@ public class NeverHoldTests
                 Decision d = g.Decide(ConformanceTests.MakeInfo(ConformanceTests.O(st.get("request"))));
                 Assert.True(ConformanceTests.Same(d, ConformanceTests.O(st.get("expect"))),
                     s.get("id") + " step " + i + ": got " + Show(d) + " want " + Js.jsonStringify(st.get("expect")));
+                object srcWant = ConformanceTests.O(st.get("expect")).get("sources");
+                if (srcWant != null)
+                {
+                    var want = ConformanceTests.O(srcWant);
+                    var src = g.Sources;
+                    Assert.Equal((double)want.get("counting"), src["counting"]);
+                    Assert.Equal((double)want.get("held"), src["held"]);
+                }
             }
         }
     }
@@ -101,6 +109,43 @@ public class NeverHoldTests
         Assert.Equal(403, Run("/.env", spoof));
         Assert.Equal(403, Run("/.env", spoof));
         Assert.Equal(429, Run("/", spoof));
+    }
+
+    [Fact]
+    public void OnlyArraysAndListsAreAccepted()
+    {
+        XDefend.Create(new Options().NeverHold(new[] { "203.0.113.10" }));
+        XDefend.Create(new Options().NeverHold(new List<string> { "203.0.113.10" }));
+        var dict = Assert.Throws<ArgumentException>(() => XDefend.Create(new Options().NeverHold(new Dictionary<string, string> { ["a"] = "203.0.113.10" })));
+        Assert.Contains("array", dict.Message, StringComparison.OrdinalIgnoreCase);
+        var set = Assert.Throws<ArgumentException>(() => XDefend.Create(new Options().NeverHold(new HashSet<string> { "203.0.113.10" })));
+        Assert.Contains("array", set.Message, StringComparison.OrdinalIgnoreCase);
+        var boom = Assert.Throws<ArgumentException>(() => XDefend.Create(new Options().NeverHold(new BoomEnum())));
+        Assert.Contains("array", boom.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void LimitIsCheckedBeforeCopying()
+    {
+        var many = new List<string>();
+        for (int i = 0; i < 257; i++) many.Add("192.0.2." + (i % 256));
+        var err = Assert.Throws<ArgumentException>(() => XDefend.Create(new Options().NeverHold(many)));
+        Assert.Contains("at most 256", err.Message, StringComparison.Ordinal);
+        var over = Assert.Throws<ArgumentException>(() => XDefend.Create(new Options().NeverHold(new OverLimitEnum())));
+        Assert.Contains("array", over.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    sealed class BoomEnum : System.Collections.IEnumerable
+    {
+        public System.Collections.IEnumerator GetEnumerator() { throw new InvalidOperationException("NeverHold copied an enumerable"); }
+    }
+
+    sealed class OverLimitEnum : System.Collections.IEnumerable
+    {
+        public System.Collections.IEnumerator GetEnumerator()
+        {
+            for (int i = 0; i < 1000; i++) yield return "192.0.2.1";
+        }
     }
 
     static string Show(Decision d)
