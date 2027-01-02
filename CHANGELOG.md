@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Front door (`front/proxy` and `front/auth`): wire contain hooks and tarpit delays (`d.tarpit`, `d.tasks`, and passing
+  the request to `guard.honeyRead` in the proxy), with unit tests in `front/test/contain.test.js` (#24).
 - New option `neverHold` (`never_hold`, `NeverHold`): IPv4 and IPv6 addresses and CIDR ranges, at most 256, that are
   never given the 429 hold. Every request is still looked at, and a match is still refused in block mode and still
   reported, with a mark that the source was not held. Matches of a listed address are reported, they do not count

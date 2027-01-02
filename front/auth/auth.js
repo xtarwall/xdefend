@@ -234,46 +234,59 @@ export function createAuth(opts = {}) {
   /** a deny in the status this proxy passes on */
   const deny = (r) => (proxy === "nginx" ? { status: 403, text: "Forbidden", headers: r?.headers } : { status: r?.status || 403, text: r?.text || "Forbidden", headers: r?.headers });
 
-  /** the answer to one check request: { status, text?, headers? }. Never reads the request body. */
-  async function check(req) {
+  /** the answer to one check request plus the client IP for tarpit keying. Never reads the request body. */
+  async function checkInternal(req) {
     const peer = normIp(req.socket?.remoteAddress) || String(req.socket?.remoteAddress ?? "");
     const block = blocking();
     if (!trusted(peer)) {
       logDecision(log, { rule: "front.auth-untrusted-peer", respond: block ? { status: 403 } : null }, { method: req.method, url: req.url, ip: peer });
-      return block ? deny({ status: 403 }) : { status: 200 };
+      return { ans: block ? deny({ status: 403 }) : { status: 200 }, ip: peer };
     }
     const o = original(req);
     if (!o) {
       logDecision(log, { rule: "front.auth-misconfigured", respond: block ? { status: 403 } : null }, { method: req.method, url: "/", ip: peer });
-      return block ? deny({ status: 403 }) : { status: 200 };
+      return { ans: block ? deny({ status: 403 }) : { status: 200 }, ip: peer };
     }
     const ip = clientIp(req, peer);
     const info = { method: o.method, url: o.uri, headers: ruleHeaders(req), ip, body: undefined };
     const ov = overrides(req, o);
     if (ov.rule) {
       logDecision(log, { rule: ov.rule, respond: block ? { status: 403 } : null }, info);
-      if (block) return deny({ status: 403 });   // observe: logged, and the rules still run on the original request
+      if (block) return { ans: deny({ status: 403 }), ip };   // observe: logged, and the rules still run on the original request
     } else info.method = ov.method;
     if (!(o.uri.startsWith("/") || /^https?:\/\//i.test(o.uri)) || !safePath(pathOf(o.uri))) {
       logDecision(log, { rule: "front.auth-dot-segment", respond: block ? { status: 403 } : null }, info);
-      return block ? deny({ status: 403 }) : { status: 200 };
+      return { ans: block ? deny({ status: 403 }) : { status: 200 }, ip };
     }
     const d = await guard.decide(info, { inspectBody: false, maxBody: MAX_BODY });
     logDecision(log, d, info);
     if (Array.isArray(d?.tasks) && d.tasks.length) Promise.allSettled(d.tasks).catch(() => {});
-    return d?.respond ? deny(d.respond) : { status: 200 };
+    if (!d?.respond) return { ans: { status: 200 }, ip };
+    const ans = deny(d.respond);
+    if (d.tarpit) ans.tarpit = true;
+    return { ans, ip };
   }
 
+  /** the answer to one check request: { status, text?, headers?, tarpit? }. Never reads the request body. */
+  async function check(req) { return (await checkInternal(req)).ans; }
+
   async function onRequest(req, res) {
-    let r;
+    let r, ip;
     try {
       if ((req.method === "GET" || req.method === "HEAD") && (req.url || "") === healthPath) {
         res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store", connection: hasBody(req) ? "close" : "keep-alive" });
         res.end(req.method === "HEAD" ? undefined : JSON.stringify({ ok: true, front: "auth" }));
         return;
       }
-      r = await check(req);
+      ({ ans: r, ip } = await checkInternal(req));
     } catch (e) { onError(e); const d = failedDecision(guard); r = d?.respond ? deny(d.respond) : { status: 200 }; }   // let through unless onInternalError is "refuse"
+    if (r.tarpit && typeof guard.tarpit === "function") {
+      const ac = typeof AbortController === "function" ? new AbortController() : null;
+      const stop = () => { try { ac?.abort(); } catch { /* ignore */ } };
+      res.once("close", stop);
+      try { await guard.tarpit(ac?.signal, ip); } catch (e) { onError(e); } finally { res.off("close", stop); }
+      if (res.writableEnded || res.destroyed) return;
+    }
     const body = r.status === 200 ? "" : String(r.text || "Forbidden");
     const h = { "content-type": "text/plain", "content-length": Buffer.byteLength(body), "cache-control": "no-store", ...(r.headers || {}) };
     if (hasBody(req)) h.connection = "close";   // a body we never read: do not reuse the connection
