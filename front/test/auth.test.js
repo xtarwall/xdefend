@@ -336,7 +336,8 @@ test("auth traps: a canary key is denied 401 (caddy) and repeat matches get 429"
 
 test("auth server.js: a proxy-only trap setting stops the start (exit 2)", async () => {
   const { spawn } = await import("node:child_process");
-  const child = spawn(process.execPath, [new URL("../auth/server.js", import.meta.url).pathname], { env: { PATH: process.env.PATH, XDEFEND_AUTH_PROXY: "nginx", XDEFEND_TRUSTED_PROXIES: "loopback", XDEFEND_TRIPWIRE_MARKERS: "xd-marker-7f3a9c" }, stdio: ["ignore", "ignore", "pipe"] });
+  const { fileURLToPath } = await import("node:url");
+  const child = spawn(process.execPath, [fileURLToPath(new URL("../auth/server.js", import.meta.url))], { env: { PATH: process.env.PATH, XDEFEND_AUTH_PROXY: "nginx", XDEFEND_TRUSTED_PROXIES: "loopback", XDEFEND_TRIPWIRE_MARKERS: "xd-marker-7f3a9c" }, stdio: ["ignore", "ignore", "pipe"] });
   let err = ""; child.stderr.on("data", (c) => { err += c; });
   assert.equal(await new Promise((r) => child.on("exit", r)), 2);
   assert.match(err, /reverse proxy only/);

@@ -5,6 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { createHmac } from "node:crypto";
 import { createLiveGuard, createDecoyGuard, canarySha256, toAvad, avadInert, avadIdentity, hashIdentity, AVAD_SPEC } from "../index.js";
 
@@ -15,7 +16,7 @@ const SIGNALS = new Set(["decoy.route_touched", "decoy.canary_used", "decoy.hone
   "rate.retry_burst", "agent.tool_cadence", "agent.self_declared", "rule.signature_match", "credential.reuse_pattern"]);
 
 test("conformance/avad-cases.json is what avad.js produces (regenerate with node scripts/gen-avad-cases.mjs)", () => {
-  execFileSync(process.execPath, [new URL("../scripts/gen-avad-cases.mjs", import.meta.url).pathname, "--check"], { stdio: "pipe" });
+  execFileSync(process.execPath, [fileURLToPath(new URL("../scripts/gen-avad-cases.mjs", import.meta.url)), "--check"], { stdio: "pipe" });
 });
 
 test("every vector replays: toAvad, avadInert, avadIdentity", async () => {

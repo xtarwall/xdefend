@@ -5,6 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { createLiveGuard, createDecoyGuard, canarySha256, mintCanaries, CANARY_LOCATIONS, toAvad } from "../index.js";
 import { CANARY_LOCATIONS_GUARD } from "../guard.js";
@@ -14,7 +15,7 @@ const CASES = JSON.parse(readFileSync(new URL("../conformance/canary-location-ca
 const cfg = (list) => list.map(({ value, ...c }) => c);
 
 test("conformance/canary-location-cases.json is what the JS reference produces (regenerate with node scripts/gen-canary-location-cases.mjs)", () => {
-  execFileSync(process.execPath, [new URL("../scripts/gen-canary-location-cases.mjs", import.meta.url).pathname, "--check"], { stdio: "pipe" });
+  execFileSync(process.execPath, [fileURLToPath(new URL("../scripts/gen-canary-location-cases.mjs", import.meta.url)), "--check"], { stdio: "pipe" });
 });
 
 test("the closed location list is one list: client.js, guard.js, avad.js, index.d.ts and the vectors agree", () => {
