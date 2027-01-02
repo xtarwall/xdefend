@@ -21,6 +21,7 @@ public final class Options {
     Double blockSeconds;
     boolean rateLimitOff;
     Double rlMatches, rlPerSeconds, rlHoldSeconds;
+    Object neverHold;
     boolean inspectBody = true;
     int maxBody;
     int maxRead;
@@ -94,6 +95,15 @@ public final class Options {
 
     /** Turns the rate limit off. */
     public Options rateLimitOff() { rateLimitOff = true; return this; }
+
+    /**
+     * IPv4 and IPv6 addresses and CIDR ranges (at most 256) that are never given the 429 hold. Every request is still
+     * looked at; a match is still refused in block mode and still reported. A wrong entry stops the app at start.
+     */
+    public Options neverHold(Object list) { neverHold = list; return this; }
+
+    /** {@link #neverHold(Object)} with the addresses as strings. */
+    public Options neverHold(String... addrs) { neverHold = addrs; return this; }
 
     /** false = never read bodies. */
     public Options inspectBody(boolean b) { inspectBody = b; return this; }

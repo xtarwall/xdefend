@@ -115,6 +115,17 @@ public sealed class Event
     /// "no-cors" | "same-origin" | "websocket"; "" otherwise. The decoy reporter sends it as <c>request.fetchMode</c>.</summary>
     public string FetchMode { get; private set; } = "";
 
+    /// <summary>true only on a rule match from an address in <see cref="Options.NeverHold(object)"/>: the match was
+    /// reported, and the source was not held.</summary>
+    public bool NeverHold { get; private set; }
+
+    /// <summary>sets <see cref="NeverHold"/> on a guard-built rule_match before it is emitted</summary>
+    internal Event WithNeverHold(bool neverHold)
+    {
+        NeverHold = neverHold;
+        return this;
+    }
+
     private static readonly HashSet<string> FETCH_SITES = new HashSet<string>(StringComparer.Ordinal) { "cross-site", "same-site", "same-origin", "none" };
     private static readonly HashSet<string> FETCH_MODES = new HashSet<string>(StringComparer.Ordinal) { "cors", "navigate", "no-cors", "same-origin", "websocket" };
 

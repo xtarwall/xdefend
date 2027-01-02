@@ -173,8 +173,12 @@ response tripwire runs only in the Servlet filter.
 
 `decide` with no body checks the target and headers; pass `.jsonBody(text)` or `.body(text)` when you have the body.
 Options mirror the JavaScript ones (`mode`, `allowBlock`, `disable`, `decoys` (`DecoyGuard.builder().route(id, path)
-.canary(id, sha256).record(id, ref).build()`), `blockSeconds`, `rateLimit`, `inspectBody`, `maxBody`, `maxRead`,
-`maxUpload`, `proxyHops`, `ipOf`, `maxSources`, `hints`, `now`, `onError`, `onEvent`, `responseTripwire`). A
+.canary(id, sha256).record(id, ref).build()`), `blockSeconds`, `rateLimit`, `neverHold`, `inspectBody`, `maxBody`, `maxRead`,
+`maxUpload`, `proxyHops`, `ipOf`, `maxSources`, `hints`, `now`, `onError`, `onEvent`, `responseTripwire`).
+`neverHold` lists IPv4 and IPv6 addresses and CIDR ranges (at most 256, IPv4 not wider than /8, IPv6 not wider than /32) that are never given the 429 hold. It only
+takes away the hold of the whole source: every request is still looked at, and a request that matches a rule is still
+refused in block mode and still reported. Matches of a listed address are reported, they do not count toward a hold
+and are not in the source counters. A wrong entry stops the app at start. A
 guard is safe to share between threads. Tests: `mvn verify` in `jvm/`.
 
 Full guide (front door, response tripwire per runtime, decoys, feeds): https://github.com/xtarwall/xdefend#java--kotlin

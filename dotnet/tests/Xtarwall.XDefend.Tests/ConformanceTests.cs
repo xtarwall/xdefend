@@ -43,7 +43,7 @@ public class ConformanceTests
         return b.Build();
     }
 
-    static Info MakeInfo(Js.JsObject r)
+    internal static Info MakeInfo(Js.JsObject r)
     {
         var info = Info.Of(S(r.get("method")), S(r.get("url")));
         if (r.get("headers") is Js.JsObject hh)
@@ -60,7 +60,7 @@ public class ConformanceTests
         return info;
     }
 
-    static bool Same(Decision got, Js.JsObject want)
+    internal static bool Same(Decision got, Js.JsObject want)
     {
         if (!string.Equals(got.Rule, S(want.get("rule")), StringComparison.Ordinal)) return false;
         object wresp = want.get("respond");

@@ -93,6 +93,7 @@ public sealed partial class XDefend
     internal readonly Contain.Hooks contain;
     internal readonly Contain.Tarpit tarpit;
     internal readonly double blockMs, rlMatches, rlPerMs, rlHoldMs, maxSources;
+    internal readonly List<NeverHold.Range> neverHold;
     internal readonly int maxBody, maxRead, maxUpload, proxyHops;
     internal readonly double bodyReadMs;
     internal readonly double minBodyRate, bodyGraceMs;
@@ -174,6 +175,8 @@ public sealed partial class XDefend
         rlMatches = clamp(o.rlMatches, RL_MATCHES);
         rlPerMs = clamp(o.rlPerSeconds, RL_PER) * 1000;
         rlHoldMs = clamp(o.rlHoldSeconds, RL_HOLD) * 1000;
+        // NeverHold: addresses and ranges that are never given the 429 hold. Parsed once at start; a wrong entry throws.
+        neverHold = NeverHold.Parse(o.neverHold);
         maxRead = o.maxRead <= 0 ? BODY_READ_CAP : Math.Min(o.maxRead, 64 << 20);
         maxUpload = o.maxUpload <= 0 ? DEFAULT_MAX_UPLOAD : o.maxUpload;
         clock = o.now != null ? o.now : () => (double)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -332,7 +335,10 @@ public sealed partial class XDefend
         // a response event never carries the telemetry EventIdentity (it may hash an unverified, client-sent id): it names
         // only the verified identity its action used (AUTO-SEC-W13M 22), and is built without calling app code
         AvadIdentity id = eventIdentity != null && type != "response_tripwire" && type != "response" ? identityForEvent(info) : null;
-        return rp.Length == 0 && id == null ? ev : ev.WithAvad("", rp, id);
+        Event out_ = rp.Length == 0 && id == null ? ev : ev.WithAvad("", rp, id);
+        // a match from a NeverHold address is still reported, with a mark that the source was not held
+        if (type == "rule_match" && NeverHold.Contains(neverHold, info.ip)) out_ = out_.WithNeverHold(true);
+        return out_;
     }
 
     /// <summary>buildEvent plus the decoy kind ("route", "canary", "honey") of a decoy_hit</summary>
@@ -744,6 +750,7 @@ public sealed partial class XDefend
     {
         lock (sync)
         {
+            if (NeverHold.Contains(neverHold, ip)) return false;
             string k = sourceKey(ip);
             if (k.Length == 0) return false;
             return holds.tryGet(k, out double h) && h > now();
@@ -789,6 +796,7 @@ public sealed partial class XDefend
     {
         List<string> keys = SourceKeys(ip);
         if (!rlOn || keys == null) return;
+        if (NeverHold.Contains(neverHold, ip)) return; // still reported; never counted toward a hold
         double t = now();
         string k = keys[0];
         purgeHolds(t);
@@ -870,13 +878,18 @@ public sealed partial class XDefend
         double t = now();
         if (holds.tryGet(k, out double h))
         {
-            if (h > t) return h - t;
+            if (h > t)
+            {
+                if (NeverHold.Contains(neverHold, ip)) return 0; // this address is never given the hold
+                return h - t;
+            }
             holds.remove(k);
         }
         if (counts.containsKey(k)) return 0;
         if (holds.size() < maxSources) return 0;
         purgeHolds(t);
         if (holds.size() < maxSources) return 0;
+        if (NeverHold.Contains(neverHold, ip)) return 0; // overflow 429 is still a hold of the source
         double tokens = refill(t);
         if (tokens < 1) return Math.Ceiling(((1 - tokens) * rlPerMs) / rlMatches);
         return 0;

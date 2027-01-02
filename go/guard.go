@@ -113,6 +113,9 @@ type Options struct {
 	// BlockSeconds: how long a decoy toucher is blocked (default 600, 0..86400).
 	BlockSeconds *float64
 	RateLimit    *RateLimit
+	// NeverHold: IPv4 and IPv6 addresses and CIDR ranges (at most 256) that are never given the 429 hold. Every request
+	// is still looked at, and a match is still refused in Block mode and still reported. A wrong entry panics in New.
+	NeverHold []string
 	// InspectBody: Bool(false) = never read bodies.
 	InspectBody *bool
 	// MaxBody: body characters the text rules read (default 16384, at most 65536). 0 = the default.
@@ -437,6 +440,7 @@ type Guard struct {
 	rlMatches               float64
 	rlPerMs                 float64
 	rlHoldMs                float64
+	neverHold               []neverHoldRange
 	inspectBody             bool
 	maxBody                 int
 	maxRead                 int
@@ -569,6 +573,8 @@ func New(o Options) *Guard {
 		g.rlPerMs = clampOpt(rl.PerSeconds, G.RateLimit.PerSeconds) * 1000
 		g.rlHoldMs = clampOpt(rl.HoldSeconds, G.RateLimit.HoldSeconds) * 1000
 	}
+	// NeverHold: addresses and ranges that are never given the 429 hold. Parsed once at start; a wrong entry panics.
+	g.neverHold = parseNeverHold(o.NeverHold)
 	g.maxRead = o.MaxRead
 	if g.maxRead <= 0 {
 		g.maxRead = G.BodyReadCap
@@ -718,6 +724,10 @@ func (g *Guard) buildEvent(typ, action, ruleID, ref string, info Info) Event {
 	if g.eventIdentity != nil && typ != "response_tripwire" && typ != "response" {
 		ev.Identity = g.identityForEvent(info)
 	}
+	// a match from a NeverHold address is still reported, with a mark that the source was not held
+	if typ == "rule_match" && len(g.neverHold) > 0 && inNeverHold(g.neverHold, info.IP) {
+		ev.NeverHold = true
+	}
 	return ev
 }
 
@@ -825,6 +835,9 @@ func (g *Guard) IsBlocked(ip string) bool {
 func (g *Guard) IsHeld(ip string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if len(g.neverHold) > 0 && inNeverHold(g.neverHold, ip) {
+		return false
+	}
 	k := sourceKey(ip)
 	if k == "" {
 		return false
@@ -876,6 +889,9 @@ func (g *Guard) noteMatch(ip string) {
 	keys := SourceKeys(ip)
 	if !g.rlOn || keys == nil {
 		return
+	}
+	if len(g.neverHold) > 0 && inNeverHold(g.neverHold, ip) {
+		return // still reported; never counted toward a hold
 	}
 	t, k := g.now(), keys[0]
 	g.purgeHolds(t)
@@ -952,6 +968,9 @@ func (g *Guard) limitedFor(ip string) float64 {
 	t := g.now()
 	if h, ok := g.holds.get(k); ok {
 		if h > t {
+			if len(g.neverHold) > 0 && inNeverHold(g.neverHold, ip) {
+				return 0 // this address is never given the hold
+			}
 			return h - t
 		}
 		g.holds.del(k)
@@ -965,6 +984,9 @@ func (g *Guard) limitedFor(ip string) float64 {
 	g.purgeHolds(t)
 	if float64(g.holds.size()) < g.maxSources {
 		return 0
+	}
+	if len(g.neverHold) > 0 && inNeverHold(g.neverHold, ip) {
+		return 0 // overflow 429 is still a hold of the source
 	}
 	if tokens := g.refill(t); tokens < 1 {
 		return math.Ceil(((1 - tokens) * g.rlPerMs) / g.rlMatches)

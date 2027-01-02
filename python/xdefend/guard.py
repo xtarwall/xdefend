@@ -19,7 +19,7 @@ import threading
 import time
 import weakref
 
-from .rules import header_of, SPEC, RULES, RULE_IDS, CONSOLE_TOGGLES, is_soft, match_rules, request_context, js_len, js_slice, is_absolute_target, absolute_path_search, whatwg_path_search, lenient_decode
+from .rules import header_of, SPEC, RULES, RULE_IDS, CONSOLE_TOGGLES, is_soft, match_rules, request_context, js_len, js_slice, is_absolute_target, absolute_path_search, whatwg_path_search, lenient_decode, parse_v6
 from .adapters import UNINSPECTABLE
 
 
@@ -123,6 +123,155 @@ def source_keys(ip):
 def source_key(ip):
     k = source_keys(ip)
     return k[0] if k else None
+
+
+_NEVER_HOLD_MAX = 256
+_NEVER_HOLD_PREF = re.compile(r"(?:0|[1-9][0-9]{0,2})\Z")
+
+
+def _never_hold_v4(s):
+    """dotted IPv4 as a 32-bit number, or -1. Octets are 0-255; compared as a number, never as text."""
+    if not isinstance(s, str) or not _V4.match(s):
+        return -1
+    parts = s.split(".")
+    o = [int(x) for x in parts]
+    if any(x > 255 or (len(p) > 1 and p[0] == "0") for x, p in zip(o, parts)):
+        return -1
+    return ((o[0] << 24) | (o[1] << 16) | (o[2] << 8) | o[3]) & 0xFFFFFFFF
+
+
+def _never_hold_tail_ok(s):
+    i = s.rfind(":")
+    if i < 0:
+        return True
+    tail = s[i + 1:]
+    return "." not in tail or _never_hold_v4(tail) >= 0
+
+
+def _never_hold_v6(groups):
+    n = 0
+    for g in groups:
+        n = (n << 16) | g
+    return n
+
+
+def _never_hold_mapped_v4(groups):
+    if all(x == 0 for x in groups[:5]) and groups[5] == 0xFFFF:
+        return ((groups[6] << 16) | groups[7]) & 0xFFFFFFFF
+    return -1
+
+
+def _never_hold_addr(ip):
+    """the request address as a number: IPv4, IPv4-mapped IPv6 as that IPv4, else IPv6. Same address the hold uses."""
+    if not isinstance(ip, str) or not _IP_RE.match(ip):
+        return None
+    s = ip.lower()
+    if ":" not in s:
+        n = _never_hold_v4(s)
+        return None if n < 0 else (4, n)
+    if not _never_hold_tail_ok(s):
+        return None
+    m = _MAPPED.match(s)
+    if m:
+        n = _never_hold_v4(m.group(1))
+        return None if n < 0 else (4, n)
+    g = parse_v6(s)
+    if not g:
+        return None
+    v4 = _never_hold_mapped_v4(g)
+    if v4 >= 0:
+        return (4, v4)
+    return (6, _never_hold_v6(g))
+
+
+def _never_hold_mask4(prefix):
+    return 0 if prefix == 0 else ((0xFFFFFFFF << (32 - prefix)) & 0xFFFFFFFF)
+
+
+def _never_hold_mask6(prefix):
+    return 0 if prefix == 0 else (((1 << 128) - 1) ^ ((1 << (128 - prefix)) - 1))
+
+
+def _never_hold_fail(msg):
+    raise ValueError("live guard: " + msg)
+
+
+def parse_never_hold(lst):
+    """parse never_hold at start: at most 256 IPv4 / IPv6 addresses or CIDR ranges. A wrong entry stops the app."""
+    if lst is None:
+        return None
+    if not isinstance(lst, (list, tuple)):
+        _never_hold_fail("never_hold must be a list of IPv4 or IPv6 addresses or CIDR ranges")
+    if len(lst) > _NEVER_HOLD_MAX:
+        _never_hold_fail("never_hold takes at most %d entries" % _NEVER_HOLD_MAX)
+    out = []
+    for raw in lst:
+        if not isinstance(raw, str) or raw == "":
+            _never_hold_fail("never_hold entry %r is not an IPv4 or IPv6 address or CIDR range" % (raw,))
+        slash = raw.find("/")
+        addr = raw if slash < 0 else raw[:slash]
+        pref = None if slash < 0 else raw[slash + 1:]
+        if slash >= 0 and (pref == "" or raw.find("/", slash + 1) >= 0 or not _NEVER_HOLD_PREF.match(pref)):
+            _never_hold_fail("never_hold entry %r is not an IPv4 or IPv6 address or CIDR range" % (raw,))
+        a = None
+        mapped = False
+        if isinstance(addr, str) and _IP_RE.match(addr):
+            s = addr.lower()
+            if ":" not in s:
+                n = _never_hold_v4(s)
+                if n >= 0:
+                    a = (4, n)
+            elif _never_hold_tail_ok(s):
+                m = _MAPPED.match(s)
+                if m:
+                    n = _never_hold_v4(m.group(1))
+                    if n >= 0:
+                        a, mapped = (4, n), True
+                else:
+                    g = parse_v6(s)
+                    if g:
+                        v4 = _never_hold_mapped_v4(g)
+                        if v4 >= 0:
+                            a, mapped = (4, v4), True
+                        else:
+                            a = (6, _never_hold_v6(g))
+        if a is None:
+            _never_hold_fail("never_hold entry %r is not an IPv4 or IPv6 address or CIDR range" % (raw,))
+        if a[0] == 4:
+            prefix = 32 if pref is None else int(pref)
+            if mapped and pref is not None:
+                if prefix > 128 or prefix < 96:
+                    _never_hold_fail("never_hold entry %r is not an IPv4 or IPv6 address or CIDR range" % (raw,))
+                prefix -= 96
+            elif prefix > 32:
+                _never_hold_fail("never_hold entry %r is not an IPv4 or IPv6 address or CIDR range" % (raw,))
+            if prefix < 8:
+                _never_hold_fail("never_hold range %r is wider than /8 (IPv4) or /32 (IPv6)" % (raw,))
+            mask = _never_hold_mask4(prefix)
+            out.append((4, a[1] & mask, mask))
+        else:
+            prefix = 128 if pref is None else int(pref)
+            if prefix > 128:
+                _never_hold_fail("never_hold entry %r is not an IPv4 or IPv6 address or CIDR range" % (raw,))
+            if prefix < 32:
+                _never_hold_fail("never_hold range %r is wider than /8 (IPv4) or /32 (IPv6)" % (raw,))
+            mask = _never_hold_mask6(prefix)
+            out.append((6, a[1] & mask, mask))
+    return out or None
+
+
+def in_never_hold(ranges, ip):
+    if not ranges:
+        return False
+    a = _never_hold_addr(ip)
+    if not a:
+        return False
+    for fam, net, mask in ranges:
+        if fam != a[0]:
+            continue
+        if (a[1] & mask) == net:
+            return True
+    return False
 
 
 _JS_WS = "".join(chr(c) for c in (9, 10, 11, 12, 13, 32, 0xA0, 0x1680, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF)) + "".join(chr(c) for c in range(0x2000, 0x200B))
@@ -592,6 +741,7 @@ class Guard(object):
             raise ValueError("live guard: reporter must be create_console_reporter(...) (an object with attach, event, tick, pull and drain)")
         self._reporter = rep
         known = {"mode", "allow_block", "allowBlock", "disable", "rules", "decoys", "block_seconds", "blockSeconds", "rate_limit", "rateLimit",
+                 "never_hold", "neverHold",
                  "inspect_body", "inspectBody", "max_body", "maxBody", "max_read", "maxRead", "max_upload", "maxUpload", "ip_of", "ipOf", "proxy_hops", "proxyHops", "max_sources", "maxSources",
                  "strict_uploads", "strictUploads", "fail_closed_unknown_length", "failClosedUnknownLength", "hints", "now", "on_error", "onError",
                  "on_internal_error", "onInternalError",
@@ -602,6 +752,8 @@ class Guard(object):
         unknown = [k for k in o if k not in known]
         if unknown:
             raise TypeError("xdefend: unknown option(s): " + ", ".join(sorted(unknown)))
+        if "never_hold" in o and "neverHold" in o:
+            raise ValueError("xdefend: never_hold and neverHold were both given; use one name")
         self.local = self._reporter is None
         self._console_mode = None      # the mode from the last VERIFIED console answer
         self._console_off = frozenset()  # the rules the org switched off in its console (CONSOLE_TOGGLES only)
@@ -649,6 +801,8 @@ class Guard(object):
                 "per_ms": _clamp(_opt(rl, "per_seconds", "perSeconds"), RL["perSeconds"]) * 1000,
                 "hold_ms": _clamp(_opt(rl, "hold_seconds", "holdSeconds"), RL["holdSeconds"]) * 1000,
             }
+        # never_hold: addresses and ranges that are never given the 429 hold. Parsed once at start; a wrong entry raises.
+        self._never_hold = parse_never_hold(_opt(o, "never_hold", "neverHold"))
         self._inspect_body = _opt(o, "inspect_body", "inspectBody") is not False
         self._max_body = _opt(o, "max_body", "maxBody")
         mr = _js_number(_opt(o, "max_read", "maxRead"))  # body bytes read (and inflated) per request; 64 MiB at most
@@ -1082,6 +1236,9 @@ class Guard(object):
         # it carries only the verified identity the action itself used (identity_quarantine's), else none
         if self._event_identity is not None and ev_type not in ("response_tripwire", "response"):
             self._with_identity(ev, info)
+        # a match from a never_hold address is still reported, with a mark that the source was not held
+        if ev_type == "rule_match" and self._never_hold and in_never_hold(self._never_hold, info.get("ip") if isinstance(info, dict) else None):
+            ev["neverHold"] = True
         return ev
 
     def _trip_event(self, info, action, count):
@@ -1198,6 +1355,8 @@ class Guard(object):
         return True
 
     def is_held(self, ip):
+        if self._never_hold and in_never_hold(self._never_hold, ip):
+            return False
         k = source_key(ip)
         with self._lock:
             h = self._holds.get(k) if k else None
@@ -1236,6 +1395,8 @@ class Guard(object):
         rl = self._rl
         if not rl or not keys:
             return
+        if self._never_hold and in_never_hold(self._never_hold, ip):
+            return  # still reported; never counted toward a hold
         t, k = self._now(), keys[0]
         self._purge_holds(t)
         h = self._holds.get(k)
@@ -1289,6 +1450,8 @@ class Guard(object):
         h = self._holds.get(k)
         if h is not None:
             if h > t:
+                if self._never_hold and in_never_hold(self._never_hold, ip):
+                    return 0  # this address is never given the hold
                 return h - t
             del self._holds[k]
         if k in self._counts:
@@ -1298,6 +1461,8 @@ class Guard(object):
         self._purge_holds(t)
         if len(self._holds) < self._max_sources:
             return 0
+        if self._never_hold and in_never_hold(self._never_hold, ip):
+            return 0  # overflow 429 is still a hold of the source
         tokens = self._refill(t)
         return 0 if tokens >= 1 else math.ceil(((1 - tokens) * rl["per_ms"]) / rl["matches"])
 
@@ -1757,7 +1922,8 @@ MAX_UPLOAD = 25 * 1024 * 1024  # max_upload's default
 
 def create_guard(mode="observe", **options):
     """create_guard(mode="observe"|"block", allow_block=True, disable=[], decoys=create_decoy_guard(...),
-    block_seconds=600, rate_limit={"matches": 10, "per_seconds": 60, "hold_seconds": 60} | False, inspect_body=True,
+    block_seconds=600, rate_limit={"matches": 10, "per_seconds": 60, "hold_seconds": 60} | False,
+    never_hold=None (IPv4 / IPv6 addresses and CIDR ranges, at most 256, that are never given the 429 hold), inspect_body=True,
     max_body=16384, max_read=102400, max_upload=26214400, proxy_hops=0, ip_of=None, max_sources=50000,
     strict_uploads=False, hints=True, now=None (ms), on_error=None, reporter=None (create_console_reporter(...) from
     the separate xdefend-console package), trap=None ({"slam": True, "case_sensitive_paths": ...} and the contain hooks)).

@@ -4,8 +4,12 @@ The XDefend in-app request guard for Rust web servers, ported from the JavaScrip
 through the Go port. No network code in this crate (console reporting is the opt-in crate `xdefend-console`; a test greps `src/` for sockets and
 clients; `#![forbid(unsafe_code)]`). Observe mode (the default) records a match and lets the request through; block
 mode answers 403, a source that keeps matching gets 429 for a while, and a source that touched one of your decoys gets
-403 for `block_seconds`. Any error inside the guard lets the request through (`on_error` is told) unless you choose
-otherwise: see "When the guard itself fails".
+403 for `block_seconds`. `never_hold` lists IPv4 and IPv6 addresses and CIDR ranges (at most 256, IPv4 not wider than /8, IPv6 not wider than /32) that are never given
+that 429 hold. It only takes away the hold of the whole source: every request is still looked at, and a request that
+matches a rule is still refused in block mode and still reported. Matches of a listed address are reported, they do
+not count toward a hold and are not in the source counters. A wrong entry stops the app at start. Any error
+inside the guard lets the request through (`on_error` is told) unless you choose otherwise: see "When the guard itself
+fails".
 
 MSRV: Rust 1.80. The core depends on `regex` only (`getrandom` comes in with the `mint` feature, for `mint_canaries`); the adapters are optional features.
 

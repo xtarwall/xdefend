@@ -84,7 +84,7 @@
 // provider is the host app's own job, done with the host app's own network client (see feeds.js for pure OCSF / ECS /
 // SIEM formatters and examples/feeds for a shipping recipe). No onEvent (the default) = nothing happens.
 
-import { RULES, RULE_IDS, CONSOLE_TOGGLES, CONSTANTS, requestContext, matchRules, absolutePathSearch, lenientDecode } from "./rules.js";
+import { RULES, RULE_IDS, CONSOLE_TOGGLES, CONSTANTS, requestContext, matchRules, absolutePathSearch, lenientDecode, parseV6 } from "./rules.js";
 
 const IP_RE = /^[0-9a-fA-F:.]{2,45}$/;
 /** the key a source is blocked and counted by: IPv4 as is; IPv4-mapped IPv6 as its IPv4; other IPv6 as its /64. */
@@ -113,6 +113,107 @@ export function sourceKeys(ip) {
   }
   const g = groups.map((x) => parseInt(x, 16).toString(16));
   return [g.slice(0, 4).join(":") + "::/64", g.slice(0, 3).join(":") + "::/48", g.slice(0, 2).join(":") + "::/32"];
+}
+const NEVER_HOLD_MAX = 256;
+/** dotted IPv4 as a 32-bit number, or -1. Octets are 0-255; compared as a number, never as text. */
+function neverHoldV4(s) {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
+  if (!m) return -1;
+  const o = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
+  if (o.some((x, i) => x > 255 || (m[i + 1].length > 1 && m[i + 1][0] === "0"))) return -1;
+  return ((o[0] << 24) | (o[1] << 16) | (o[2] << 8) | o[3]) >>> 0;
+}
+function neverHoldTailOk(s) {
+  const i = s.lastIndexOf(":");
+  if (i < 0) return true;
+  const tail = s.slice(i + 1);
+  return !tail.includes(".") || neverHoldV4(tail) >= 0;
+}
+function neverHoldV6(groups) {
+  let n = 0n;
+  for (const g of groups) n = (n << 16n) | BigInt(g);
+  return n;
+}
+function neverHoldMappedV4(groups) {
+  if (groups.slice(0, 5).every((x) => x === 0) && groups[5] === 0xffff) return ((groups[6] << 16) | groups[7]) >>> 0;
+  return -1;
+}
+/** the request address as a number: IPv4, IPv4-mapped IPv6 as that IPv4, else IPv6. Same address the hold uses. */
+function neverHoldAddr(ip) {
+  if (typeof ip !== "string" || !IP_RE.test(ip)) return null;
+  const s = ip.toLowerCase();
+  if (!s.includes(":")) { const n = neverHoldV4(s); return n < 0 ? null : { fam: 4, n }; }
+  if (!neverHoldTailOk(s)) return null;
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(s);
+  if (mapped) { const n = neverHoldV4(mapped[1]); return n < 0 ? null : { fam: 4, n }; }
+  const g = parseV6(s);
+  if (!g) return null;
+  const v4 = neverHoldMappedV4(g);
+  if (v4 >= 0) return { fam: 4, n: v4 };
+  return { fam: 6, n: neverHoldV6(g) };
+}
+function neverHoldMask4(prefix) { return prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0; }
+function neverHoldMask6(prefix) { return prefix === 0 ? 0n : (((1n << 128n) - 1n) ^ ((1n << BigInt(128 - prefix)) - 1n)); }
+function neverHoldFail(msg) { throw new Error(`live guard: ${msg}`); }
+/** parse neverHold at start: at most 256 IPv4 / IPv6 addresses or CIDR ranges. A wrong entry stops the app. */
+function parseNeverHold(list) {
+  if (list === undefined || list === null) return null;
+  if (!Array.isArray(list)) neverHoldFail("neverHold must be an array of IPv4 or IPv6 addresses or CIDR ranges");
+  if (list.length > NEVER_HOLD_MAX) neverHoldFail(`neverHold takes at most ${NEVER_HOLD_MAX} entries`);
+  const out = [];
+  for (const raw of list) {
+    if (typeof raw !== "string" || raw === "") neverHoldFail(`neverHold entry ${JSON.stringify(raw)} is not an IPv4 or IPv6 address or CIDR range`);
+    const slash = raw.indexOf("/");
+    const addr = slash < 0 ? raw : raw.slice(0, slash);
+    const pref = slash < 0 ? null : raw.slice(slash + 1);
+    if (slash >= 0 && (pref === "" || raw.indexOf("/", slash + 1) >= 0 || !/^(?:0|[1-9]\d{0,2})$/.test(pref))) neverHoldFail(`neverHold entry ${JSON.stringify(raw)} is not an IPv4 or IPv6 address or CIDR range`);
+    // parse the address itself first: a mapped IPv4 CIDR (::ffff:a.b.c.d/120) is an IPv4 range of prefix-96
+    let a = null;
+    if (typeof addr === "string" && IP_RE.test(addr)) {
+      const s = addr.toLowerCase();
+      if (!s.includes(":")) { const n = neverHoldV4(s); if (n >= 0) a = { fam: 4, n }; }
+      else if (neverHoldTailOk(s)) {
+        const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(s);
+        if (mapped) { const n = neverHoldV4(mapped[1]); if (n >= 0) a = { fam: 4, n, mapped: true }; }
+        else {
+          const g = parseV6(s);
+          if (g) {
+            const v4 = neverHoldMappedV4(g);
+            a = v4 >= 0 ? { fam: 4, n: v4, mapped: true } : { fam: 6, n: neverHoldV6(g) };
+          }
+        }
+      }
+    }
+    if (!a) neverHoldFail(`neverHold entry ${JSON.stringify(raw)} is not an IPv4 or IPv6 address or CIDR range`);
+    if (a.fam === 4) {
+      let prefix = pref === null ? 32 : Number(pref);
+      if (a.mapped && pref !== null) {
+        if (prefix > 128 || prefix < 96) neverHoldFail(`neverHold entry ${JSON.stringify(raw)} is not an IPv4 or IPv6 address or CIDR range`);
+        prefix -= 96;
+      } else if (prefix > 32) neverHoldFail(`neverHold entry ${JSON.stringify(raw)} is not an IPv4 or IPv6 address or CIDR range`);
+      if (prefix < 8) neverHoldFail(`neverHold range ${JSON.stringify(raw)} is wider than /8 (IPv4) or /32 (IPv6)`);
+      const mask = neverHoldMask4(prefix);
+      out.push({ fam: 4, net: (a.n & mask) >>> 0, mask });
+    } else {
+      const prefix = pref === null ? 128 : Number(pref);
+      if (prefix > 128) neverHoldFail(`neverHold entry ${JSON.stringify(raw)} is not an IPv4 or IPv6 address or CIDR range`);
+      if (prefix < 32) neverHoldFail(`neverHold range ${JSON.stringify(raw)} is wider than /8 (IPv4) or /32 (IPv6)`);
+      const mask = neverHoldMask6(prefix);
+      out.push({ fam: 6, net: a.n & mask, mask });
+    }
+  }
+  return out.length ? out : null;
+}
+function inNeverHold(ranges, ip) {
+  if (!ranges) return false;
+  const a = neverHoldAddr(ip);
+  if (!a) return false;
+  for (const r of ranges) {
+    if (r.fam !== a.fam) continue;
+    if (a.fam === 4) { if (((a.n & r.mask) >>> 0) === r.net) return true; }
+    else if ((a.n & r.mask) === r.net) return true;
+  }
+  return false;
 }
 /** a binary min-heap of { r (rank), k } nodes for the block table (blocks have different lengths): O(log n)
  *  push and pop. A node whose block changed or left the table is stale and skipped when it reaches the top. */
@@ -983,6 +1084,7 @@ function makeContain(c, onError, now, slotNow = now) {
  *   mode?: "observe"|"block", allowBlock?: boolean,
  *   disable?: string[], rules?: object[], decoys?: { inspect: Function, report: Function },
  *   blockSeconds?: number, rateLimit?: { matches: number, perSeconds: number, holdSeconds: number } | false,
+ *   neverHold?: string[],
  *   inspectBody?: boolean, ipOf?: (req: any) => string | undefined, workerInspectBody?: boolean, maxBody?: number,
  *   strictUploads?: boolean, trap?: { slam?: boolean, caseSensitivePaths?: boolean }, hints?: boolean,
  *   identityOf?: (info: any) => (string | string[] | object | null | Promise<string | string[] | object | null>),
@@ -1034,6 +1136,8 @@ export function createLiveGuard(opts = {}) {
   const B = GUARD.blockSeconds, RL = GUARD.rateLimit;
   const blockMs = clamp(o.blockSeconds, B.default, B.min, B.max) * 1000;
   const rl = o.rateLimit === false ? null : { matches: clamp(o.rateLimit?.matches, RL.matches.default, RL.matches.min, RL.matches.max), perMs: clamp(o.rateLimit?.perSeconds, RL.perSeconds.default, RL.perSeconds.min, RL.perSeconds.max) * 1000, holdMs: clamp(o.rateLimit?.holdSeconds, RL.holdSeconds.default, RL.holdSeconds.min, RL.holdSeconds.max) * 1000 };
+  // neverHold: addresses and ranges that are never given the 429 hold. Parsed once at start; a wrong entry throws.
+  const neverHold = parseNeverHold(o.neverHold);
   const bodyOpts = { inspectBody: o.inspectBody !== false, maxBody: o.maxBody };
   const workerBodyOpts = { inspectBody: o.workerInspectBody === true, maxBody: o.maxBody };
   // a non-finite clock reading counts as the last finite one, so NaN can never end a hold
@@ -1183,7 +1287,12 @@ export function createLiveGuard(opts = {}) {
   // the event carries only the verified identity the action itself used (identity_quarantine's), else none
   const emitEvent = (build, tasks, info, verifiedOnly = false) => {
     if (!onEvent) return;
-    const q = fire(() => { const ev = withReportPath(build(), info); return onEvent(Object.freeze(verifiedOnly ? ev : withIdentity(ev, info))); });
+    const q = fire(() => {
+      const ev = withReportPath(build(), info);
+      // a match from a neverHold address is still reported, with a mark that the source was not held
+      if (ev.type === "rule_match" && neverHold && inNeverHold(neverHold, info?.ip)) ev.neverHold = true;
+      return onEvent(Object.freeze(verifiedOnly ? ev : withIdentity(ev, info)));
+    });
     if (q) tasks.push(q);
   };
   /** when the raw target carries a path parameter (';jsessionid=', '%3Btoken='), add `reportPath`: the path cut from the
@@ -1275,6 +1384,7 @@ export function createLiveGuard(opts = {}) {
   function noteMatch(ip) {
     const keys = sourceKeys(ip);
     if (!rl || !keys) return;
+    if (neverHold && inNeverHold(neverHold, ip)) return;  // still reported; never counted toward a hold
     const t = now(), k = keys[0];
     purgeHolds(t);
     const h = holds.get(k);
@@ -1311,11 +1421,18 @@ export function createLiveGuard(opts = {}) {
     if (!k) return 0;
     const t = now();
     const h = holds.get(k);
-    if (h !== undefined) { if (h > t) return h - t; holds.delete(k); }
+    if (h !== undefined) {
+      if (h > t) {
+        if (neverHold && inNeverHold(neverHold, ip)) return 0;  // this address is never given the hold
+        return h - t;
+      }
+      holds.delete(k);
+    }
     if (counts.has(k)) return 0;
     if (holds.size < maxSources) return 0;
     purgeHolds(t);
     if (holds.size < maxSources) return 0;
+    if (neverHold && inNeverHold(neverHold, ip)) return 0;  // overflow 429 is still a hold of the source
     const tokens = refill(t);
     return tokens >= 1 ? 0 : Math.ceil(((1 - tokens) * rl.perMs) / rl.matches);
   }
@@ -2210,7 +2327,7 @@ export function createLiveGuard(opts = {}) {
     tarpit: (signal, source) => pause(signal, source),
     contain: () => ({ on: !!contain, tarpit: tarpit ? tarpit.stats() : null, hooks: contain ? contain.stats() : null }), consoleDisabled: () => [...consoleOff], pull: () => (reporter ? fire(() => reporter.pull()) : null), drain,
     sources: () => ({ blocked: blocked.size, held: holds.size, counting: counts.size, networks: nets.size, heapNodes: blockHeap.size, overflowTokens: bucket.tokens }),
-    isHeld: (ip) => { const k = sourceKey(ip); const h = k ? holds.get(k) : undefined; return h !== undefined && h > now(); },
+    isHeld: (ip) => { if (neverHold && inNeverHold(neverHold, ip)) return false; const k = sourceKey(ip); const h = k ? holds.get(k) : undefined; return h !== undefined && h > now(); },
     trap: () => ({ slam: slamOn, slams: activeSlams().map((s) => ({ ...s })) }),
     rising: () => risingRules.map((x) => ({ id: x.id, match: [...x.match], action: x.action })),
     rules: rules.map((r) => r.id) };

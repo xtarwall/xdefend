@@ -26,6 +26,15 @@ answers and the file differ. A port passes when it gives every answer below. For
 
 Ports: Python in `python/` runs the whole file in `python/tests/test_conformance.py`; Ruby in `ruby/test/test_conformance.rb`.
 
+# conformance/never-hold-cases.json: addresses that are never given the 429 hold
+
+Written by hand, run by every port. Each sequence is one block-mode guard with the shared `rateLimit` and the case's
+`neverHold` list. A match is still 403. After enough matches a listed source is not held. A source not on the list is
+still held. Matches of a listed address are reported, they do not count toward a hold and are not in the source
+counters. `expect.sources`, when present, is `counting` and `held` after that step. `expect.isHeld`, when present, is
+whether the request address is held. `maxSources`, when present, is the hold table size. `reports` checks that a match
+from a listed address is still reported, with `neverHold` true. `refused` lists values that must stop the guard at start.
+
 # conformance/internal-error-cases.json: a request the guard ITSELF fails on
 
 Written by hand, run by every port. Each case is a fresh guard whose rule check (`fault` "rule") or decoy check ("decoys")

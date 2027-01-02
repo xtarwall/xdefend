@@ -36,6 +36,7 @@ final class Globals
         $pass = ['respond' => null, 'rule' => null];
         if (is_array($guard)) {
             XDefend::internalErrorOption($guard['onInternalError'] ?? null); // a wrong value stops here, never a silent pass
+            NeverHold::parse($guard['neverHold'] ?? null); // a wrong entry stops here, never a silent pass
         }
         try {
             $g = $guard instanceof XDefend ? $guard : XDefend::create(is_array($guard) ? $guard : []);
