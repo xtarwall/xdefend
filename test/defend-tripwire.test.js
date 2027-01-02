@@ -882,6 +882,7 @@ test("express block: a writeHead after the head left throws ERR_HTTP_HEADERS_SEN
 
 test("conformance/tripwire-cases.json matches what the guard answers (gen-tripwire-cases.mjs --check)", async () => {
   const { execFileSync } = await import("node:child_process");
-  const out = execFileSync(process.execPath, [new URL("../conformance/test/gen-tripwire-cases.mjs", import.meta.url).pathname, "--check"], { encoding: "utf8" });
+  const { fileURLToPath } = await import("node:url");
+  const out = execFileSync(process.execPath, [fileURLToPath(new URL("../conformance/test/gen-tripwire-cases.mjs", import.meta.url)), "--check"], { encoding: "utf8" });
   assert.match(out, /matches the guard/);
 });

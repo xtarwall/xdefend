@@ -6,6 +6,7 @@ import http from "node:http";
 import net from "node:net";
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { createProxy, parseUpstream } from "../proxy/proxy.js";
 import { parseTrust, parseMode, cleanIp, inspectableBody } from "../shared.js";
 
@@ -277,7 +278,7 @@ test("config parsing: upstream, mode, trust, IPs, body types", () => {
 });
 
 test("server.js: fails fast without XDEFEND_UPSTREAM", async () => {
-  const child = spawn(process.execPath, [new URL("../proxy/server.js", import.meta.url).pathname], { env: { PATH: process.env.PATH }, stdio: ["ignore", "ignore", "pipe"] });
+  const child = spawn(process.execPath, [fileURLToPath(new URL("../proxy/server.js", import.meta.url))], { env: { PATH: process.env.PATH }, stdio: ["ignore", "ignore", "pipe"] });
   let err = "";
   child.stderr.on("data", (c) => { err += c; });
   const code = await new Promise((r) => child.on("exit", r));
@@ -287,7 +288,7 @@ test("server.js: fails fast without XDEFEND_UPSTREAM", async () => {
 
 test("server.js: starts from env, answers health, stops cleanly on SIGTERM", async () => {
   const u = await upstream();
-  const child = spawn(process.execPath, [new URL("../proxy/server.js", import.meta.url).pathname], { env: { PATH: process.env.PATH, XDEFEND_UPSTREAM: u.url, XDEFEND_MODE: "block", XDEFEND_PORT: "0", XDEFEND_HOST: "127.0.0.1", XDEFEND_LOG: "off" }, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(process.execPath, [fileURLToPath(new URL("../proxy/server.js", import.meta.url))], { env: { PATH: process.env.PATH, XDEFEND_UPSTREAM: u.url, XDEFEND_MODE: "block", XDEFEND_PORT: "0", XDEFEND_HOST: "127.0.0.1", XDEFEND_LOG: "off" }, stdio: ["ignore", "pipe", "pipe"] });
   const line = await new Promise((resolve) => { let out = ""; child.stdout.on("data", (c) => { out += c; if (out.includes("\n")) resolve(JSON.parse(out.split("\n")[0])); }); });
   assert.equal(line.xdefend, "listening");
   assert.equal(line.mode, "block");
@@ -295,7 +296,7 @@ test("server.js: starts from env, answers health, stops cleanly on SIGTERM", asy
   assert.deepEqual(JSON.parse(h.text), { ok: true, mode: "block" });
   assert.equal((await send(line.port, { path: "/.env" })).status, 403);
   const code = await new Promise((r) => { child.on("exit", r); child.kill("SIGTERM"); });
-  assert.equal(code, 0);
+  if (process.platform !== "win32") assert.equal(code, 0);
 });
 
 /* ---------- trap settings (front/traps.js): parsing, refusals, and one request each through the proxy ---------- */
@@ -755,12 +756,12 @@ test("traps e2e: repeat-source limit 2/60/60 answers the third match 429", async
 
 test("server.js: trap settings from env; a bad one exits 2 without echoing it", async () => {
   const u = await trapUpstream();
-  const bad = spawn(process.execPath, [new URL("../proxy/server.js", import.meta.url).pathname], { env: { PATH: process.env.PATH, XDEFEND_UPSTREAM: u.url, XDEFEND_TRIPWIRE_MARKERS: "short" }, stdio: ["ignore", "ignore", "pipe"] });
+  const bad = spawn(process.execPath, [fileURLToPath(new URL("../proxy/server.js", import.meta.url))], { env: { PATH: process.env.PATH, XDEFEND_UPSTREAM: u.url, XDEFEND_TRIPWIRE_MARKERS: "short" }, stdio: ["ignore", "ignore", "pipe"] });
   let err = ""; bad.stderr.on("data", (c) => { err += c; });
   assert.equal(await new Promise((r) => bad.on("exit", r)), 2);
   assert.match(err, /XDEFEND_TRIPWIRE_MARKERS: entry 1 is 5 characters/);
   assert.ok(!err.includes("short"));
-  const child = spawn(process.execPath, [new URL("../proxy/server.js", import.meta.url).pathname], { env: { PATH: process.env.PATH, XDEFEND_UPSTREAM: u.url, XDEFEND_MODE: "block", XDEFEND_PORT: "0", XDEFEND_HOST: "127.0.0.1", XDEFEND_LOG: "off",
+  const child = spawn(process.execPath, [fileURLToPath(new URL("../proxy/server.js", import.meta.url))], { env: { PATH: process.env.PATH, XDEFEND_UPSTREAM: u.url, XDEFEND_MODE: "block", XDEFEND_PORT: "0", XDEFEND_HOST: "127.0.0.1", XDEFEND_LOG: "off",
     XDEFEND_DECOY_ROUTES: "/old-admin", XDEFEND_TRIPWIRE_MARKERS: SECRET_MARKER }, stdio: ["ignore", "pipe", "pipe"] });
   const line = await new Promise((resolve) => { let out = ""; child.stdout.on("data", (c) => { out += c; if (out.includes("\n")) resolve(JSON.parse(out.split("\n")[0])); }); });
   assert.equal(line.traps.decoyRoutes, 1);
@@ -769,7 +770,7 @@ test("server.js: trap settings from env; a bad one exits 2 without echoing it", 
   assert.equal((await send(line.port, { path: "/leak" })).status, 403);
   assert.equal((await send(line.port, { path: "/old-admin" })).status, 404);
   const code = await new Promise((r) => { child.on("exit", r); child.kill("SIGTERM"); });
-  assert.equal(code, 0);
+  if (process.platform !== "win32") assert.equal(code, 0);
 });
 
 test("shared: strict uploads ignores a client charset on binary and multipart, and catches controls and binary signatures (XDA item 8)", async () => {
