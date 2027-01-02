@@ -30,6 +30,7 @@ mod inspect;
 mod json;
 mod jsutil;
 mod multipart;
+mod never_hold;
 mod reporter;
 mod rules;
 mod sha256;
@@ -243,6 +244,9 @@ pub struct Options {
     /// how long a decoy toucher is blocked (default 600, 0..86400)
     pub block_seconds: Option<f64>,
     pub rate_limit: RateLimit,
+    /// IPv4 and IPv6 addresses and CIDR ranges (at most 256) that are never given the 429 hold. Every request is still
+    /// looked at; a match is still refused in block mode and still reported. A wrong entry panics at `XDefend::new`.
+    pub never_hold: Vec<String>,
     /// false = never read bodies
     pub inspect_body: bool,
     /// body characters the text rules read (default 16384, at most 65536); 0 = the default
@@ -354,6 +358,7 @@ impl Default for Options {
             trap: None,
             block_seconds: None,
             rate_limit: RateLimit::default(),
+            never_hold: Vec::new(),
             inspect_body: true,
             max_body: 0,
             max_read: 0,
@@ -594,6 +599,7 @@ pub struct XDefend {
     rl_matches: f64,
     rl_per_ms: f64,
     rl_hold_ms: f64,
+    never_hold: Vec<never_hold::Range>,
     pub(crate) inspect_body: bool,
     pub(crate) max_body: usize,
     pub(crate) max_read: usize,
@@ -790,6 +796,7 @@ impl XDefend {
             rl_matches,
             rl_per_ms,
             rl_hold_ms,
+            never_hold: never_hold::parse(&o.never_hold),
             xss_refuse_routes_canon,
             inspect_body: o.inspect_body,
             max_body: o.max_body,
@@ -920,6 +927,8 @@ impl XDefend {
             // client-sent, unverified id, never fills it (AUTO-SEC-W13M 22)
             identity: if kind != "response_tripwire" && kind != "response" { self.identity_for_event(info) } else { None },
             expires: None,
+            // a match from a never_hold address is still reported, with a mark that the source was not held
+            never_hold: kind == "rule_match" && never_hold::contains(&self.never_hold, &info.ip),
         }
     }
 
@@ -1121,6 +1130,9 @@ impl XDefend {
             Some(k) if self.rl_on => k,
             _ => return,
         };
+        if never_hold::contains(&self.never_hold, ip) {
+            return; // still reported; never counted toward a hold
+        }
         let t = self.now(st);
         let k = keys[0].as_str();
         Self::purge_holds(st, t);
@@ -1199,6 +1211,9 @@ impl XDefend {
         let t = self.now(st);
         if let Some(&h) = st.holds.get(&k) {
             if h > t {
+                if never_hold::contains(&self.never_hold, ip) {
+                    return 0.0; // this address is never given the hold
+                }
                 return h - t;
             }
             st.holds.del(&k);
@@ -1209,6 +1224,9 @@ impl XDefend {
         Self::purge_holds(st, t);
         if (st.holds.len() as f64) < self.max_sources {
             return 0.0;
+        }
+        if never_hold::contains(&self.never_hold, ip) {
+            return 0.0; // overflow 429 is still a hold of the source
         }
         let tokens = self.refill(st, t);
         if tokens < 1.0 {

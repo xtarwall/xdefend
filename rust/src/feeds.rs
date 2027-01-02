@@ -74,6 +74,9 @@ pub struct Event {
     /// the epoch); None otherwise. `to_avad` exports it as action.expires, the feeds as the response expiry. (New in the
     /// next minor release; `Event` is `#[non_exhaustive]`, so adding it breaks no build.)
     pub expires: Option<f64>,
+    /// true only on a rule match from an address in `Options::never_hold`: the match was reported, and the source was
+    /// not given the 429 hold. false on every other event.
+    pub never_hold: bool,
 }
 
 impl Event {
