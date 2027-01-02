@@ -1919,7 +1919,7 @@ final class XDefend
             }
         }
         // a match from a neverHold address is still reported, with a mark that the source was not held
-        if ($type === 'rule_match' && $this->neverHold !== null && NeverHold::contains($this->neverHold, $info['ip'] ?? null)) {
+        if ($type === 'rule_match' && $this->neverHold !== null && NeverHold::contains($this->neverHold, $this->blockSource($info))) {
             $e['neverHold'] = true;
         }
         return $e;
@@ -2956,7 +2956,9 @@ final class XDefend
             }
             try {
                 if ($this->rl !== null) { // rate limit off: a match changes no table, so no store write
-                    $this->persist(fn () => $this->noteMatch($ip), $info, $ip);
+                    if ($this->neverHold === null || !NeverHold::contains($this->neverHold, $ip)) {
+                        $this->persist(fn () => $this->noteMatch($ip), $info, $ip);
+                    }
                 }
             } catch (\Throwable $e) {
                 $this->onError($e);

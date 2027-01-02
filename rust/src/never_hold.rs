@@ -37,12 +37,20 @@ fn v4(s: &str) -> Option<u32> {
     let mut n = 0u32;
     for p in s.split('.') {
         let v: u32 = p.parse().ok()?;
-        if v > 255 {
+        if v > 255 || (p.len() > 1 && p.as_bytes()[0] == b'0') {
             return None;
         }
         n = (n << 8) | v;
     }
     Some(n)
+}
+
+fn tail_ok(s: &str) -> bool {
+    let Some(i) = s.rfind(':') else {
+        return true;
+    };
+    let tail = &s[i + 1..];
+    !tail.contains('.') || v4(tail).is_some()
 }
 
 fn v6(groups: [i64; 8]) -> u128 {
@@ -68,6 +76,9 @@ fn addr(ip: &str) -> Option<(u8, u32, u128)> {
     let s = ip.to_ascii_lowercase();
     if !s.contains(':') {
         return v4(&s).map(|n| (4, n, 0));
+    }
+    if !tail_ok(&s) {
+        return None;
     }
     if let Some(m) = pat().mapped_re.captures(&s) {
         return v4(m.get(1)?.as_str()).map(|n| (4, n, 0));
@@ -129,6 +140,8 @@ pub(crate) fn parse(list: &[String]) -> Vec<Range> {
                     n4 = n;
                     ok = true;
                 }
+            } else if !tail_ok(&s) {
+                ok = false;
             } else if let Some(m) = pat().mapped_re.captures(&s) {
                 if let Some(n) = v4(m.get(1).map(|x| x.as_str()).unwrap_or("")) {
                     fam = 4;

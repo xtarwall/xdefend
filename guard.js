@@ -120,8 +120,14 @@ function neverHoldV4(s) {
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
   if (!m) return -1;
   const o = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
-  if (o.some((x) => x > 255)) return -1;
+  if (o.some((x, i) => x > 255 || (m[i + 1].length > 1 && m[i + 1][0] === "0"))) return -1;
   return ((o[0] << 24) | (o[1] << 16) | (o[2] << 8) | o[3]) >>> 0;
+}
+function neverHoldTailOk(s) {
+  const i = s.lastIndexOf(":");
+  if (i < 0) return true;
+  const tail = s.slice(i + 1);
+  return !tail.includes(".") || neverHoldV4(tail) >= 0;
 }
 function neverHoldV6(groups) {
   let n = 0n;
@@ -137,6 +143,7 @@ function neverHoldAddr(ip) {
   if (typeof ip !== "string" || !IP_RE.test(ip)) return null;
   const s = ip.toLowerCase();
   if (!s.includes(":")) { const n = neverHoldV4(s); return n < 0 ? null : { fam: 4, n }; }
+  if (!neverHoldTailOk(s)) return null;
   const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(s);
   if (mapped) { const n = neverHoldV4(mapped[1]); return n < 0 ? null : { fam: 4, n }; }
   const g = parseV6(s);
@@ -165,7 +172,7 @@ function parseNeverHold(list) {
     if (typeof addr === "string" && IP_RE.test(addr)) {
       const s = addr.toLowerCase();
       if (!s.includes(":")) { const n = neverHoldV4(s); if (n >= 0) a = { fam: 4, n }; }
-      else {
+      else if (neverHoldTailOk(s)) {
         const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(s);
         if (mapped) { const n = neverHoldV4(mapped[1]); if (n >= 0) a = { fam: 4, n, mapped: true }; }
         else {

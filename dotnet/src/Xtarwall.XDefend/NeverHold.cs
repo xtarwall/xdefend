@@ -15,7 +15,7 @@ internal static class NeverHold
     static readonly Regex IP_RE = new Regex(@"^[0-9a-fA-F:.]{2,45}\z", RX, Regex.InfiniteMatchTimeout);
     static readonly Regex V4_RE = new Regex(@"^[0-9]{1,3}(?:\.[0-9]{1,3}){3}\z", RX, Regex.InfiniteMatchTimeout);
     static readonly Regex MAPPED_RE = new Regex(@"^::ffff:([0-9]{1,3}(?:\.[0-9]{1,3}){3})\z", RX, Regex.InfiniteMatchTimeout);
-    static readonly Regex PREF_RE = new Regex(@"^(?:0|[1-9]\d{0,2})\z", RX, Regex.InfiniteMatchTimeout);
+    static readonly Regex PREF_RE = new Regex(@"^(?:0|[1-9][0-9]{0,2})\z", RX, Regex.InfiniteMatchTimeout);
 
     internal sealed class Range
     {
@@ -46,10 +46,18 @@ internal static class NeverHold
         for (int i = 0; i < o.Length; i++)
         {
             int v = int.Parse(o[i], CultureInfo.InvariantCulture);
-            if (v > 255) return -1;
+            if (v > 255 || (o[i].Length > 1 && o[i][0] == '0')) return -1;
             n = (n << 8) | (uint)v;
         }
         return n;
+    }
+
+    static bool TailOk(string s)
+    {
+        int i = s.LastIndexOf(':');
+        if (i < 0) return true;
+        string tail = s.Substring(i + 1);
+        return tail.IndexOf('.') < 0 || V4(tail) >= 0;
     }
 
     static byte[] V6(int[] groups)
@@ -81,6 +89,7 @@ internal static class NeverHold
             long n = V4(s);
             return n < 0 ? null : new object[] { 4, n, null, false };
         }
+        if (!TailOk(s)) return null;
         Match m = MAPPED_RE.Match(s);
         if (m.Success)
         {

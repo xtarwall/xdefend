@@ -38,10 +38,17 @@ final class NeverHold {
         long n = 0;
         for (String p : o) {
             int v = Integer.parseInt(p);
-            if (v > 255) return -1;
+            if (v > 255 || (p.length() > 1 && p.charAt(0) == '0')) return -1;
             n = (n << 8) | v;
         }
         return n;
+    }
+
+    private static boolean tailOk(String s) {
+        int i = s.lastIndexOf(':');
+        if (i < 0) return true;
+        String tail = s.substring(i + 1);
+        return tail.indexOf('.') < 0 || v4(tail) >= 0;
     }
 
     private static byte[] v6(int[] groups) {
@@ -68,6 +75,7 @@ final class NeverHold {
             long n = v4(s);
             return n < 0 ? null : new Object[] {4, n, null, false};
         }
+        if (!tailOk(s)) return null;
         java.util.regex.Matcher m = MAPPED_RE.matcher(s);
         if (m.matches()) {
             long n = v4(m.group(1));

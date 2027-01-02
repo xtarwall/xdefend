@@ -29,12 +29,25 @@ func neverHoldV4(s string) (uint32, bool) {
 	var n uint32
 	for _, p := range strings.Split(s, ".") {
 		v, err := strconv.Atoi(p)
-		if err != nil || v > 255 {
+		if err != nil || v > 255 || (len(p) > 1 && p[0] == '0') {
 			return 0, false
 		}
 		n = n<<8 | uint32(v)
 	}
 	return n, true
+}
+
+func neverHoldTailOK(s string) bool {
+	i := strings.LastIndexByte(s, ':')
+	if i < 0 {
+		return true
+	}
+	tail := s[i+1:]
+	if !strings.Contains(tail, ".") {
+		return true
+	}
+	_, ok := neverHoldV4(tail)
+	return ok
 }
 
 func neverHoldV6(groups []int) [16]byte {
@@ -70,6 +83,9 @@ func neverHoldAddr(ip string) (fam int, n4 uint32, n6 [16]byte, ok bool) {
 	if !strings.Contains(s, ":") {
 		n, good := neverHoldV4(s)
 		return 4, n, n6, good
+	}
+	if !neverHoldTailOK(s) {
+		return 0, 0, n6, false
 	}
 	if m := mappedRe.FindStringSubmatch(s); m != nil {
 		n, good := neverHoldV4(m[1])
@@ -146,6 +162,8 @@ func parseNeverHold(list []string) []neverHoldRange {
 				if n, good := neverHoldV4(s); good {
 					fam, n4, ok = 4, n, true
 				}
+			} else if !neverHoldTailOK(s) {
+				ok = false
 			} else if m := mappedRe.FindStringSubmatch(s); m != nil {
 				if n, good := neverHoldV4(m[1]); good {
 					fam, n4, mapped, ok = 4, n, true, true

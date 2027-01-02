@@ -101,6 +101,9 @@ final class NeverHold
             $n = self::v4($s);
             return $n < 0 ? null : ['fam' => 4, 'n4' => $n];
         }
+        if (preg_match('/:([0-9]{1,3}(?:\.[0-9]{1,3}){3})$/D', $s, $tail) && self::v4($tail[1]) < 0) {
+            return null;
+        }
         if (preg_match('/^::ffff:([0-9]{1,3}(?:\.[0-9]{1,3}){3})$/D', $s, $m)) {
             $n = self::v4($m[1]);
             return $n < 0 ? null : ['fam' => 4, 'n4' => $n, 'mapped' => true];
@@ -129,8 +132,8 @@ final class NeverHold
             return -1;
         }
         $o = [(int) $m[1], (int) $m[2], (int) $m[3], (int) $m[4]];
-        foreach ($o as $x) {
-            if ($x > 255) {
+        foreach ($o as $i => $x) {
+            if ($x > 255 || (strlen($m[$i + 1]) > 1 && $m[$i + 1][0] === '0')) {
                 return -1;
             }
         }

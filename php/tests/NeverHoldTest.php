@@ -97,3 +97,70 @@ T::test('neverHold: the address is the one the hold already uses, with proxy hop
     T::eq(403, $run($other, '/.env', $spoof), 'spoof match 2');
     T::eq(429, $run($other, '/', $spoof), 'spoof hold');
 });
+
+T::test('neverHold: Globals::guard stops on a wrong entry', static function (): void {
+    Globals::resetForTests();
+    unset($_SERVER[Globals::DECISION_KEY]);
+    $said = null;
+    try {
+        Globals::guard(['mode' => 'block', 'neverHold' => ['not-an-ip']], false);
+    } catch (\InvalidArgumentException $e) {
+        $said = $e->getMessage();
+    }
+    T::ok(is_string($said) && str_contains($said, 'neverHold'), 'Globals::guard said ' . var_export($said, true));
+});
+
+T::test('neverHold: the event mark uses the same address as the hold', static function () use ($neverHoldCases): void {
+    $c = $neverHoldCases();
+    $events = [];
+    $g = XDefend::create(['mode' => 'block', 'hints' => false, 'rateLimit' => $c['rateLimit'], 'neverHold' => ['8.8.8.8'],
+        'onEvent' => static function (array $e) use (&$events): void {
+            $events[] = $e;
+        }]);
+    // proxyHops 0 and no ipOf: the hold uses a public peer, even when info.ip is a forwarded address
+    $info = ['method' => 'GET', 'url' => '/.env', 'headers' => [], 'ip' => '1.1.1.1', 'peer' => '8.8.8.8'];
+    $d = $g->decide($info);
+    T::eq(403, $d['respond']['status'] ?? null, 'match');
+    $ev = null;
+    foreach ($events as $e) {
+        if (($e['type'] ?? null) === 'rule_match') {
+            $ev = $e;
+            break;
+        }
+    }
+    T::ok($ev !== null, 'the match is still reported');
+    T::eq(true, !empty($ev['neverHold']), 'peer is listed, so the mark is on');
+    $d2 = $g->decide(['method' => 'GET', 'url' => '/', 'headers' => [], 'ip' => '1.1.1.1', 'peer' => '8.8.8.8']);
+    T::eq(null, $d2['respond'], 'listed peer is not held');
+
+    $events = [];
+    $other = XDefend::create(['mode' => 'block', 'hints' => false, 'rateLimit' => $c['rateLimit'], 'neverHold' => ['1.1.1.1'],
+        'onEvent' => static function (array $e) use (&$events): void {
+            $events[] = $e;
+        }]);
+    $other->decide($info);
+    $ev = null;
+    foreach ($events as $e) {
+        if (($e['type'] ?? null) === 'rule_match') {
+            $ev = $e;
+            break;
+        }
+    }
+    T::ok($ev !== null, 'the other match is still reported');
+    T::eq(false, !empty($ev['neverHold']), 'forwarded ip is not the hold address, so no mark');
+});
+
+T::test('neverHold: a listed address does not take the shared-state lock on a match', static function () use ($neverHoldCases): void {
+    $c = $neverHoldCases();
+    $dir = sys_get_temp_dir() . '/xdefend-neverhold-' . bin2hex(random_bytes(4));
+    mkdir($dir, 0700);
+    $g = XDefend::create(['mode' => 'block', 'hints' => false, 'rateLimit' => $c['rateLimit'], 'neverHold' => ['8.8.8.8'],
+        'sharedState' => ['backend' => 'file', 'dir' => $dir, 'namespace' => 'nh']]);
+    $g->decide(['method' => 'GET', 'url' => '/.env', 'headers' => [], 'ip' => '8.8.8.8']);
+    $locks = glob($dir . '/*.lock') ?: [];
+    foreach (glob($dir . '/*') ?: [] as $f) {
+        @unlink($f);
+    }
+    @rmdir($dir);
+    T::eq([], $locks, 'no shared-state lock for a neverHold match');
+});

@@ -133,10 +133,19 @@ def _never_hold_v4(s):
     """dotted IPv4 as a 32-bit number, or -1. Octets are 0-255; compared as a number, never as text."""
     if not isinstance(s, str) or not _V4.match(s):
         return -1
-    o = [int(x) for x in s.split(".")]
-    if any(x > 255 for x in o):
+    parts = s.split(".")
+    o = [int(x) for x in parts]
+    if any(x > 255 or (len(p) > 1 and p[0] == "0") for x, p in zip(o, parts)):
         return -1
     return ((o[0] << 24) | (o[1] << 16) | (o[2] << 8) | o[3]) & 0xFFFFFFFF
+
+
+def _never_hold_tail_ok(s):
+    i = s.rfind(":")
+    if i < 0:
+        return True
+    tail = s[i + 1:]
+    return "." not in tail or _never_hold_v4(tail) >= 0
 
 
 def _never_hold_v6(groups):
@@ -160,6 +169,8 @@ def _never_hold_addr(ip):
     if ":" not in s:
         n = _never_hold_v4(s)
         return None if n < 0 else (4, n)
+    if not _never_hold_tail_ok(s):
+        return None
     m = _MAPPED.match(s)
     if m:
         n = _never_hold_v4(m.group(1))
@@ -210,7 +221,7 @@ def parse_never_hold(lst):
                 n = _never_hold_v4(s)
                 if n >= 0:
                     a = (4, n)
-            else:
+            elif _never_hold_tail_ok(s):
                 m = _MAPPED.match(s)
                 if m:
                     n = _never_hold_v4(m.group(1))

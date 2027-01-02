@@ -92,9 +92,17 @@ module XDefend
 
   def self.never_hold_v4(s)
     return -1 unless s.is_a?(String) && V4_RE.match?(s)
-    o = s.split(".").map(&:to_i)
-    return -1 if o.any? { |x| x > 255 }
+    parts = s.split(".")
+    o = parts.map(&:to_i)
+    return -1 if o.each_with_index.any? { |x, i| x > 255 || (parts[i].length > 1 && parts[i][0] == "0") }
     ((o[0] << 24) | (o[1] << 16) | (o[2] << 8) | o[3]) & 0xFFFFFFFF
+  end
+
+  def self.never_hold_tail_ok(s)
+    i = s.rindex(":")
+    return true if i.nil?
+    tail = s[(i + 1)..]
+    !tail.include?(".") || never_hold_v4(tail) >= 0
   end
 
   def self.never_hold_v6(groups)
@@ -116,6 +124,7 @@ module XDefend
       n = never_hold_v4(s)
       return n < 0 ? nil : [:v4, n]
     end
+    return nil unless never_hold_tail_ok(s)
     m = MAPPED_RE.match(s)
     if m
       n = never_hold_v4(m[1])
@@ -162,22 +171,24 @@ module XDefend
           n = never_hold_v4(s)
           a = [:v4, n] if n >= 0
         else
-          m = MAPPED_RE.match(s)
-          if m
-            n = never_hold_v4(m[1])
-            if n >= 0
-              a = [:v4, n]
-              mapped = true
-            end
-          else
-            g = Rules.parse_v6(s)
-            if g
-              v4 = never_hold_mapped_v4(g)
-              if v4 >= 0
-                a = [:v4, v4]
+          if never_hold_tail_ok(s)
+            m = MAPPED_RE.match(s)
+            if m
+              n = never_hold_v4(m[1])
+              if n >= 0
+                a = [:v4, n]
                 mapped = true
-              else
-                a = [:v6, never_hold_v6(g)]
+              end
+            else
+              g = Rules.parse_v6(s)
+              if g
+                v4 = never_hold_mapped_v4(g)
+                if v4 >= 0
+                  a = [:v4, v4]
+                  mapped = true
+                else
+                  a = [:v6, never_hold_v6(g)]
+                end
               end
             end
           end
