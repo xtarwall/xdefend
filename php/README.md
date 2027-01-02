@@ -88,7 +88,7 @@ XDefend\Symfony\RequestSubscriber: ~   # autoconfigure tags it kernel.event_subs
 returns `['respond' => null | ['status', 'text', 'headers'?], 'rule' => null | id]`.
 
 Options (as in JS, camelCase): `mode`, `allowBlock`, `disable`, `decoys` (a `DecoyGuard` or its options array), `blockSeconds`, `rateLimit`
-(`['matches', 'perSeconds', 'holdSeconds']` or `false`), `neverHold` (IPv4 and IPv6 addresses and CIDR ranges, at most 256, that
+(`['matches', 'perSeconds', 'holdSeconds']` or `false`), `neverHold` (IPv4 and IPv6 addresses and CIDR ranges, at most 256, IPv4 not wider than /8, IPv6 not wider than /32, that
 are never given the 429 hold: every request is still looked at, and a match is still refused in block mode and still reported.
 Matches of a listed address are reported, they do not count toward a hold and are not in the source counters),
 `inspectBody`, `maxBody`, `maxRead` (102,400), `maxUpload`

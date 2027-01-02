@@ -25,7 +25,7 @@ decision = guard.decide({"method": "GET", "url": "/.env?x=1", "headers": {}, "ip
 In observe mode (the default) a matching request goes through and is only recorded; the one exception is a decoy
 route, which the guard still answers `404` itself.
 
-`never_hold` lists IPv4 and IPv6 addresses and CIDR ranges (at most 256) that are never given the 429 hold. It only
+`never_hold` lists IPv4 and IPv6 addresses and CIDR ranges (at most 256, IPv4 not wider than /8, IPv6 not wider than /32) that are never given the 429 hold. It only
 takes away the hold of the whole source: every request is still looked at, and a request that matches a rule is still
 refused in block mode and still reported. Matches of a listed address are reported, they do not count toward a hold
 and are not in the source counters. A wrong entry stops the app at start.

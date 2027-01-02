@@ -403,7 +403,7 @@ module XDefend
     attr_reader :proxy_hops, :max_read, :max_upload, :rules
 
     def initialize(**given)
-      if given.key?(:never_hold) && given.key?(:neverHold)
+      if given.keys.count { |k| %w[never_hold neverHold].include?(k.to_s) } > 1
         raise ArgumentError, "xdefend: never_hold and neverHold were both given; use one name"
       end
       o = {}

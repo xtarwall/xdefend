@@ -87,5 +87,9 @@ class TestNeverHold < Minitest::Test
     err = assert_raises(ArgumentError) { XDefend.create(never_hold: ["203.0.113.10"], neverHold: ["203.0.113.10"]) }
     assert_match(/never_hold/, err.message)
     assert_match(/neverHold/, err.message)
+    # with text keys too: the last one would have won in silence and the list would be gone
+    [{ "never_hold" => ["203.0.113.10"], "neverHold" => [] }, { "never_hold" => ["203.0.113.10"], never_hold: [] }, { neverHold: [], "never_hold" => ["203.0.113.10"] }].each do |twice|
+      assert_raises(ArgumentError) { XDefend.create(**twice) }
+    end
   end
 end

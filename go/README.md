@@ -8,7 +8,7 @@ leaves it.
 - **observe** (the zero `Options`): a match lets the request through and is reported to `OnEvent` (a decoy route still
   answers 404).
 - **block**: a match is answered 403; a decoy toucher gets 403 on its next requests for `BlockSeconds` (default 600).
-- **NeverHold**: IPv4 and IPv6 addresses and CIDR ranges (at most 256) that are never given the 429 hold. It only takes
+- **NeverHold**: IPv4 and IPv6 addresses and CIDR ranges (at most 256, IPv4 not wider than /8, IPv6 not wider than /32) that are never given the 429 hold. It only takes
   away the hold of the whole source: every request is still looked at, and a request that matches a rule is still
   refused in block mode and still reported. Matches of a listed address are reported, they do not count toward a hold
   and are not in the source counters. A wrong entry stops the app at start.

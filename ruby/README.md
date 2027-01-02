@@ -69,7 +69,7 @@ guard.decide({ "method" => "GET", "url" => "/item?id=1' OR 1=1--", "headers" => 
 Options (snake_case; the JavaScript camelCase names are accepted too): `mode` (`:observe` / `:block`), `allow_block`,
 `disable` (rule ids), `decoys` (`XDefend.decoys(routes:, canaries:, records:)`), `block_seconds`, `rate_limit`
 (`{matches:, per_seconds:, hold_seconds:}` or `false`), `never_hold` (IPv4 and IPv6 addresses and CIDR ranges, at most
-256, that are never given the 429 hold: every request is still looked at, and a match is still refused in block mode
+256, IPv4 not wider than /8, IPv6 not wider than /32, that are never given the 429 hold: every request is still looked at, and a match is still refused in block mode
 and still reported. Matches of a listed address are reported, they do not count toward a hold and are not in the
 source counters), `inspect_body`, `max_body`, `max_read` (102,400),
 `max_upload` (25 MiB), `proxy_hops`, `ip_of` (a callable given the Rack env), `max_sources`, `hints`, `now`, `on_error`.

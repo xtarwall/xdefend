@@ -75,7 +75,7 @@ adds the guard where it is called: call it before `UseRouting` and `UseAuthentic
 `Mode`, `AllowBlock`, `Disable`, `Decoys` (`DecoyGuard.Builder()`), `BlockSeconds`, `RateLimit` / `RateLimitOff`,
 `NeverHold`, `InspectBody`, `MaxBody`, `MaxRead`, `MaxUpload`, `BodyReadSeconds`, `ProxyHops` (X-Forwarded-For read from the right, only
 for proxies you run), `IpOf`, `MaxSources`, `Hints`, `OnInternalError`, `OnError`.
-`NeverHold` lists IPv4 and IPv6 addresses and CIDR ranges (at most 256) that are never given the 429 hold. It only
+`NeverHold` lists IPv4 and IPv6 addresses and CIDR ranges (at most 256, IPv4 not wider than /8, IPv6 not wider than /32) that are never given the 429 hold. It only
 takes away the hold of the whole source: every request is still looked at, and a request that matches a rule is still
 refused in block mode and still reported. Matches of a listed address are reported, they do not count toward a hold
 and are not in the source counters. A wrong entry stops the app at start. Behind a reverse proxy, set `ProxyHops` (or `IpOf`):

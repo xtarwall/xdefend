@@ -175,7 +175,7 @@ response tripwire runs only in the Servlet filter.
 Options mirror the JavaScript ones (`mode`, `allowBlock`, `disable`, `decoys` (`DecoyGuard.builder().route(id, path)
 .canary(id, sha256).record(id, ref).build()`), `blockSeconds`, `rateLimit`, `neverHold`, `inspectBody`, `maxBody`, `maxRead`,
 `maxUpload`, `proxyHops`, `ipOf`, `maxSources`, `hints`, `now`, `onError`, `onEvent`, `responseTripwire`).
-`neverHold` lists IPv4 and IPv6 addresses and CIDR ranges (at most 256) that are never given the 429 hold. It only
+`neverHold` lists IPv4 and IPv6 addresses and CIDR ranges (at most 256, IPv4 not wider than /8, IPv6 not wider than /32) that are never given the 429 hold. It only
 takes away the hold of the whole source: every request is still looked at, and a request that matches a rule is still
 refused in block mode and still reported. Matches of a listed address are reported, they do not count toward a hold
 and are not in the source counters. A wrong entry stops the app at start. A
