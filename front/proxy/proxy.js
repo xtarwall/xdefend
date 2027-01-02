@@ -184,6 +184,18 @@ export function createProxy(opts = {}) {
     res.end(r.text);
   }
 
+  /** one bounded tarpit delay on a decoy-route 404 or blocked-source 403; a client hang-up frees its slot at once and
+   *  an error fails open on the delay only (never weakening the refusal). Returns false when the client already left. */
+  async function tarpitWait(ip, peer, gone, resume = false) {
+    if (typeof guard.tarpit !== "function") return !gone();
+    const ac = typeof AbortController === "function" ? new AbortController() : null;
+    const stop = () => { try { ac?.abort(); } catch { /* ignore */ } };
+    peer.once("close", stop);
+    if (resume) { peer.once("end", stop); peer.resume?.(); }
+    try { await guard.tarpit(ac?.signal, ip); } catch (e) { onError(e); } finally { peer.off("close", stop); if (resume) peer.off("end", stop); }
+    return !gone();
+  }
+
   /** AGENT HONEYTOKENS, shared by onRequest and onUpgrade, run before anything is forwarded: a minted fake AI-model key
    *  in a header or the target is found, fingerprinted and logged as one decoy_hit line; the caller answers it as the
    *  vendor answers a bad key. Returns the hit or null (feature off, no key, or an error: fails open). */
@@ -229,9 +241,14 @@ export function createProxy(opts = {}) {
       }
       const d = await decideViews(guard, info, views, { inspectBody: info.body !== undefined, maxBody: MAX_BODY });
       logDecision(log, d, info);
+      if (Array.isArray(d?.tasks) && d.tasks.length) Promise.allSettled(d.tasks).catch(() => {});
       // an unread body is never forwarded: close the connection after the answer rather than read it
       const bodyLeft = peek ? !peek.ended : Number(req.headers["content-length"] || 0) > 0 || !!req.headers["transfer-encoding"];
-      if (d.respond) { answer(res, d.respond, bodyLeft ? { connection: "close" } : {}); return; }
+      if (d.respond) {
+        if (d.tarpit && !(await tarpitWait(ip, res, () => res.writableEnded || res.destroyed))) return;
+        answer(res, d.respond, bodyLeft ? { connection: "close" } : {});
+        return;
+      }
       const tripBlock = !!tripHold && isBlocking(guard);   // the tripwire's mode for this request, read once
       if (tripBlock) tripMw({ method: req.method, url: target, originalUrl: target, headers: req.headers, ip, socket: req.socket }, res, () => forward(req, res, ip, peek, true));
       else forward(req, res, ip, peek, false);
@@ -436,7 +453,7 @@ export function createProxy(opts = {}) {
     try {
       const refs = (Array.isArray(v) ? v : [v]).flatMap((x) => String(x).split(",")).map((x) => x.trim()).filter(Boolean).slice(0, 16);
       for (const ref of refs) {
-        const r = guard.honeyRead(ref, null, { ip });
+        const r = guard.honeyRead(ref, req, { ip });
         if (!r) continue;
         if (Array.isArray(r.tasks) && r.tasks.length) Promise.allSettled(r.tasks).catch(() => {});
         if (log) { try { log({ t: new Date().toISOString(), xdefend: isBlocking(guard) ? "blocked" : "observed", rule: "front.honey-record", status: null, method: String(req.method || "GET").slice(0, 16), path: logPath(req.url), ip: ip ?? null, decoyId: r.decoyId }); } catch { /* fail open */ } }
@@ -459,7 +476,12 @@ export function createProxy(opts = {}) {
       const info = { method: req.method, url: target, headers: req.headers, ip };
       const d = await guard.decide(info, { inspectBody: false, maxBody: MAX_BODY });
       logDecision(log, d, info);
-      if (d.respond) { rawAnswer(socket, d.respond); return; }
+      if (Array.isArray(d?.tasks) && d.tasks.length) Promise.allSettled(d.tasks).catch(() => {});
+      if (d.respond) {
+        if (d.tarpit && !(await tarpitWait(ip, socket, () => socket.destroyed || !socket.writable || socket.readableEnded, true))) { socket.destroy(); return; }
+        rawAnswer(socket, d.respond);
+        return;
+      }
       const headers = upstreamHeaders(req, ip);
       headers.connection = "Upgrade";
       headers.upgrade = "websocket";
