@@ -137,11 +137,20 @@ internal static class NeverHold
         if (list is string) { Fail("NeverHold must be an array of IPv4 or IPv6 addresses or CIDR ranges"); return null; }
         if (list is Array arr)
         {
+            if (arr.Rank != 1) Fail("NeverHold must be an array of IPv4 or IPv6 addresses or CIDR ranges");
+            Type et = arr.GetType().GetElementType();
+            if (et != typeof(string) && et != typeof(object)) Fail("NeverHold must be an array of IPv4 or IPv6 addresses or CIDR ranges");
             if (arr.Length > MAX) Fail("NeverHold takes at most " + MAX + " entries");
             return arr;
         }
         if (list is IList il && !(list is IDictionary))
         {
+            Type t = list.GetType();
+            if (t.IsGenericType && t.GetGenericTypeDefinition() == typeof(List<>))
+            {
+                Type et = t.GetGenericArguments()[0];
+                if (et != typeof(string) && et != typeof(object)) Fail("NeverHold must be an array of IPv4 or IPv6 addresses or CIDR ranges");
+            }
             if (il.Count > MAX) Fail("NeverHold takes at most " + MAX + " entries");
             return il;
         }

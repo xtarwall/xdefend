@@ -10,7 +10,8 @@ leaves it.
 - **block**: a match is answered 403; a decoy toucher gets 403 on its next requests for `BlockSeconds` (default 600).
 - **NeverHold**: IPv4 and IPv6 addresses and CIDR ranges (at most 256) that are never given the 429 hold. It only takes
   away the hold of the whole source: every request is still looked at, and a request that matches a rule is still
-  refused in block mode and still reported. A wrong entry stops the app at start.
+  refused in block mode and still reported. Matches of a listed address are reported, they do not count toward a hold
+  and are not in the source counters. A wrong entry stops the app at start.
 
 ## Install
 

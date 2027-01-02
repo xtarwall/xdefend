@@ -6,7 +6,8 @@ clients; `#![forbid(unsafe_code)]`). Observe mode (the default) records a match 
 mode answers 403, a source that keeps matching gets 429 for a while, and a source that touched one of your decoys gets
 403 for `block_seconds`. `never_hold` lists IPv4 and IPv6 addresses and CIDR ranges (at most 256) that are never given
 that 429 hold. It only takes away the hold of the whole source: every request is still looked at, and a request that
-matches a rule is still refused in block mode and still reported. A wrong entry stops the app at start. Any error
+matches a rule is still refused in block mode and still reported. Matches of a listed address are reported, they do
+not count toward a hold and are not in the source counters. A wrong entry stops the app at start. Any error
 inside the guard lets the request through (`on_error` is told) unless you choose otherwise: see "When the guard itself
 fails".
 

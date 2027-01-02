@@ -4,7 +4,8 @@
 
 - New option `neverHold` (`never_hold`, `NeverHold`): IPv4 and IPv6 addresses and CIDR ranges, at most 256, that are
   never given the 429 hold. Every request is still looked at, and a match is still refused in block mode and still
-  reported, with a mark that the source was not held. A wrong entry stops the app at start.
+  reported, with a mark that the source was not held. Matches of a listed address are reported, they do not count
+  toward a hold and are not in the source counters. A wrong entry stops the app at start.
 
 ## 0.1.16 (2 January 2027)
 

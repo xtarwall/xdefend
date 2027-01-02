@@ -9,7 +9,9 @@ class TestNeverHold < Minitest::Test
   def test_sequences
     C["sequences"].each do |s|
       t = 0
-      g = XDefend.create(mode: "block", hints: false, rate_limit: C["rateLimit"], never_hold: s["neverHold"], now: -> { t })
+      opts = { mode: "block", hints: false, rate_limit: C["rateLimit"], never_hold: s["neverHold"], now: -> { t } }
+      opts[:max_sources] = s["maxSources"] if s["maxSources"]
+      g = XDefend.create(**opts)
       s["steps"].each_with_index do |st, i|
         t = st["at"]
         d = g.decide(st["request"])
@@ -28,6 +30,9 @@ class TestNeverHold < Minitest::Test
           src = g.sources
           assert_equal want["counting"], src["counting"], "#{s['id']} step #{i} counting"
           assert_equal want["held"], src["held"], "#{s['id']} step #{i} held"
+        end
+        if st["expect"].key?("isHeld")
+          assert_equal st["expect"]["isHeld"], g.held?(st["request"]["ip"]), "#{s['id']} step #{i} isHeld"
         end
       end
     end

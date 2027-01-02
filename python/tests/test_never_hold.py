@@ -15,7 +15,10 @@ C = json.load(open(PATH, encoding="utf-8")) if os.path.exists(PATH) else {"seque
 @pytest.mark.parametrize("seq", C["sequences"], ids=lambda s: s["id"])
 def test_sequence(seq):
     t = {"now": 0}
-    g = create_guard(mode="block", hints=False, rate_limit=C["rateLimit"], never_hold=seq["neverHold"], now=lambda: t["now"])
+    kw = dict(mode="block", hints=False, rate_limit=C["rateLimit"], never_hold=seq["neverHold"], now=lambda: t["now"])
+    if seq.get("maxSources"):
+        kw["max_sources"] = seq["maxSources"]
+    g = create_guard(**kw)
     for i, st in enumerate(seq["steps"]):
         t["now"] = st["at"]
         d = g.decide(dict(st["request"]))
@@ -26,6 +29,8 @@ def test_sequence(seq):
             src = g.sources()
             assert src["counting"] == want["counting"], "%s step %d counting" % (seq["id"], i)
             assert src["held"] == want["held"], "%s step %d held" % (seq["id"], i)
+        if "isHeld" in st["expect"]:
+            assert g.is_held(st["request"]["ip"]) is st["expect"]["isHeld"], "%s step %d isHeld" % (seq["id"], i)
 
 
 @pytest.mark.parametrize("rep", C["reports"], ids=lambda r: r["id"])

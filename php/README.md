@@ -89,7 +89,8 @@ returns `['respond' => null | ['status', 'text', 'headers'?], 'rule' => null | i
 
 Options (as in JS, camelCase): `mode`, `allowBlock`, `disable`, `decoys` (a `DecoyGuard` or its options array), `blockSeconds`, `rateLimit`
 (`['matches', 'perSeconds', 'holdSeconds']` or `false`), `neverHold` (IPv4 and IPv6 addresses and CIDR ranges, at most 256, that
-are never given the 429 hold: every request is still looked at, and a match is still refused in block mode and still reported),
+are never given the 429 hold: every request is still looked at, and a match is still refused in block mode and still reported.
+Matches of a listed address are reported, they do not count toward a hold and are not in the source counters),
 `inspectBody`, `maxBody`, `maxRead` (102,400), `maxUpload`
 (25 MB), `ipOf`, `proxyHops`, `maxSources`, `hints`, `now`, `onInternalError`, `onError`, `onEvent`, `responseTripwire`, `denyList` +
 `identityOf`, `strictUploads`, and PHP's own `sharedState` (below).

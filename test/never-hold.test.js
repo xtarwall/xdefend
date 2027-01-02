@@ -9,7 +9,9 @@ const C = JSON.parse(readFileSync(new URL("../conformance/never-hold-cases.json"
 
 for (const s of C.sequences) test(`neverHold: ${s.id}`, async () => {
   let t = 0;
-  const g = createLiveGuard({ mode: "block", hints: false, rateLimit: C.rateLimit, neverHold: s.neverHold, now: () => t });
+  const opts = { mode: "block", hints: false, rateLimit: C.rateLimit, neverHold: s.neverHold, now: () => t };
+  if (s.maxSources) opts.maxSources = s.maxSources;
+  const g = createLiveGuard(opts);
   for (const [i, st] of s.steps.entries()) {
     t = st.at;
     const d = await g.decide({ ...st.request });
@@ -20,6 +22,7 @@ for (const s of C.sequences) test(`neverHold: ${s.id}`, async () => {
       assert.equal(src.counting, st.expect.sources.counting, `${s.id} step ${i} counting`);
       assert.equal(src.held, st.expect.sources.held, `${s.id} step ${i} held`);
     }
+    if ("isHeld" in st.expect) assert.equal(g.isHeld(st.request.ip), st.expect.isHeld, `${s.id} step ${i} isHeld`);
   }
 });
 

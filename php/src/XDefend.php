@@ -620,25 +620,6 @@ final class XDefend
         return $k ? $k[0] : null;
     }
 
-    /** listed IPv6 keeps its count apart from the shared /64 key; hashed when a shared store is on */
-    private function countKey($ip, array $keys, bool $listed): string
-    {
-        $plain = self::sourceKeys($ip);
-        if (!$listed || $plain === null || substr($plain[0], -3) !== '/64') {
-            return $keys[0];
-        }
-        $ck = 'nh:' . Js::lower((string) $ip);
-        if ($this->store === null) {
-            return $ck;
-        }
-        try {
-            return $this->store->hashKey($ck);
-        } catch (\Throwable $e) {
-            $this->storeFailed($e);
-            return $ck;
-        }
-    }
-
     private function storeFailed(\Throwable $e): void
     {
         $this->storeError($e);
@@ -1521,6 +1502,9 @@ final class XDefend
 
     public function isHeld($ip): bool
     {
+        if ($this->neverHold !== null && NeverHold::contains($this->neverHold, $ip)) {
+            return false;
+        }
         $k = $this->srcKey($ip);
         return $k !== null && isset($this->holds[$k]) && $this->holds[$k] > $this->now();
     }
@@ -1574,9 +1558,11 @@ final class XDefend
         if (!$rl || !$keys) {
             return false;
         }
-        $listed = $this->neverHold !== null && NeverHold::contains($this->neverHold, $ip);
+        if ($this->neverHold !== null && NeverHold::contains($this->neverHold, $ip)) {
+            return false; // still reported; never counted toward a hold
+        }
         $t = $this->now();
-        $k = $this->countKey($ip, $keys, $listed);
+        $k = $keys[0];
         $this->purgeHolds($t);
         if (isset($this->holds[$k])) {
             if ($this->holds[$k] > $t) {
@@ -1669,7 +1655,7 @@ final class XDefend
         $w[2]++;
         $this->counts[$k] = $w;
         $inside = min(1, max(0, 1 - ($t - $w[0]) / $rl['perMs']));
-        if (!$listed && $w[1] * $inside + $w[2] >= $rl['matches']) {
+        if ($w[1] * $inside + $w[2] >= $rl['matches']) {
             if ($this->store !== null && !$this->holdRoom($keys, $t)) {
                 // the new hold is not carried over (FIX-LIST item 22) and the source KEEPS its own repeat-match window
                 // (FIX-LIST item 27: no uncount, no record- or network-wide bucket): limitedFor() answers 429 to this
@@ -2973,7 +2959,9 @@ final class XDefend
             }
             try {
                 if ($this->rl !== null) { // rate limit off: a match changes no table, so no store write
-                    $this->persist(fn () => $this->noteMatch($ip), $info, $ip);
+                    if ($this->neverHold === null || !NeverHold::contains($this->neverHold, $ip)) {
+                        $this->persist(fn () => $this->noteMatch($ip), $info, $ip);
+                    }
                 }
             } catch (\Throwable $e) {
                 $this->onError($e);

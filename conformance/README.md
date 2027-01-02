@@ -30,10 +30,10 @@ Ports: Python in `python/` runs the whole file in `python/tests/test_conformance
 
 Written by hand, run by every port. Each sequence is one block-mode guard with the shared `rateLimit` and the case's
 `neverHold` list. A match is still 403. After enough matches a listed source is not held. A source not on the list is
-still held. A match from a listed address is counted in `sources.counting` and is never promoted to a hold. A listed
-IPv6 address keeps its count apart from other addresses of the same `/64` that are not listed. `expect.sources`, when
-present, is `counting` and `held` after that step. `reports` checks that a match from a listed address is still
-reported, with `neverHold` true. `refused` lists values that must stop the guard at start.
+still held. Matches of a listed address are reported, they do not count toward a hold and are not in the source
+counters. `expect.sources`, when present, is `counting` and `held` after that step. `expect.isHeld`, when present, is
+whether the request address is held. `maxSources`, when present, is the hold table size. `reports` checks that a match
+from a listed address is still reported, with `neverHold` true. `refused` lists values that must stop the guard at start.
 
 # conformance/internal-error-cases.json: a request the guard ITSELF fails on
 

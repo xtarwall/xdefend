@@ -28,20 +28,26 @@ class NeverHoldTest {
         for (Object x : ConformanceTest.l(c.get("sequences"))) {
             Js.JsObject s = ConformanceTest.o(x);
             double[] now = {0};
-            XDefend g = XDefend.create(rate(c).neverHold(s.get("neverHold")).now(() -> now[0]));
+            Options o = rate(c).neverHold(s.get("neverHold")).now(() -> now[0]);
+            if (s.get("maxSources") != null) o.maxSources(Spec.num(s.get("maxSources")));
+            XDefend g = XDefend.create(o);
             List<Object> steps = ConformanceTest.l(s.get("steps"));
             for (int i = 0; i < steps.size(); i++) {
                 Js.JsObject st = ConformanceTest.o(steps.get(i));
                 now[0] = Spec.num(st.get("at"));
-                Decision d = g.decide(ConformanceTest.info(ConformanceTest.o(st.get("request"))));
-                assertTrue(ConformanceTest.same(d, ConformanceTest.o(st.get("expect"))),
+                Js.JsObject req = ConformanceTest.o(st.get("request"));
+                Decision d = g.decide(ConformanceTest.info(req));
+                Js.JsObject want = ConformanceTest.o(st.get("expect"));
+                assertTrue(ConformanceTest.same(d, want),
                         s.get("id") + " step " + i + ": got " + ConformanceTest.show(d) + " want " + Js.jsonStringify(st.get("expect")));
-                Object srcWant = ConformanceTest.o(st.get("expect")).get("sources");
-                if (srcWant != null) {
-                    Js.JsObject want = ConformanceTest.o(srcWant);
+                if (want.get("sources") != null) {
+                    Js.JsObject srcWant = ConformanceTest.o(want.get("sources"));
                     java.util.Map<String, Number> src = g.sources();
-                    assertEquals(Spec.num(want.get("counting")), src.get("counting").intValue(), s.get("id") + " step " + i + " counting");
-                    assertEquals(Spec.num(want.get("held")), src.get("held").intValue(), s.get("id") + " step " + i + " held");
+                    assertEquals(Spec.num(srcWant.get("counting")), src.get("counting").intValue(), s.get("id") + " step " + i + " counting");
+                    assertEquals(Spec.num(srcWant.get("held")), src.get("held").intValue(), s.get("id") + " step " + i + " held");
+                }
+                if (want.get("isHeld") != null) {
+                    assertEquals(Boolean.TRUE.equals(want.get("isHeld")), g.isHeld((String) req.get("ip")), s.get("id") + " step " + i + " isHeld");
                 }
             }
         }

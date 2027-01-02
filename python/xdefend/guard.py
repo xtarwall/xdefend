@@ -1355,6 +1355,8 @@ class Guard(object):
         return True
 
     def is_held(self, ip):
+        if self._never_hold and in_never_hold(self._never_hold, ip):
+            return False
         k = source_key(ip)
         with self._lock:
             h = self._holds.get(k) if k else None
@@ -1393,9 +1395,9 @@ class Guard(object):
         rl = self._rl
         if not rl or not keys:
             return
-        listed = bool(self._never_hold and in_never_hold(self._never_hold, ip))
-        t = self._now()
-        k = ("nh:" + ip.lower()) if listed and keys[0].endswith("/64") else keys[0]
+        if self._never_hold and in_never_hold(self._never_hold, ip):
+            return  # still reported; never counted toward a hold
+        t, k = self._now(), keys[0]
         self._purge_holds(t)
         h = self._holds.get(k)
         if h is not None:
@@ -1432,7 +1434,7 @@ class Guard(object):
             w[1], w[2], w[0] = w[2], 0, w[0] + rl["per_ms"]
         w[2] += 1
         inside = min(1, max(0, 1 - (t - w[0]) / rl["per_ms"]))
-        if not listed and w[1] * inside + w[2] >= rl["matches"]:
+        if w[1] * inside + w[2] >= rl["matches"]:
             self._uncount(k)
             self._holds.pop(k, None)
             self._holds[k] = t + rl["hold_ms"]

@@ -76,17 +76,23 @@ fn sequences() {
             hints: false,
             rate_limit: rl(&f),
             never_hold: strings(sq.get("neverHold").unwrap()),
+            max_sources: sq.get("maxSources").and_then(|x| x.as_f64()).unwrap_or(0.0) as usize,
             now: Some(Arc::new(move || *clock.lock().unwrap())),
             ..Default::default()
         });
         for (i, st) in arr(sq, "steps").iter().enumerate() {
             *now.lock().unwrap() = st.get("at").and_then(|x| x.as_f64()).unwrap_or(0.0);
-            let d = g.decide(&info(st.get("request").expect("request")));
-            assert!(same(&d, st.get("expect").expect("expect")), "{} step {i}: got {d:?} want {:?}", s(sq, "id"), st.get("expect"));
-            if let Some(want) = st.get("expect").and_then(|e| e.get("sources")) {
+            let req = st.get("request").expect("request");
+            let d = g.decide(&info(req));
+            let want = st.get("expect").expect("expect");
+            assert!(same(&d, want), "{} step {i}: got {d:?} want {:?}", s(sq, "id"), want);
+            if let Some(src_want) = want.get("sources") {
                 let src = g.sources();
-                assert_eq!(src.counting as f64, want.get("counting").and_then(|x| x.as_f64()).unwrap_or(-1.0), "{} step {i} counting", s(sq, "id"));
-                assert_eq!(src.held as f64, want.get("held").and_then(|x| x.as_f64()).unwrap_or(-1.0), "{} step {i} held", s(sq, "id"));
+                assert_eq!(src.counting as f64, src_want.get("counting").and_then(|x| x.as_f64()).unwrap_or(-1.0), "{} step {i} counting", s(sq, "id"));
+                assert_eq!(src.held as f64, src_want.get("held").and_then(|x| x.as_f64()).unwrap_or(-1.0), "{} step {i} held", s(sq, "id"));
+            }
+            if let Some(JsValue::Bool(want_held)) = want.get("isHeld") {
+                assert_eq!(g.is_held(s(req, "ip")), *want_held, "{} step {i} isHeld", s(sq, "id"));
             }
         }
     }

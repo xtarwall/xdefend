@@ -733,6 +733,7 @@ public final class XDefend {
 
     /** Whether ip's source is held by the rate limit (answered 429). */
     public synchronized boolean isHeld(String ip) {
+        if (NeverHold.contains(neverHold, ip)) return false;
         String k = sourceKey(ip);
         if (k.isEmpty()) return false;
         Double h = holds.get(k);
@@ -783,9 +784,9 @@ public final class XDefend {
     private void noteMatch(String ip) {
         List<String> keys = sourceKeys(ip);
         if (!rlOn || keys == null) return;
-        boolean listed = NeverHold.contains(neverHold, ip);
+        if (NeverHold.contains(neverHold, ip)) return; // still reported; never counted toward a hold
         double t = now();
-        String k = listed && keys.get(0).endsWith("/64") ? "nh:" + ip.toLowerCase(java.util.Locale.ROOT) : keys.get(0);
+        String k = keys.get(0);
         purgeHolds(t);
         Double h = holds.get(k);
         if (h != null) {
@@ -832,7 +833,7 @@ public final class XDefend {
         }
         w.cur++;
         double inside = Math.min(1, Math.max(0, 1 - (t - w.ws) / rlPerMs));
-        if (!listed && w.prev * inside + w.cur >= rlMatches) {
+        if (w.prev * inside + w.cur >= rlMatches) {
             uncount(k);
             holds.remove(k);
             holds.put(k, t + rlHoldMs);

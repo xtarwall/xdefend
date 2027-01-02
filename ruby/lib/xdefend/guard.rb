@@ -628,6 +628,7 @@ module XDefend
     end
 
     def held?(ip)
+      return false if @never_hold && XDefend.in_never_hold(@never_hold, ip)
       k = XDefend.source_key(ip)
       @lock.synchronize do
         h = k ? @holds[k] : nil
@@ -1290,9 +1291,9 @@ module XDefend
       keys = XDefend.source_keys(ip)
       rl = @rl
       return if !rl || !keys
-      listed = @never_hold && XDefend.in_never_hold(@never_hold, ip)
+      return if @never_hold && XDefend.in_never_hold(@never_hold, ip) # still reported; never counted toward a hold
       t = now
-      k = listed && keys[0].end_with?("/64") ? "nh:#{ip.downcase}" : keys[0]
+      k = keys[0]
       purge_holds(t)
       h = @holds[k]
       unless h.nil?
@@ -1337,7 +1338,7 @@ module XDefend
       end
       w[2] += 1
       inside = [1, [0, 1 - (t - w[0]) / rl[:per_ms].to_f].max].min
-      return unless !listed && w[1] * inside + w[2] >= rl[:matches]
+      return unless w[1] * inside + w[2] >= rl[:matches]
       uncount(k)
       @holds.delete(k)
       @holds[k] = t + rl[:hold_ms]

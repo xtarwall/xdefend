@@ -220,7 +220,8 @@ output encoding for HTML, and a JWT library that refuses `alg: none`.
   never locks a source out. `rateLimit: false` turns this off.
 - **Never hold these addresses.** `neverHold` lists single IPv4 and IPv6 addresses and CIDR ranges (at most 256) that
   are never given that 429 hold. `neverHold` only takes away the hold of the whole source: every request is still
-  looked at, and a request that matches a rule is still refused in block mode and still reported.
+  looked at, and a request that matches a rule is still refused in block mode and still reported. Matches of a listed
+  address are reported, they do not count toward a hold and are not in the source counters.
 - **Blocked sources (block mode only).** A source that touched one of your decoys, or that a console lists in its
   signed pull, gets `403` for `blockSeconds` (default 600).
 - `allowBlock: false` means this guard never blocks, whatever any console says.
@@ -1385,7 +1386,7 @@ minute caps, a running limit per hook and one tarpit wait per source; the notes 
 | `allowBlock` | `true` | `false` = never block, whatever the console says |
 | `disable` | `[]` | rule ids to leave out (for example `["money.negative-amount"]` if your API takes signed adjustments) |
 | `rateLimit` | `{ matches: 10, perSeconds: 60, holdSeconds: 60 }` | `false` turns the 429 hold off |
-| `neverHold` | none | addresses and CIDR ranges (at most 256) that are never given the 429 hold. A wrong entry stops the app at start |
+| `neverHold` | none | addresses and CIDR ranges (at most 256) that are never given the 429 hold. Matches of a listed address are reported, they do not count toward a hold and are not in the source counters. A wrong entry stops the app at start |
 | `blockSeconds` | `600` | how long a decoy toucher or a pulled source is blocked |
 | `inspectBody` / `workerInspectBody` | `true` / `false` | check the parsed body (Node) / a JSON body up to 16 KB (Worker) |
 | `maxBody` | `16384` | body characters read |

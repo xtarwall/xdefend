@@ -1079,6 +1079,9 @@ impl XDefend {
 
     /// Whether ip's source is held by the rate limit (answered 429).
     pub fn is_held(&self, ip: &str) -> bool {
+        if never_hold::contains(&self.never_hold, ip) {
+            return false;
+        }
         let mut st = self.lock();
         let k = source_key(ip);
         if k.is_empty() {
@@ -1130,15 +1133,11 @@ impl XDefend {
             Some(k) if self.rl_on => k,
             _ => return,
         };
-        let listed = never_hold::contains(&self.never_hold, ip);
+        if never_hold::contains(&self.never_hold, ip) {
+            return; // still reported; never counted toward a hold
+        }
         let t = self.now(st);
-        let listed_key;
-        let k = if listed && keys[0].ends_with("/64") {
-            listed_key = format!("nh:{}", ip.to_lowercase());
-            listed_key.as_str()
-        } else {
-            keys[0].as_str()
-        };
+        let k = keys[0].as_str();
         Self::purge_holds(st, t);
         if let Some(&h) = st.holds.get(k) {
             if h > t {
@@ -1197,7 +1196,7 @@ impl XDefend {
             }
             None => false,
         };
-        if hit && !listed {
+        if hit {
             Self::uncount(st, k);
             st.holds.del(k);
             st.holds.set(k, t + self.rl_hold_ms);

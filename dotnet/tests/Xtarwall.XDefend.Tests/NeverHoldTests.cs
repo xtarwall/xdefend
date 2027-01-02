@@ -25,16 +25,20 @@ public class NeverHoldTests
         {
             var s = ConformanceTests.O(x);
             double now = 0;
-            XDefend g = XDefend.Create(Rate(c).NeverHold(s.get("neverHold")).Now(() => now));
+            Options o = Rate(c).NeverHold(s.get("neverHold")).Now(() => now);
+            if (s.get("maxSources") != null) o.MaxSources((int)(double)s.get("maxSources"));
+            XDefend g = XDefend.Create(o);
             var steps = ConformanceTests.L(s.get("steps"));
             for (int i = 0; i < steps.Count; i++)
             {
                 var st = ConformanceTests.O(steps[i]);
                 now = (double)st.get("at");
-                Decision d = g.Decide(ConformanceTests.MakeInfo(ConformanceTests.O(st.get("request"))));
-                Assert.True(ConformanceTests.Same(d, ConformanceTests.O(st.get("expect"))),
+                var req = ConformanceTests.O(st.get("request"));
+                Decision d = g.Decide(ConformanceTests.MakeInfo(req));
+                var expect = ConformanceTests.O(st.get("expect"));
+                Assert.True(ConformanceTests.Same(d, expect),
                     s.get("id") + " step " + i + ": got " + Show(d) + " want " + Js.jsonStringify(st.get("expect")));
-                object srcWant = ConformanceTests.O(st.get("expect")).get("sources");
+                object srcWant = expect.get("sources");
                 if (srcWant != null)
                 {
                     var want = ConformanceTests.O(srcWant);
@@ -42,6 +46,8 @@ public class NeverHoldTests
                     Assert.Equal((double)want.get("counting"), src["counting"]);
                     Assert.Equal((double)want.get("held"), src["held"]);
                 }
+                if (expect.get("isHeld") != null)
+                    Assert.Equal(true.Equals(expect.get("isHeld")), g.IsHeld((string)req.get("ip")));
             }
         }
     }
@@ -133,6 +139,19 @@ public class NeverHoldTests
         Assert.Contains("at most 256", err.Message, StringComparison.Ordinal);
         var over = Assert.Throws<ArgumentException>(() => XDefend.Create(new Options().NeverHold(new OverLimitEnum())));
         Assert.Contains("array", over.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void MultiDimAndWrongElementTypesAreRefused()
+    {
+        XDefend.Create(new Options().NeverHold(new object[] { "203.0.113.10" }));
+        XDefend.Create(new Options().NeverHold(new List<object> { "203.0.113.10" }));
+        var grid = Assert.Throws<ArgumentException>(() => XDefend.Create(new Options().NeverHold(new string[1, 1] { { "203.0.113.10" } })));
+        Assert.Contains("array", grid.Message, StringComparison.OrdinalIgnoreCase);
+        var ints = Assert.Throws<ArgumentException>(() => XDefend.Create(new Options().NeverHold(new int[] { 1 })));
+        Assert.Contains("array", ints.Message, StringComparison.OrdinalIgnoreCase);
+        var listInt = Assert.Throws<ArgumentException>(() => XDefend.Create(new Options().NeverHold(new List<int> { 1 })));
+        Assert.Contains("array", listInt.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     sealed class BoomEnum : System.Collections.IEnumerable

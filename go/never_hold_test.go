@@ -16,9 +16,10 @@ type neverHoldFile struct {
 		Matches, PerSeconds, HoldSeconds float64
 	}
 	Sequences []struct {
-		ID        string
-		NeverHold []string
-		Steps     []struct {
+		ID         string
+		NeverHold  []string
+		MaxSources int
+		Steps      []struct {
 			At      float64
 			Request confRequest
 			Expect  struct {
@@ -28,6 +29,7 @@ type neverHoldFile struct {
 					Counting int `json:"counting"`
 					Held     int `json:"held"`
 				} `json:"sources"`
+				IsHeld *bool `json:"isHeld"`
 			}
 		}
 	}
@@ -76,7 +78,7 @@ func TestNeverHoldSequences(t *testing.T) {
 		s := s
 		t.Run(s.ID, func(t *testing.T) {
 			now := 0.0
-			g := New(Options{Mode: Block, Hints: Bool(false), RateLimit: neverHoldRL(f), NeverHold: s.NeverHold, Now: func() float64 { return now }})
+			g := New(Options{Mode: Block, Hints: Bool(false), RateLimit: neverHoldRL(f), NeverHold: s.NeverHold, MaxSources: s.MaxSources, Now: func() float64 { return now }})
 			for i, st := range s.Steps {
 				now = st.At
 				d := g.Decide(neverHoldInfo(st.Request))
@@ -104,6 +106,15 @@ func TestNeverHoldSequences(t *testing.T) {
 					src := g.Sources()
 					if src.Counting != st.Expect.Sources.Counting || src.Held != st.Expect.Sources.Held {
 						t.Fatalf("step %d sources: counting %d held %d want counting %d held %d", i, src.Counting, src.Held, st.Expect.Sources.Counting, st.Expect.Sources.Held)
+					}
+				}
+				if st.Expect.IsHeld != nil {
+					ip := ""
+					if st.Request.IP != nil {
+						ip = *st.Request.IP
+					}
+					if g.IsHeld(ip) != *st.Expect.IsHeld {
+						t.Fatalf("step %d isHeld: got %v want %v", i, g.IsHeld(ip), *st.Expect.IsHeld)
 					}
 				}
 			}
