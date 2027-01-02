@@ -22,7 +22,7 @@ final class XDefend
     public const MAX_READ_LIMIT = 64 * 1024 * 1024;
     public const MAX_UPLOAD = 25 * 1024 * 1024;
     private const CONSOLE_OPTIONS = ['consoleUrl', 'orgId', 'tripKey', 'fetch'];
-    private const KNOWN = ['mode', 'allowBlock', 'disable', 'decoys', 'blockSeconds', 'rateLimit', 'inspectBody', 'maxBody', 'maxRead',
+    private const KNOWN = ['mode', 'allowBlock', 'disable', 'decoys', 'blockSeconds', 'rateLimit', 'neverHold', 'inspectBody', 'maxBody', 'maxRead',
         'maxUpload', 'ipOf', 'proxyHops', 'maxSources', 'strictUploads', 'failClosedUnknownLength', 'onInternalError', 'hints', 'now', 'onError',
         'onEvent', 'eventIdentity', 'denyList', 'identityOf', 'identityTimeoutMs', 'responseTripwire', 'sharedState', 'trap', 'contain', 'reporter',
         'identityList', 'quarantine', 'quarantineIdentity', 'xssStoredRefuseRoutes'];
@@ -184,6 +184,8 @@ final class XDefend
     private ?DecoyGuard $decoys;
     private float $blockMs;
     private ?array $rl;
+    /** @var list<array{fam:int,net4?:int,mask4?:int,net6?:string,mask6?:string}>|null */
+    private ?array $neverHold = null;
     public bool $inspectBody;
     private $maxBody;
     public int $maxRead;
@@ -302,6 +304,8 @@ final class XDefend
                 'holdMs' => self::clamp($rl['holdSeconds'] ?? null, $g['rateLimit']['holdSeconds']) * 1000,
             ];
         }
+        // neverHold: addresses and ranges that are never given the 429 hold. Parsed once at start; a wrong entry throws.
+        $this->neverHold = NeverHold::parse($o['neverHold'] ?? null);
         $this->inspectBody = ($o['inspectBody'] ?? null) !== false;
         $this->maxBody = $o['maxBody'] ?? null;
         $mr = self::jsNumber($o['maxRead'] ?? null);
@@ -1551,6 +1555,9 @@ final class XDefend
         if (!$rl || !$keys) {
             return false;
         }
+        if ($this->neverHold !== null && NeverHold::contains($this->neverHold, $ip)) {
+            return false; // still reported; never counted toward a hold
+        }
         $t = $this->now();
         $k = $keys[0];
         $this->purgeHolds($t);
@@ -1711,6 +1718,9 @@ final class XDefend
         $t = $this->now();
         if (isset($this->holds[$k])) {
             if ($this->holds[$k] > $t) {
+                if ($this->neverHold !== null && NeverHold::contains($this->neverHold, $ip)) {
+                    return 0; // this address is never given the hold
+                }
                 return $this->holds[$k] - $t;
             }
             unset($this->holds[$k]);
@@ -1719,7 +1729,11 @@ final class XDefend
             // FIX-LIST item 27: only a source with its OWN evidence is limited: a hold refused at a cap kept its
             // repeat-match window, so it gets 429 while that window is at the threshold. No record- or network-wide
             // bucket: a full table never limits an unrelated source. Read only: no lock, no write.
-            return isset($this->counts[$k]) ? self::windowWait($this->counts[$k], $t, $rl) : 0;
+            $wait = isset($this->counts[$k]) ? self::windowWait($this->counts[$k], $t, $rl) : 0;
+            if ($wait > 0 && $this->neverHold !== null && NeverHold::contains($this->neverHold, $ip)) {
+                return 0; // this address is never given the hold
+            }
+            return $wait;
         }
         if (isset($this->counts[$k]) || count($this->holds) < $this->maxSources) {
             return 0;
@@ -1727,6 +1741,9 @@ final class XDefend
         $this->purgeHolds($t);
         if (count($this->holds) < $this->maxSources) {
             return 0;
+        }
+        if ($this->neverHold !== null && NeverHold::contains($this->neverHold, $ip)) {
+            return 0; // overflow 429 is still a hold of the source
         }
         $tokens = $this->refill($t);
         return $tokens >= 1 ? 0 : ceil(((1 - $tokens) * $rl['perMs']) / $rl['matches']);
@@ -1900,6 +1917,10 @@ final class XDefend
             if ($id !== null) {
                 $e['identity'] = $id;
             }
+        }
+        // a match from a neverHold address is still reported, with a mark that the source was not held
+        if ($type === 'rule_match' && $this->neverHold !== null && NeverHold::contains($this->neverHold, $info['ip'] ?? null)) {
+            $e['neverHold'] = true;
         }
         return $e;
     }
