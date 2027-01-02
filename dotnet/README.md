@@ -73,8 +73,11 @@ adds the guard where it is called: call it before `UseRouting` and `UseAuthentic
 ## Options
 
 `Mode`, `AllowBlock`, `Disable`, `Decoys` (`DecoyGuard.Builder()`), `BlockSeconds`, `RateLimit` / `RateLimitOff`,
-`InspectBody`, `MaxBody`, `MaxRead`, `MaxUpload`, `BodyReadSeconds`, `ProxyHops` (X-Forwarded-For read from the right, only
-for proxies you run), `IpOf`, `MaxSources`, `Hints`, `OnInternalError`, `OnError`. Behind a reverse proxy, set `ProxyHops` (or `IpOf`):
+`NeverHold`, `InspectBody`, `MaxBody`, `MaxRead`, `MaxUpload`, `BodyReadSeconds`, `ProxyHops` (X-Forwarded-For read from the right, only
+for proxies you run), `IpOf`, `MaxSources`, `Hints`, `OnInternalError`, `OnError`.
+`NeverHold` lists IPv4 and IPv6 addresses and CIDR ranges (at most 256) that are never given the 429 hold. It only
+takes away the hold of the whole source: every request is still looked at, and a request that matches a rule is still
+refused in block mode and still reported. A wrong entry stops the app at start. Behind a reverse proxy, set `ProxyHops` (or `IpOf`):
 otherwise every client has the proxy's address and the block and rate-limit tables treat them as one source. The guard
 runs before `UseForwardedHeaders`, so it reads the peer and `X-Forwarded-For` itself. On a Unix socket there is no peer
 address: without `ProxyHops` / `IpOf` nothing is blocked or rate-limited by source (rules still answer 403). The core without ASP.NET: `XDefend.Create(options).Decide(Info.Of("GET",
