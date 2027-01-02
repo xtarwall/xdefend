@@ -110,6 +110,7 @@ public final class XDefend {
     final Contain.Hooks contain;
     final Contain.Tarpit tarpit;
     final double blockMs, rlMatches, rlPerMs, rlHoldMs, maxSources;
+    final List<NeverHold.Range> neverHold;
     final int maxBody, maxRead, maxUpload, proxyHops;
     final DoubleSupplier clock;
     final Consumer<Throwable> onErr;
@@ -209,6 +210,8 @@ public final class XDefend {
         rlMatches = clamp(o.rlMatches, RL_MATCHES);
         rlPerMs = clamp(o.rlPerSeconds, RL_PER) * 1000;
         rlHoldMs = clamp(o.rlHoldSeconds, RL_HOLD) * 1000;
+        // neverHold: addresses and ranges that are never given the 429 hold. Parsed once at start; a wrong entry throws.
+        neverHold = NeverHold.parse(o.neverHold);
         maxRead = o.maxRead <= 0 ? BODY_READ_CAP : Math.min(o.maxRead, 64 << 20);
         maxUpload = o.maxUpload <= 0 ? DEFAULT_MAX_UPLOAD : o.maxUpload;
         clock = o.now != null ? o.now : () -> System.currentTimeMillis();
@@ -471,7 +474,10 @@ public final class XDefend {
         // a response event never carries the telemetry eventIdentity (it may hash an unverified, client-sent id): it names
         // only the verified identity its action used (AUTO-SEC-W13M 22), and is built without calling app code
         AvadIdentity id = eventIdentity != null && !"response_tripwire".equals(type) && !"response".equals(type) ? identityForEvent(info) : null;
-        return rp.isEmpty() && id == null ? ev : ev.withAvad("", rp, id);
+        Event out = rp.isEmpty() && id == null ? ev : ev.withAvad("", rp, id);
+        // a match from a neverHold address is still reported, with a mark that the source was not held
+        if ("rule_match".equals(type) && NeverHold.contains(neverHold, info.ip)) out = out.withNeverHold(true);
+        return out;
     }
 
     // ---- the identity deny-list (opt-in) -----------------------------------------------------------------------------
@@ -777,6 +783,7 @@ public final class XDefend {
     private void noteMatch(String ip) {
         List<String> keys = sourceKeys(ip);
         if (!rlOn || keys == null) return;
+        if (NeverHold.contains(neverHold, ip)) return; // still reported; never counted toward a hold
         double t = now();
         String k = keys.get(0);
         purgeHolds(t);
@@ -839,13 +846,17 @@ public final class XDefend {
         double t = now();
         Double h = holds.get(k);
         if (h != null) {
-            if (h > t) return h - t;
+            if (h > t) {
+                if (NeverHold.contains(neverHold, ip)) return 0; // this address is never given the hold
+                return h - t;
+            }
             holds.remove(k);
         }
         if (counts.containsKey(k)) return 0;
         if (holds.size() < maxSources) return 0;
         purgeHolds(t);
         if (holds.size() < maxSources) return 0;
+        if (NeverHold.contains(neverHold, ip)) return 0; // overflow 429 is still a hold of the source
         double tokens = refill(t);
         if (tokens < 1) return Math.ceil(((1 - tokens) * rlPerMs) / rlMatches);
         return 0;

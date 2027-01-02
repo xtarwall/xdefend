@@ -51,6 +51,8 @@ public final class Event {
     // presented it and its scheme (DecoyGuard.Hit header / scheme; "" otherwise). DecoyReporter.trip(Event) sends them
     // as the trip body's request object. Never serialised by Feeds or Avad.
     private final String fetchSite, fetchMode, presentedHeader, presentedScheme;
+    // true only on a rule match from an address in Options.neverHold: the match was reported, and the source was not held
+    private final boolean neverHold;
 
     Event(String type, String action, String ruleId, String ref, String method, String path,
           String ip, int asn, String country, String userAgent, double timestamp) {
@@ -76,6 +78,7 @@ public final class Event {
         this.identity = null;
         this.decoyLocation = "";
         this.fetchSite = ""; this.fetchMode = ""; this.presentedHeader = ""; this.presentedScheme = "";
+        this.neverHold = false;
     }
 
     private Event(Event e, boolean hasRuleId, boolean hasRef, boolean hasIp, boolean hasAsn) {
@@ -88,6 +91,7 @@ public final class Event {
         this.decoyKind = e.decoyKind; this.reportPath = e.reportPath; this.identity = e.identity;
         this.decoyLocation = e.decoyLocation;
         this.fetchSite = e.fetchSite; this.fetchMode = e.fetchMode; this.presentedHeader = e.presentedHeader; this.presentedScheme = e.presentedScheme;
+        this.neverHold = e.neverHold;
     }
 
     private Event(Event e, String reason) {
@@ -100,6 +104,7 @@ public final class Event {
         this.decoyKind = e.decoyKind; this.reportPath = e.reportPath; this.identity = e.identity;
         this.decoyLocation = e.decoyLocation;
         this.fetchSite = e.fetchSite; this.fetchMode = e.fetchMode; this.presentedHeader = e.presentedHeader; this.presentedScheme = e.presentedScheme;
+        this.neverHold = e.neverHold;
     }
 
     private Event(Event e, String decoyKind, String reportPath, AvadIdentity identity) {
@@ -114,6 +119,7 @@ public final class Event {
         this.identity = identity;
         this.decoyLocation = e.decoyLocation;
         this.fetchSite = e.fetchSite; this.fetchMode = e.fetchMode; this.presentedHeader = e.presentedHeader; this.presentedScheme = e.presentedScheme;
+        this.neverHold = e.neverHold;
     }
 
     private Event(Event e, String decoyLocation, int marker) {
@@ -126,6 +132,7 @@ public final class Event {
         this.decoyKind = e.decoyKind; this.reportPath = e.reportPath; this.identity = e.identity;
         this.decoyLocation = decoyLocation == null ? "" : decoyLocation;
         this.fetchSite = e.fetchSite; this.fetchMode = e.fetchMode; this.presentedHeader = e.presentedHeader; this.presentedScheme = e.presentedScheme;
+        this.neverHold = e.neverHold;
     }
 
     private Event(Event e, String fetchSite, String fetchMode, String presentedHeader, String presentedScheme) {
@@ -141,6 +148,7 @@ public final class Event {
         this.fetchMode = fetchMode == null ? "" : fetchMode;
         this.presentedHeader = presentedHeader == null ? "" : presentedHeader;
         this.presentedScheme = presentedScheme == null ? "" : presentedScheme;
+        this.neverHold = e.neverHold;
     }
 
     private Event(Event e, double expires, AvadIdentity identity) {
@@ -153,6 +161,7 @@ public final class Event {
         this.decoyKind = e.decoyKind; this.reportPath = e.reportPath; this.identity = identity;
         this.decoyLocation = e.decoyLocation;
         this.fetchSite = e.fetchSite; this.fetchMode = e.fetchMode; this.presentedHeader = e.presentedHeader; this.presentedScheme = e.presentedScheme;
+        this.neverHold = e.neverHold;
     }
 
     private Event(Event e, double timestamp) {
@@ -165,11 +174,28 @@ public final class Event {
         this.decoyKind = e.decoyKind; this.reportPath = e.reportPath; this.identity = e.identity;
         this.decoyLocation = e.decoyLocation;
         this.fetchSite = e.fetchSite; this.fetchMode = e.fetchMode; this.presentedHeader = e.presentedHeader; this.presentedScheme = e.presentedScheme;
+        this.neverHold = e.neverHold;
+    }
+
+    private Event(Event e, boolean neverHold, int marker) {
+        this.type = e.type; this.action = e.action; this.ruleId = e.ruleId; this.ref = e.ref; this.method = e.method;
+        this.path = e.path; this.ip = e.ip; this.asn = e.asn; this.country = e.country; this.userAgent = e.userAgent;
+        this.timestamp = e.timestamp;
+        this.expires = e.expires;
+        this.reason = e.reason;
+        this.hasRuleId = e.hasRuleId; this.hasRef = e.hasRef; this.hasIp = e.hasIp; this.hasAsn = e.hasAsn;
+        this.decoyKind = e.decoyKind; this.reportPath = e.reportPath; this.identity = e.identity;
+        this.decoyLocation = e.decoyLocation;
+        this.fetchSite = e.fetchSite; this.fetchMode = e.fetchMode; this.presentedHeader = e.presentedHeader; this.presentedScheme = e.presentedScheme;
+        this.neverHold = neverHold;
     }
 
     /** this event stamped at another time (package-private: a response event built on the request thread is stamped
      *  when its contain hook returned) */
     Event withTimestamp(double timestamp) { return new Event(this, timestamp); }
+
+    /** this rule_match with the mark that the source was not given the 429 hold */
+    Event withNeverHold(boolean neverHold) { return new Event(this, neverHold, 0); }
 
     /** this response event with its expiry (ms; NaN = none) and the verified keyed identity it acted on, or null
      *  (package-private: the guard builds every event) */
@@ -270,6 +296,10 @@ public final class Event {
 
     /** why a response_tripwire not_scannable response was not (fully) scanned; {@code ""} on every other event */
     public String reason() { return reason; }
+
+    /** true only on a rule match from an address in {@link Options#neverHold}: the match was reported, and the source
+     *  was not given the 429 hold. false on every other event. */
+    public boolean neverHold() { return neverHold; }
 
     @Override public String toString() {
         return "Event{" + type + "/" + action + (ruleId.isEmpty() ? "" : " rule=" + ruleId)
